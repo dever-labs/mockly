@@ -7,6 +7,22 @@ on:
     branches: [main]
   release:
     types: [created]
+  # Re-run the publish jobs for an EXISTING release tag, e.g. when a release's
+  # publishing failed. Every job checks out `tag`, so the code built is exactly
+  # what was tagged, while the workflow steps come from the branch dispatched
+  # on. Only the selected targets publish; npm/crates.io/PyPI are release-only
+  # since those registries never accept the same version twice.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)publish, e.g. v0.17.0"
+        required: true
+        type: string
+      targets:
+        description: "Comma-separated: release-assets, nuget, maven"
+        required: true
+        type: string
+        default: "release-assets,nuget,maven"
 
 # Deny all permissions by default; each job opts in to what it needs.
 permissions: {}
@@ -23,6 +39,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
@@ -77,6 +95,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
         with:
@@ -112,6 +132,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
@@ -136,6 +158,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - name: Build Mockly Docker image from source
         run: docker build -t ghcr.io/dever-labs/mockly:latest .
@@ -230,6 +254,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.tag }}
           fetch-depth: 0 # goreleaser needs full tag history to diff releases
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
@@ -273,6 +298,19 @@ jobs:
       # (attaching assets to the release, pushing the Docker image) happens
       # in the separate `publish-release` job, which is the only job that
       # ever holds those write permissions, and only on real release events.
+      - name: Verify dispatched ref is a release tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          actual="$(git describe --exact-match --tags HEAD 2>/dev/null || echo '<not a tag>')"
+          if [ "$actual" != "$TAG" ] || ! gh release view "$TAG" >/dev/null; then
+            echo "::error::'$TAG' must be an existing tag with a GitHub release (HEAD is '$actual')"
+            exit 1
+          fi
+
       # --snapshot skips goreleaser's dirty-tree check, but a real release
       # does not — enforce it here so a dirty checkout fails PR CI instead
       # of silently breaking the release (as happened with v0.17.0).
@@ -339,7 +377,7 @@ jobs:
   publish-release:
     name: Publish release assets
     needs: [build, e2e]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && contains(inputs.targets, 'release-assets'))
     runs-on: ubuntu-latest
     permissions:
       contents: write # attach release assets
@@ -349,6 +387,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.tag }}
           fetch-depth: 0 # goreleaser needs full tag history to diff releases
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
@@ -402,13 +441,15 @@ jobs:
   nuget-publish:
     name: Publish NuGet
     needs: [build, e2e]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && contains(inputs.targets, 'nuget'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # OIDC token for NuGet.org trusted publishing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -474,6 +515,8 @@ jobs:
       id-token: write  # required for provenance attestations
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
         with:
@@ -547,6 +590,8 @@ jobs:
       id-token: write  # required for OIDC Trusted Publishing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - name: Build wheel and sdist
         run: |
@@ -575,12 +620,14 @@ jobs:
   java-publish:
     name: Publish Maven Central
     needs: [build, e2e]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && contains(inputs.targets, 'maven'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -624,6 +671,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
 
       - name: Install Rust stable
         run: rustup update stable && rustup default stable

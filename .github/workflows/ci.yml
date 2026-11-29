@@ -406,6 +406,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write # OIDC token for NuGet.org trusted publishing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
 
@@ -444,10 +445,21 @@ jobs:
             -c Release \
             -o dist/nuget
 
+      # Trusted publishing: exchange the GitHub OIDC token for a short-lived
+      # (1h) NuGet API key — no long-lived NUGET_API_KEY secret to expire.
+      # Requires a trusted publishing policy on nuget.org for
+      # dever-labs/mockly, workflow file ci.yml.
+      # https://learn.microsoft.com/nuget/nuget-org/trusted-publishing
+      - name: NuGet login (OIDC)
+        id: nuget-login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # NuGet/login@v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Push to NuGet.org
         run: |
           dotnet nuget push dist/nuget/*.nupkg \
-            --api-key ${{ secrets.NUGET_API_KEY }} \
+            --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} \
             --source https://api.nuget.org/v3/index.json \
             --skip-duplicate
 

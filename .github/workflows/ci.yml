@@ -244,9 +244,19 @@ jobs:
           name: ui-dist
           path: assets/dist/
 
+      # assets/dist/index.html is a tracked placeholder (needed for go:embed)
+      # that the UI artifact overwrites. Hide that change from git so
+      # goreleaser's dirty-tree check doesn't abort a real (non-snapshot)
+      # release — see https://goreleaser.com/errors/dirty
+      - name: Mark UI placeholder as skip-worktree
+        run: git update-index --skip-worktree assets/dist/index.html
+
       - name: Install goreleaser
         run: |
           set -euo pipefail
+          # Download outside the checkout so the tarball/checksums/binary
+          # don't make the git tree dirty (goreleaser refuses to release then).
+          cd "$RUNNER_TEMP"
           asset="goreleaser_Linux_x86_64.tar.gz"
           base="https://github.com/goreleaser/goreleaser/releases/download/v${GORELEASER_VERSION}"
           curl -sSfL "${base}/${asset}" -o "${asset}"
@@ -263,6 +273,17 @@ jobs:
       # (attaching assets to the release, pushing the Docker image) happens
       # in the separate `publish-release` job, which is the only job that
       # ever holds those write permissions, and only on real release events.
+      # --snapshot skips goreleaser's dirty-tree check, but a real release
+      # does not — enforce it here so a dirty checkout fails PR CI instead
+      # of silently breaking the release (as happened with v0.17.0).
+      - name: Assert git tree is clean (as a real goreleaser release requires)
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::git tree is dirty; goreleaser would refuse to release:"
+            git status --porcelain
+            exit 1
+          fi
+
       - name: Run goreleaser (snapshot validation, nothing published)
         run: goreleaser release --snapshot --clean
 
@@ -342,9 +363,19 @@ jobs:
           name: ui-dist
           path: assets/dist/
 
+      # assets/dist/index.html is a tracked placeholder (needed for go:embed)
+      # that the UI artifact overwrites. Hide that change from git so
+      # goreleaser's dirty-tree check doesn't abort a real (non-snapshot)
+      # release — see https://goreleaser.com/errors/dirty
+      - name: Mark UI placeholder as skip-worktree
+        run: git update-index --skip-worktree assets/dist/index.html
+
       - name: Install goreleaser
         run: |
           set -euo pipefail
+          # Download outside the checkout so the tarball/checksums/binary
+          # don't make the git tree dirty (goreleaser refuses to release then).
+          cd "$RUNNER_TEMP"
           asset="goreleaser_Linux_x86_64.tar.gz"
           base="https://github.com/goreleaser/goreleaser/releases/download/v${GORELEASER_VERSION}"
           curl -sSfL "${base}/${asset}" -o "${asset}"

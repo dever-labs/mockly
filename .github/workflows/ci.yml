@@ -382,6 +382,7 @@ jobs:
     permissions:
       contents: write # attach release assets
       packages: write # push the Docker image to ghcr.io
+      id-token: write # OpenBao login, to mint the tap/scoop App token
     env:
       GORELEASER_VERSION: "2.18.3"
     steps:
@@ -427,14 +428,44 @@ jobs:
       - name: Log in to GitHub Container Registry
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
+      # Homebrew cask + Scoop manifest live in other repos, which GITHUB_TOKEN
+      # can't write. Mint a 1h dever-labs-release App token scoped to just
+      # those two repos, the same way release-please.yml does: OpenBao holds
+      # the App key sign-only, so no PEM or PAT is stored in GitHub.
+      # OpenBao role: homelab clusters/minas-tirith/configs/openbao/auth/
+      # jwt-role.cd-publish-mockly.json (pinned to ci.yml on main / v* tags).
+      - name: Log in to OpenBao
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4
+        with:
+          url: https://vault.dever.dk
+          method: jwt
+          role: cd-publish-mockly
+          path: jwt
+          exportToken: true
+          secrets: |
+            dever/data/shared/ci/github-release-app app_id | RELEASE_APP_ID
+
+      # The script comes from the workflow's own commit, not the checked-out
+      # (possibly older) tag, and is written outside the checkout so the tree
+      # stays clean for goreleaser.
+      - name: Generate tap/scoop App token
+        id: app-token
+        env:
+          VAULT_ADDR: https://vault.dever.dk
+          APP_ID: ${{ env.RELEASE_APP_ID }}
+          OWNER: dever-labs
+          REPOSITORIES: homebrew-tap,scoop-bucket
+          TRANSIT_KEY: github-release-app
+        run: |
+          set -euo pipefail
+          git show "${GITHUB_SHA}:scripts/gh-app-token.py" > "$RUNNER_TEMP/gh-app-token.py"
+          python3 "$RUNNER_TEMP/gh-app-token.py"
+
       - name: Run goreleaser (publish release assets + Docker image)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Org-level secret (visibility: ALL) also used by dever-labs/postly to
-          # push updated Homebrew formulas/casks to dever-labs/homebrew-tap.
-          # Also used by goreleaser's `scoops:` pipe to push the Scoop
-          # manifest to dever-labs/scoop-bucket.
-          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          # Read by .goreleaser.yaml's homebrew_casks/scoops repository.token.
+          TAP_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
         run: goreleaser release --clean
 
   # ─── Publish NuGet package ──────────────────────────────────────────────────

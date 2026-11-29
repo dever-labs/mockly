@@ -172,6 +172,13 @@ func (r Reference) Repository() string {
 	return r.Namespace + "/" + r.Name
 }
 
+// RepositoryRef returns the host-qualified, tag-less "host/namespace/name"
+// identity — the stable key a mockly.lock entry records (tag and resolved_tag
+// are stored separately).
+func (r Reference) RepositoryRef() string {
+	return r.Host + "/" + r.Namespace + "/" + r.Name
+}
+
 // String renders the canonical "host/namespace/name[:tag][#mock-id]" form.
 func (r Reference) String() string {
 	var b strings.Builder

@@ -1,0 +1,119 @@
+package pack_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/dever-labs/mockly/internal/pack"
+)
+
+func TestLockRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), pack.LockFileName)
+
+	// Missing file -> (nil, nil).
+	lf, err := pack.LoadLock(path)
+	if err != nil || lf != nil {
+		t.Fatalf("LoadLock(missing) = (%v, %v), want (nil, nil)", lf, err)
+	}
+
+	l := &pack.LockFile{}
+	l.Upsert(pack.LockEntry{Ref: "h.io/b/pkg", Tag: "^1.0.0", ResolvedTag: "1.2.3", Integrity: "sha256-bbb", ManifestIntegrity: "sha256-mmm"})
+	l.Upsert(pack.LockEntry{Ref: "h.io/a/pkg", Tag: "2.0.0", ResolvedTag: "2.0.0", Integrity: "sha256-aaa", ManifestIntegrity: "sha256-nnn"})
+	if err := l.Save(path); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := pack.LoadLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != pack.LockVersion {
+		t.Errorf("version = %d, want %d", got.Version, pack.LockVersion)
+	}
+	// Upsert keeps packs sorted by ref.
+	if len(got.Packs) != 2 || got.Packs[0].Ref != "h.io/a/pkg" || got.Packs[1].Ref != "h.io/b/pkg" {
+		t.Fatalf("packs not sorted/round-tripped: %+v", got.Packs)
+	}
+	if e := got.Find("h.io/b/pkg"); e == nil || e.ResolvedTag != "1.2.3" {
+		t.Errorf("Find(b) = %+v", e)
+	}
+	if e := got.Find("h.io/missing/x"); e != nil {
+		t.Errorf("Find(missing) = %+v, want nil", e)
+	}
+}
+
+func TestLockUpsertReplaces(t *testing.T) {
+	l := &pack.LockFile{}
+	l.Upsert(pack.LockEntry{Ref: "h.io/a/pkg", Tag: "^1.0.0", ResolvedTag: "1.0.0"})
+	l.Upsert(pack.LockEntry{Ref: "h.io/a/pkg", Tag: "^1.0.0", ResolvedTag: "1.5.0"})
+	if len(l.Packs) != 1 || l.Packs[0].ResolvedTag != "1.5.0" {
+		t.Errorf("upsert should replace in place: %+v", l.Packs)
+	}
+}
+
+func TestLockCheckDrift(t *testing.T) {
+	ref := func(s string) pack.Reference {
+		r, err := pack.ParseReference(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	l := &pack.LockFile{Version: pack.LockVersion, Packs: []pack.LockEntry{
+		{Ref: "registry.mockly.dev/team/api", Tag: "^2.3.0", ResolvedTag: "2.4.1"},
+	}}
+
+	// In sync.
+	if err := l.CheckDrift([]pack.Reference{ref("team/api:^2.3.0")}); err != nil {
+		t.Errorf("CheckDrift(in-sync) = %v, want nil", err)
+	}
+	// Declared pack missing from lock.
+	if err := l.CheckDrift([]pack.Reference{ref("team/other:1.0.0")}); err == nil {
+		t.Error("CheckDrift should fail when a declared pack is absent from the lock")
+	}
+	// Tag drift between mockly.yaml and the lock.
+	if err := l.CheckDrift([]pack.Reference{ref("team/api:^2.4.0")}); err == nil {
+		t.Error("CheckDrift should fail when the declared tag differs from the lock")
+	}
+	// nil lock always drifts.
+	var nilLock *pack.LockFile
+	if err := nilLock.CheckDrift([]pack.Reference{ref("team/api:^2.3.0")}); err == nil {
+		t.Error("CheckDrift on nil lock should fail")
+	}
+}
+
+func TestIntegrity(t *testing.T) {
+	data := []byte("hello pack")
+	integ := pack.DigestBytes(data)
+	if err := pack.VerifyIntegrity(data, integ); err != nil {
+		t.Errorf("VerifyIntegrity(matching) = %v", err)
+	}
+	if err := pack.VerifyIntegrity([]byte("tampered"), integ); err == nil {
+		t.Error("VerifyIntegrity should fail on mismatched data")
+	}
+	if err := pack.VerifyIntegrity(data, "md5-abc"); err == nil {
+		t.Error("VerifyIntegrity should reject unsupported algorithms")
+	}
+}
+
+// A lock written by Save must re-load identically through a real file.
+func TestLockSaveLoadFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), pack.LockFileName)
+	l := &pack.LockFile{Version: pack.LockVersion, Packs: []pack.LockEntry{
+		{Ref: "h.io/a/b", Tag: "1.0.0", ResolvedTag: "1.0.0", Integrity: "sha256-x", ManifestIntegrity: "sha256-y"},
+	}}
+	if err := l.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("lock not written: %v", err)
+	}
+	got, err := pack.LoadLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Packs) != 1 || got.Packs[0].Integrity != "sha256-x" {
+		t.Errorf("round-trip mismatch: %+v", got.Packs)
+	}
+}

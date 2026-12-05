@@ -2,6 +2,7 @@ package pack
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -20,6 +21,7 @@ type PackFootprint struct {
 type claim struct {
 	protocol string
 	owner    string
+	port     int
 	surfaces map[string]string // surface -> owning ref
 }
 
@@ -31,7 +33,9 @@ type claim struct {
 //     conflict (only one listener can bind a port);
 //   - the same protocol on the same port is fine — they share one listener —
 //     unless two mocks claim the same surface (path/service);
-//   - different ports never conflict.
+//   - different ports never conflict, except that one protocol can't be
+//     served on two different ports: Mockly runs a single server per
+//     protocol. HTTP is the exception — extra ports become named listeners.
 //
 // It returns an error naming the first conflict (and the involved parties), or
 // nil. port_offset/path_prefix remaps are the escape hatch to resolve a
@@ -44,8 +48,9 @@ type claim struct {
 // fast safety net, not a guarantee.
 func CheckConflicts(local Footprint, packs []PackFootprint) error {
 	ports := map[int]*claim{}
+	protoPorts := map[string]*claim{} // single-server protocol -> who claimed it, on which port
 
-	if err := claimFootprint(ports, "local config", local, 0, ""); err != nil {
+	if err := claimFootprint(ports, protoPorts, "local config", local, 0, ""); err != nil {
 		return err
 	}
 	for _, p := range packs {
@@ -53,17 +58,24 @@ func CheckConflicts(local Footprint, packs []PackFootprint) error {
 		if owner == "" {
 			owner = "pack"
 		}
-		if err := claimFootprint(ports, owner, p.Footprint, p.PortOffset, p.PathPrefix); err != nil {
+		if err := claimFootprint(ports, protoPorts, owner, p.Footprint, p.PortOffset, p.PathPrefix); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func claimFootprint(ports map[int]*claim, owner string, fp Footprint, portOffset int, pathPrefix string) error {
-	for protocol, endpoints := range fp {
-		for _, ep := range endpoints {
+func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner string, fp Footprint, portOffset int, pathPrefix string) error {
+	for _, protocol := range sortedProtocols(fp) {
+		for _, ep := range fp[protocol] {
 			port := ep.Port + portOffset
+			if protocol != "http" {
+				if prev, ok := protoPorts[protocol]; ok && prev.port != port {
+					return fmt.Errorf("pack: %s conflict: %s wants it on port %d, but %s serves it on port %d — Mockly runs one %s server, so use port_offset to line the ports up",
+						protocol, owner, port, prev.owner, prev.port, protocol)
+				}
+				protoPorts[protocol] = &claim{protocol: protocol, owner: owner, port: port}
+			}
 			existing, taken := ports[port]
 			if taken && existing.protocol != protocol {
 				return fmt.Errorf("pack: port %d conflict: %s wants it for %s, but %s already binds it for %s",
@@ -99,5 +111,16 @@ func remappedSurfaces(ep Endpoint, pathPrefix string) []string {
 	for _, s := range ep.Services {
 		out = append(out, "svc:"+s)
 	}
+	return out
+}
+
+// sortedProtocols returns fp's protocols in a stable order, so the first
+// conflict reported is deterministic.
+func sortedProtocols(fp Footprint) []string {
+	out := make([]string, 0, len(fp))
+	for p := range fp {
+		out = append(out, p)
+	}
+	sort.Strings(out)
 	return out
 }

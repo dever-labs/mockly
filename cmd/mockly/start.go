@@ -16,6 +16,7 @@ import (
 	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/metrics"
+	"github.com/dever-labs/mockly/internal/pack"
 	"github.com/dever-labs/mockly/internal/protocols/amqpserver"
 	"github.com/dever-labs/mockly/internal/protocols/coapserver"
 	"github.com/dever-labs/mockly/internal/protocols/dnsserver"
@@ -42,12 +43,16 @@ import (
 )
 
 func startCmd() *cobra.Command {
-	var watch bool
+	var watch, frozenLockfile bool
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start all configured mock servers",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := loadResolvedConfig(cfgFile)
+			mode := pack.ModeLocked
+			if frozenLockfile {
+				mode = pack.ModeFrozen
+			}
+			cfg, err := loadEffectiveConfig(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
 			if err != nil {
 				return err
 			}
@@ -70,6 +75,7 @@ func startCmd() *cobra.Command {
 	}
 	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
+	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Fail if mockly.lock is missing or out of sync with packs: instead of resolving (for CI); never rewrites the lock")
 	cmd.Flags().BoolVar(&watch, "watch", false, "Watch the config file (and any included files) for changes and reload mocks in place, without restarting")
 	return cmd
 }

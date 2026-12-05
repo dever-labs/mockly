@@ -1638,7 +1638,7 @@ func ResolvedFiles(path string) ([]string, error) {
 		return nil, err
 	}
 
-	cfg, err := loadFile(mainPath)
+	cfg, err := loadFile(mainPath, loadOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -1692,12 +1692,36 @@ func ResolvedFiles(path string) ([]string, error) {
 // patterns, resolved relative to the main file's directory) is merged in
 // afterward. See mergeIncludedConfig for the exact per-protocol merge rule.
 func Load(path string) (*Config, error) {
+	return load(path, loadOptions{})
+}
+
+// LoadSandboxed loads a config from untrusted content — a downloaded mock
+// pack — the same way Load does, except that:
+//
+//   - "${NAME}" references never read OS environment variables (only the
+//     file's own "vars:" map and ":-default" fallbacks), so a pack can't
+//     copy a secret from the user's environment into, say, a webhook body;
+//   - include patterns must be relative and stay inside the config's own
+//     directory.
+//
+// Body-file references are already confined to the config's directory by
+// Load itself.
+func LoadSandboxed(path string) (*Config, error) {
+	return load(path, loadOptions{sandboxed: true})
+}
+
+// loadOptions controls how config files are read; see LoadSandboxed.
+type loadOptions struct {
+	sandboxed bool
+}
+
+func load(path string, opts loadOptions) (*Config, error) {
 	mainPath, autoIncludes, err := resolveConfigPath(path)
 	if err != nil {
 		return nil, err
 	}
 
-	cfg, err := loadFile(mainPath)
+	cfg, err := loadFile(mainPath, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1707,7 +1731,7 @@ func Load(path string) (*Config, error) {
 		mainAbs = mainPath
 	}
 	patterns := append(append([]string{}, autoIncludes...), cfg.Include...)
-	if err := mergeIncludes(cfg, filepath.Dir(mainPath), mainAbs, patterns); err != nil {
+	if err := mergeIncludes(cfg, filepath.Dir(mainPath), mainAbs, patterns, opts); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -1754,7 +1778,7 @@ func resolveConfigPath(path string) (mainPath string, autoIncludes []string, err
 // loadFile is Load's original single-file logic (read, expand vars, parse,
 // apply defaults), factored out so it can also be used to parse each
 // included file the same way the main file is parsed.
-func loadFile(path string) (*Config, error) {
+func loadFile(path string, opts loadOptions) (*Config, error) {
 	cfg := defaults()
 
 	data, err := os.ReadFile(path) // #nosec G304 -- path is user-supplied config file, intentional
@@ -1765,7 +1789,7 @@ func loadFile(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config %q: %w", path, err)
 	}
 
-	data, err = expandVars(data, extractVars(data))
+	data, err = expandVars(data, extractVars(data), !opts.sandboxed)
 	if err != nil {
 		return nil, fmt.Errorf("expanding env vars in config %q: %w", path, err)
 	}
@@ -1791,9 +1815,12 @@ func loadFile(path string) (*Config, error) {
 // matched file (skipping the main file itself and any file already merged,
 // so a pattern that happens to also match the main config is a no-op
 // rather than double-merging it), and folds each one into cfg in turn.
-func mergeIncludes(cfg *Config, baseDir, mainAbs string, patterns []string) error {
+func mergeIncludes(cfg *Config, baseDir, mainAbs string, patterns []string, opts loadOptions) error {
 	seen := map[string]bool{mainAbs: true}
 	for _, pattern := range patterns {
+		if opts.sandboxed && (filepath.IsAbs(pattern) || strings.Contains(pattern, "..")) {
+			return fmt.Errorf("include %q: must be a relative path inside the config's directory", pattern)
+		}
 		full := pattern
 		if !filepath.IsAbs(full) {
 			full = filepath.Join(baseDir, pattern)
@@ -1816,7 +1843,7 @@ func mergeIncludes(cfg *Config, baseDir, mainAbs string, patterns []string) erro
 			}
 			seen[abs] = true
 
-			inc, err := loadFile(m)
+			inc, err := loadFile(m, opts)
 			if err != nil {
 				return fmt.Errorf("include %q: %w", m, err)
 			}
@@ -2041,7 +2068,7 @@ func extractVars(data []byte) map[string]string {
 // config bytes using only OS environment variables (no "vars:" map). It
 // exists for callers/tests that only care about env-var expansion.
 func expandEnvVars(data []byte) ([]byte, error) {
-	return expandVars(data, nil)
+	return expandVars(data, nil, true)
 }
 
 // expandVars substitutes "${NAME}"/"${NAME:-default}" references in raw
@@ -2057,14 +2084,19 @@ func expandEnvVars(data []byte) ([]byte, error) {
 // matching env var, and no "vars" entry) is a hard error — config loading
 // fails loudly rather than silently substituting an empty string, so a
 // broken reference can't go unnoticed.
-func expandVars(data []byte, vars map[string]string) ([]byte, error) {
+//
+// useEnv false skips (1) entirely — used for untrusted configs (see
+// LoadSandboxed).
+func expandVars(data []byte, vars map[string]string, useEnv bool) ([]byte, error) {
 	var missing []string
 	result := envVarPattern.ReplaceAllFunc(data, func(match []byte) []byte {
 		groups := envVarPattern.FindSubmatch(match)
 		name := string(groups[1])
 		hasDefault := len(groups[2]) > 0
-		if val, ok := os.LookupEnv(name); ok {
-			return []byte(val)
+		if useEnv {
+			if val, ok := os.LookupEnv(name); ok {
+				return []byte(val)
+			}
 		}
 		if val, ok := vars[name]; ok {
 			return []byte(val)

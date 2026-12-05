@@ -10,6 +10,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/pack"
 )
 
 // reloadConfig loads and validates the config at path, exactly like the
@@ -17,8 +18,11 @@ import (
 // (inline schema refs resolved, defaults applied, validated) as startup.
 // It never applies a reload that fails: the caller keeps serving the
 // previously loaded config.
+//
+// Packs are re-merged from the lock and the local cache only (offline,
+// frozen): a running instance never resolves or fetches packs.
 func reloadConfig(path string) (*config.Config, error) {
-	cfg, err := loadResolvedConfig(path)
+	cfg, err := loadEffectiveConfig(context.Background(), path, pack.InstallOptions{Mode: pack.ModeFrozen, Offline: true})
 	if err != nil {
 		return nil, err
 	}

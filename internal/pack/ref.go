@@ -1,0 +1,199 @@
+// Package pack implements the mock-pack format: versioned, distributable
+// bundles of Mockly YAML plus metadata, addressed by Docker/OCI-style
+// references (host/namespace/name:tag). See issue #229.
+package pack
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+)
+
+// DefaultRegistryHost is the hardcoded public registry used for references
+// that omit a host segment, Docker-style. It can be overridden for a single
+// process via the MOCKLY_DEFAULT_REGISTRY_HOST environment variable (applied
+// only to host-less references; an explicit host in a reference always wins).
+const DefaultRegistryHost = "registry.mockly.dev"
+
+// defaultHostEnv overrides DefaultRegistryHost for host-less references.
+const defaultHostEnv = "MOCKLY_DEFAULT_REGISTRY_HOST"
+
+// LatestTag is the implicit tag for a reference written without one, meaning
+// "the newest published version" at install/update time.
+const LatestTag = "latest"
+
+// Reference is a parsed pack reference, e.g.
+//
+//	mockly-registry.acme.internal/payments-team/payments-api:^2.3.0
+//	payments-team/payments-api            (host defaulted, latest)
+//	registry.mockly.dev/acme/legacy:1.0.2#get-order   (inline single-mock)
+//
+// The wire protocol underneath is Mockly's own index+tarball API; only the
+// naming convention is borrowed from Docker/OCI.
+type Reference struct {
+	Host      string // resolved registry host (never empty after Parse)
+	Namespace string
+	Name      string
+	// Tag as written: "" or "latest" mean newest; "2.3.0" is exact; "^2.3.0"
+	// and "~2.3.0" are client-resolved semver ranges.
+	Tag string
+	// MockID is the optional "#fragment" of an inline single-mock `from:`
+	// reference; empty for whole-pack references.
+	MockID string
+}
+
+var (
+	// segmentRe validates a namespace or name segment: lowercase alphanumeric
+	// runs separated by single ., _ or - (the Docker repository grammar).
+	segmentRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	// semverRe is the official semver.org 2.0.0 grammar (MAJOR.MINOR.PATCH
+	// with optional -prerelease and +build).
+	semverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
+		`(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?` +
+		`(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
+)
+
+// defaultHost returns the host used for references with no host segment.
+func defaultHost() string {
+	if h := strings.TrimSpace(os.Getenv(defaultHostEnv)); h != "" {
+		return h
+	}
+	return DefaultRegistryHost
+}
+
+// isHostSegment applies Docker's exact rule: the first slash-separated segment
+// is a registry host only if it contains a '.' or ':' (port), or is literally
+// "localhost". Otherwise the whole reference is namespace/name against the
+// default host.
+func isHostSegment(seg string) bool {
+	return strings.ContainsAny(seg, ".:") || seg == "localhost"
+}
+
+// isSemver reports whether s is a valid semver 2.0.0 version.
+func isSemver(s string) bool { return semverRe.MatchString(s) }
+
+// ParseReference parses a Docker/OCI-style pack reference. A missing host is
+// filled from defaultHost(); a missing tag is left empty (meaning latest).
+func ParseReference(s string) (Reference, error) {
+	raw := strings.TrimSpace(s)
+	if raw == "" {
+		return Reference{}, fmt.Errorf("pack: empty reference")
+	}
+
+	// Split off an optional "#mock-id" inline fragment first.
+	var mockID string
+	if i := strings.Index(raw, "#"); i >= 0 {
+		mockID = raw[i+1:]
+		raw = raw[:i]
+		if mockID == "" {
+			return Reference{}, fmt.Errorf("pack: reference %q has empty #mock-id fragment", s)
+		}
+	}
+
+	segs := strings.Split(raw, "/")
+
+	var host string
+	if isHostSegment(segs[0]) {
+		host = segs[0]
+		segs = segs[1:]
+	} else {
+		host = defaultHost()
+	}
+
+	// What remains must be exactly namespace/name. Mockly does not use deeper
+	// repository paths (unlike arbitrary Docker nesting).
+	if len(segs) != 2 {
+		return Reference{}, fmt.Errorf("pack: reference %q must be [host/]namespace/name[:tag], got %d path segments after host", s, len(segs))
+	}
+	namespace := segs[0]
+
+	// The tag (if any) rides on the final segment: name[:tag].
+	name, tag := segs[1], ""
+	if i := strings.LastIndex(name, ":"); i >= 0 {
+		name, tag = name[:i], name[i+1:]
+		if tag == "" {
+			return Reference{}, fmt.Errorf("pack: reference %q has empty tag", s)
+		}
+	}
+
+	if !segmentRe.MatchString(namespace) {
+		return Reference{}, fmt.Errorf("pack: invalid namespace %q in reference %q", namespace, s)
+	}
+	if !segmentRe.MatchString(name) {
+		return Reference{}, fmt.Errorf("pack: invalid name %q in reference %q", name, s)
+	}
+
+	ref := Reference{Host: host, Namespace: namespace, Name: name, Tag: tag, MockID: mockID}
+	if err := validateTag(tag, s); err != nil {
+		return Reference{}, err
+	}
+	return ref, nil
+}
+
+// validateTag checks an as-written tag: empty/latest are fine; a ^/~ prefix
+// marks a range whose remainder must be semver; anything else must be an exact
+// semver version. Range resolution against a registry index happens later.
+func validateTag(tag, orig string) error {
+	switch {
+	case tag == "" || tag == LatestTag:
+		return nil
+	case strings.HasPrefix(tag, "^"), strings.HasPrefix(tag, "~"):
+		if base := tag[1:]; !isSemver(base) {
+			return fmt.Errorf("pack: invalid range tag %q in reference %q (expected %c<major.minor.patch>)", tag, orig, tag[0])
+		}
+		return nil
+	default:
+		if !isSemver(tag) {
+			return fmt.Errorf("pack: invalid tag %q in reference %q (expected exact semver, ^range or ~range)", tag, orig)
+		}
+		return nil
+	}
+}
+
+// IsRange reports whether the tag is a client-resolved semver range (^ or ~).
+func (r Reference) IsRange() bool {
+	return strings.HasPrefix(r.Tag, "^") || strings.HasPrefix(r.Tag, "~")
+}
+
+// IsLatest reports whether the reference resolves to the newest published
+// version (no tag, or an explicit :latest).
+func (r Reference) IsLatest() bool {
+	return r.Tag == "" || r.Tag == LatestTag
+}
+
+// IsExact reports whether the tag pins one concrete semver version.
+func (r Reference) IsExact() bool {
+	return !r.IsLatest() && !r.IsRange()
+}
+
+// Repository returns the host-less "namespace/name" identity.
+func (r Reference) Repository() string {
+	return r.Namespace + "/" + r.Name
+}
+
+// RepositoryRef returns the host-qualified, tag-less "host/namespace/name"
+// identity — the stable key a mockly.lock entry records (tag and resolved_tag
+// are stored separately).
+func (r Reference) RepositoryRef() string {
+	return r.Host + "/" + r.Namespace + "/" + r.Name
+}
+
+// String renders the canonical "host/namespace/name[:tag][#mock-id]" form.
+func (r Reference) String() string {
+	var b strings.Builder
+	b.WriteString(r.Host)
+	b.WriteByte('/')
+	b.WriteString(r.Namespace)
+	b.WriteByte('/')
+	b.WriteString(r.Name)
+	if r.Tag != "" {
+		b.WriteByte(':')
+		b.WriteString(r.Tag)
+	}
+	if r.MockID != "" {
+		b.WriteByte('#')
+		b.WriteString(r.MockID)
+	}
+	return b.String()
+}

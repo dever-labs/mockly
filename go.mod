@@ -3,6 +3,7 @@ module github.com/dever-labs/mockly
 go 1.26.9
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/bufbuild/protocompile v0.14.1
 	github.com/emersion/go-smtp v0.26.0
 	github.com/fsnotify/fsnotify v1.10.1

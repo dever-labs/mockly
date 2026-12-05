@@ -57,6 +57,23 @@ type Config struct {
 	// passed to Load; an included file's own Include field is ignored, so
 	// include chains can't form (accidentally or otherwise).
 	Include []string `yaml:"include,omitempty" json:"include,omitempty"`
+	// Packs lists distributable mock packs this config pulls in from a
+	// registry, by fully-qualified reference ([host/]namespace/name:tag). Each
+	// pack's mocks are merged in before startup (local ids always win; between
+	// packs, the later-declared pack wins on an id collision). There is
+	// deliberately no "registries:" block — a ref's host segment *is* the
+	// registry. See the internal/pack package for resolution and merge.
+	Packs []PackSpec `yaml:"packs,omitempty" json:"packs,omitempty"`
+}
+
+// PackSpec is one entry in the top-level packs: list. Ref is a fully-qualified
+// pack reference; PathPrefix/PortOffset are the remap escape hatches used to
+// resolve a port/path conflict reported by the pre-check without editing the
+// pack itself.
+type PackSpec struct {
+	Ref        string `yaml:"ref" json:"ref"`
+	PathPrefix string `yaml:"path_prefix,omitempty" json:"path_prefix,omitempty"`
+	PortOffset int    `yaml:"port_offset,omitempty" json:"port_offset,omitempty"`
 }
 
 type MocklyConfig struct {

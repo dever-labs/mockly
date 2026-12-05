@@ -243,3 +243,25 @@ func fileSHA256(t *testing.T, path string) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+func TestBuildRejectsDotDotFileNames(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"pack.yaml":          "include:\n  - fixtures/**\n",
+		"mockly.yaml":        sampleEntrypoint,
+		"fixtures/a..b.json": "{}",
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
+	if _, err := pack.Build(dir, ref, pack.BuildOptions{DryRun: true}); err == nil {
+		t.Fatal("expected Build to refuse a file name containing \"..\"")
+	}
+}

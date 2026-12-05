@@ -211,6 +211,7 @@ func TestReadArchiveRejectsUnsafeOrInconsistent(t *testing.T) {
 	cases := map[string][]tarEntry{
 		"path traversal":   validEntries(tarEntry{name: "../evil", body: "x"}),
 		"nested traversal": validEntries(tarEntry{name: "a/../../evil", body: "x"}),
+		"dotdot in name":   validEntries(tarEntry{name: "a..b.json", body: "x"}),
 		"absolute path":    validEntries(tarEntry{name: "/etc/evil", body: "x"}),
 		"backslash path":   validEntries(tarEntry{name: `..\\evil`, body: "x"}),
 		"symlink":          validEntries(tarEntry{name: "link", typeflag: tar.TypeSymlink}),

@@ -129,16 +129,22 @@ func ReadArchive(tarball []byte) (*Archive, error) {
 }
 
 // cleanEntryName normalizes a tar entry name and rejects anything that could
-// escape the extraction directory.
+// escape the extraction directory. Any ".." in a name is refused outright —
+// not only ".." path segments — which also keeps the rule trivially auditable;
+// Build refuses to bundle such files (validPackPath), so no legitimately
+// built pack is affected.
 func cleanEntryName(name string) (string, error) {
-	if name == "" || strings.Contains(name, `\`) || path.IsAbs(name) {
+	if !validPackPath(name) {
 		return "", fmt.Errorf("pack: unsafe tarball entry %q", name)
 	}
-	clean := path.Clean(name)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", fmt.Errorf("pack: unsafe tarball entry %q", name)
-	}
-	return clean, nil
+	return path.Clean(name), nil
+}
+
+// validPackPath reports whether a slash-separated pack file path is safe to
+// bundle and extract: relative, non-empty, no backslashes, no "..".
+func validPackPath(name string) bool {
+	return name != "" && !path.IsAbs(name) && !strings.Contains(name, `\`) &&
+		!strings.Contains(name, "..") && path.Clean(name) != "."
 }
 
 // verifyChecksums checks CHECKSUMS.sha256 ("<hex>  <path>" lines) against the

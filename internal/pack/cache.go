@@ -91,6 +91,11 @@ func StoreCached(integrity string, tarball []byte) (*CachedPack, error) {
 	defer os.RemoveAll(tmp) //nolint:errcheck // gone after a successful rename
 
 	for name, data := range archive.Files {
+		// ReadArchive already rejected unsafe names; re-checked right at the
+		// write so extraction never depends on that staying in sync.
+		if strings.Contains(name, "..") || filepath.IsAbs(name) {
+			return nil, fmt.Errorf("pack: unsafe file name %q in archive", name)
+		}
 		dst := filepath.Join(tmp, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return nil, err

@@ -154,6 +154,11 @@ func resolveIncludes(sourceDir string, patterns []string, entrypoint string) ([]
 		if len(matches) == 0 {
 			return nil, fmt.Errorf("pack: include glob %q matched no files", pat)
 		}
+		for _, m := range matches {
+			if !validPackPath(m) {
+				return nil, fmt.Errorf("pack: cannot bundle %q: file names containing \"..\" are not allowed in packs", m)
+			}
+		}
 		out = append(out, matches...)
 	}
 	// The entrypoint is always bundled separately; don't double-count it if an

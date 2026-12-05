@@ -44,6 +44,9 @@ binary with a built-in web UI and REST management API.`,
 		faultCmd(),
 		packCmd(),
 		newCmd(),
+		fetchCmd(),
+		updateCmd(),
+		cacheCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

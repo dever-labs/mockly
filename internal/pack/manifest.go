@@ -180,7 +180,7 @@ func portOnlyProtocols(p *config.ProtocolsConfig, skip map[string]bool) map[stri
 			continue
 		}
 		fv := v.Field(i)
-		if fv.Kind() != reflect.Ptr || fv.IsNil() {
+		if fv.Kind() != reflect.Pointer || fv.IsNil() {
 			continue
 		}
 		elem := fv.Elem()

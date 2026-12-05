@@ -175,7 +175,8 @@ func writeTarball(outPath, sourceDir string, sourceFiles []string, manifest *Man
 	if err != nil {
 		return nil, fmt.Errorf("pack: creating tarball: %w", err)
 	}
-	defer f.Close()
+	// Only reached on error paths; the success path closes and checks below.
+	defer f.Close() //nolint:errcheck
 
 	hasher := sha256.New()
 	counter := &countingWriter{}
@@ -222,6 +223,9 @@ func writeTarball(outPath, sourceDir string, sourceFiles []string, manifest *Man
 	}
 	if err := gz.Close(); err != nil {
 		return nil, fmt.Errorf("pack: finalizing gzip: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("pack: closing tarball: %w", err)
 	}
 	return &TarballInfo{SHA256: hex.EncodeToString(hasher.Sum(nil)), SizeBytes: counter.n}, nil
 }

@@ -43,6 +43,11 @@ type InstallOptions struct {
 	// SkipConflictCheck skips the footprint pre-check — for ad-hoc
 	// `mockly fetch <ref>`, whose pack isn't merged into any config.
 	SkipConflictCheck bool
+	// Offline fails instead of touching the network: every pack must already
+	// be pinned in the lock and present in the cache. Used when a running
+	// `mockly start --watch` reloads its config — a running instance never
+	// fetches packs.
+	Offline bool
 }
 
 // Installed is one pack ready to use: its lock entry and cached contents.
@@ -155,6 +160,9 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 		if cached != nil {
 			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached}, nil
 		}
+		if opts.Offline {
+			return nil, fmt.Errorf("pack: %s:%s is not in the local cache (restart mockly to fetch it)", ref.RepositoryRef(), locked.ResolvedTag)
+		}
 		m, raw, err := in.Client.FetchManifest(ctx, ref, locked.ResolvedTag)
 		if err != nil {
 			return nil, err
@@ -169,6 +177,9 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 	}
 
 	// Unreachable for ModeFrozen: CheckDrift guaranteed a matching entry.
+	if opts.Offline {
+		return nil, fmt.Errorf("pack: %s is not pinned in %s (restart mockly to resolve it)", ref, LockFileName)
+	}
 	tag := ref.Tag
 	if !ref.IsExact() {
 		ix, err := in.Client.FetchIndex(ctx, ref)

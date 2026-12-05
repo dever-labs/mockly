@@ -2,6 +2,7 @@ package pack
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dever-labs/mockly/internal/config"
 )
@@ -37,7 +38,11 @@ func ParseSpecs(specs []config.PackSpec) ([]Spec, error) {
 		if s.PortOffset < 0 {
 			return nil, fmt.Errorf("packs[%d]: port_offset must not be negative", i)
 		}
-		out = append(out, Spec{Ref: ref, PathPrefix: s.PathPrefix, PortOffset: s.PortOffset})
+		prefix := strings.TrimRight(s.PathPrefix, "/")
+		if s.PathPrefix != "" && !strings.HasPrefix(prefix, "/") {
+			return nil, fmt.Errorf("packs[%d]: path_prefix %q must start with \"/\"", i, s.PathPrefix)
+		}
+		out = append(out, Spec{Ref: ref, PathPrefix: prefix, PortOffset: s.PortOffset})
 	}
 	return out, nil
 }

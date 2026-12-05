@@ -178,6 +178,7 @@ func cacheCmd() *cobra.Command {
 // packProject is the pack-related state of one mockly.yaml: its declared
 // packs, its own footprint, and its mockly.lock.
 type packProject struct {
+	cfg        *config.Config
 	configPath string // the main mockly.yaml (directory mode resolved)
 	lockPath   string
 	specs      []pack.Spec
@@ -204,6 +205,7 @@ func loadPackProject(cfgPath string) (*packProject, error) {
 		return nil, err
 	}
 	return &packProject{
+		cfg:        cfg,
 		configPath: mainPath,
 		lockPath:   lockPath,
 		specs:      specs,
@@ -221,7 +223,8 @@ func (p *packProject) declares(repoRef string) bool {
 	return false
 }
 
-// install runs the installer and persists the updated lock.
+// install runs the installer and persists the updated lock. Frozen and
+// offline runs never write it: they only ever verify what's pinned.
 func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -231,11 +234,44 @@ func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.
 	if err != nil {
 		return nil, err
 	}
-	if err := lock.Save(p.lockPath); err != nil {
-		return nil, err
+	if opts.Mode != pack.ModeFrozen && !opts.Offline {
+		if err := lock.Save(p.lockPath); err != nil {
+			return nil, err
+		}
 	}
 	p.lock = lock
 	return installed, nil
+}
+
+// loadEffectiveConfig loads the config at path and merges in every pack its
+// packs: list declares — installing whatever is missing (per opts), loading
+// each pack sandboxed, and applying the local-wins / later-pack-wins merge.
+// Warnings go to stderr. A config without packs: is returned as loaded.
+func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOptions) (*config.Config, error) {
+	proj, err := loadPackProject(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(proj.specs) == 0 {
+		return proj.cfg, nil
+	}
+	opts.Local = proj.local
+	installed, err := proj.install(ctx, proj.specs, opts)
+	if err != nil {
+		return nil, err
+	}
+	packCfgs, warnings, err := pack.LoadInstalled(installed)
+	if err != nil {
+		return nil, err
+	}
+	mergeWarnings, err := pack.MergePacks(proj.cfg, packCfgs)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range append(warnings, mergeWarnings...) {
+		fmt.Fprintln(os.Stderr, "warn:", w)
+	}
+	return proj.cfg, nil
 }
 
 // localFootprint is what the local config itself binds: its protocols plus

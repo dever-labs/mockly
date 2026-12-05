@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -154,5 +155,58 @@ func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	layout := pack.Layout{Root: t.TempDir()}
+	srv := httptest.NewServer(http.FileServer(http.Dir(layout.Root)))
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	src := t.TempDir()
+	writeTestFile(t, filepath.Join(src, "pack.yaml"), "description: d\n")
+	writeTestFile(t, filepath.Join(src, "mockly.yaml"),
+		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: from-pack\n        request: {method: GET, path: /x}\n        response: {status: 200, body: pack}\n")
+	ref, err := pack.ParseReference(host + "/team/api:1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := pack.Build(src, ref, pack.BuildOptions{OutputPath: filepath.Join(src, "p.tgz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := layout.Publish(ref, []byte(readFile(t, res.TarballPath)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	proj := t.TempDir()
+	cfgPath := filepath.Join(proj, "mockly.yaml")
+	writeTestFile(t, cfgPath, "protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: local\n        request: {method: GET, path: /local}\n        response: {status: 200}\npacks:\n  - ref: "+host+"/team/api:^1.0.0\n    path_prefix: /api\n")
+
+	ctx := context.Background()
+	if _, err := loadEffectiveConfig(ctx, cfgPath, pack.InstallOptions{Mode: pack.ModeFrozen}); err == nil {
+		t.Fatal("--frozen-lockfile with no mockly.lock must fail")
+	}
+
+	cfg, err := loadEffectiveConfig(ctx, cfgPath, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, m := range cfg.Protocols.HTTP.Mocks {
+		paths[m.ID] = m.Request.Path
+	}
+	if paths["local"] != "/local" || paths["from-pack"] != "/api/x" {
+		t.Fatalf("merged mocks = %v", paths)
+	}
+	if _, err := os.Stat(filepath.Join(proj, pack.LockFileName)); err != nil {
+		t.Fatalf("mockly.lock not written: %v", err)
+	}
+
+	// A --watch reload is offline + frozen: works with the registry gone.
+	srv.Close()
+	if _, err := reloadConfig(cfgPath); err != nil {
+		t.Fatalf("offline reload: %v", err)
 	}
 }

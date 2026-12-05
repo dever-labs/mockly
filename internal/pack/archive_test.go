@@ -68,7 +68,7 @@ func readTarball(t *testing.T, path string) map[string][]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		t.Fatal(err)
@@ -197,8 +197,12 @@ func TestBuildDryRun(t *testing.T) {
 func TestBuildDeadGlobFails(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte("include:\n  - nope/**\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "mockly.yaml"), []byte(sampleEntrypoint), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte("include:\n  - nope/**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mockly.yaml"), []byte(sampleEntrypoint), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
 	if _, err := pack.Build(dir, ref, pack.BuildOptions{DryRun: true}); err == nil {
 		t.Fatal("expected dead-glob error for include that matches nothing")
@@ -208,7 +212,9 @@ func TestBuildDeadGlobFails(t *testing.T) {
 func TestBuildMissingEntrypointFails(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte("entrypoint: missing.yaml\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte("entrypoint: missing.yaml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
 	if _, err := pack.Build(dir, ref, pack.BuildOptions{DryRun: true}); err == nil {
 		t.Fatal("expected error for missing entrypoint")
@@ -230,7 +236,7 @@ func fileSHA256(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		t.Fatal(err)

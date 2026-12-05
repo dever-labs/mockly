@@ -379,6 +379,10 @@ jobs:
     needs: [build, e2e]
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && contains(inputs.targets, 'release-assets'))
     runs-on: ubuntu-latest
+    # OpenBao's cd-publish-mockly role is bound to this environment, so only
+    # this job (not npm/PyPI/NuGet, which also hold id-token: write) can mint
+    # the App token. The environment only deploys from main and v* tags.
+    environment: release-publish
     permissions:
       contents: write # attach release assets
       packages: write # push the Docker image to ghcr.io

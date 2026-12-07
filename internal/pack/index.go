@@ -100,3 +100,29 @@ func parseManifest(data []byte) (*Manifest, error) {
 	}
 	return &m, nil
 }
+
+// MergeIndex combines a registry's own index with an upstream one (a
+// pull-through mirror). Versions stored locally win on a tag collision; the
+// rest come from upstream. Either side may be nil.
+func MergeIndex(local, upstream *Index) (*Index, error) {
+	out := &Index{SchemaVersion: SchemaVersion}
+	for _, ix := range []*Index{local, upstream} {
+		if ix == nil {
+			continue
+		}
+		if out.Name == "" {
+			out.Name = ix.Name
+		}
+		for _, v := range ix.Versions {
+			if out.Find(v.Tag) == nil {
+				if err := out.add(v); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// MarshalIndex renders an index exactly as a registry serves it.
+func MarshalIndex(ix *Index) ([]byte, error) { return marshalJSON(ix) }

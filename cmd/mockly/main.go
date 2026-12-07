@@ -47,6 +47,9 @@ binary with a built-in web UI and REST management API.`,
 		fetchCmd(),
 		updateCmd(),
 		cacheCmd(),
+		publishCmd(),
+		authCmd(),
+		registryCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

@@ -238,3 +238,84 @@ func TestReadArchiveRejectsUnsafeOrInconsistent(t *testing.T) {
 		t.Fatal("non-gzip: expected rejection")
 	}
 }
+
+func TestLayoutImportStoresUpstreamBytesVerified(t *testing.T) {
+	src := pack.Layout{Root: t.TempDir()}
+	ref := mustRef(t, "reg.example/team/api:1.0.0")
+	tb := buildTarball(t, ref, "one")
+	published := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	if _, err := src.Publish(ref, tb, published); err != nil {
+		t.Fatal(err)
+	}
+	read := func(file string) []byte {
+		data, err := os.ReadFile(src.VersionFile(ref, ref.Tag, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	manifest, info := read("manifest.json"), read("info.json")
+
+	dst := pack.Layout{Root: t.TempDir()}
+	otherRef := mustRef(t, "reg.example/team/other:1.0.0")
+	for name, tc := range map[string]struct {
+		ref                     pack.Reference
+		manifest, info, tarball []byte
+	}{
+		"wrong ref":            {otherRef, manifest, info, tb},
+		"tampered tarball":     {ref, manifest, info, buildTarball(t, ref, "evil")},
+		"info for another":     {ref, manifest, bytes.Replace(info, []byte(`"team/api"`), []byte(`"team/other"`), 1), tb},
+		"manifest for another": {ref, bytes.Replace(manifest, []byte(`"team/api"`), []byte(`"team/other"`), 1), info, tb},
+		"garbage manifest":     {ref, []byte("{"), info, tb},
+		"manifest no digest":   {ref, bytes.Replace(manifest, []byte(`"tarball"`), []byte(`"x_tarball"`), 1), info, tb},
+	} {
+		if err := dst.Import(tc.ref, tc.manifest, tc.info, tc.tarball, published); err == nil {
+			t.Errorf("%s: import accepted", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dst.Root, "v1")); !os.IsNotExist(err) {
+		t.Fatalf("rejected imports wrote files: %v", err)
+	}
+
+	if err := dst.Import(ref, manifest, info, tb, published); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"manifest.json", "info.json", "pack.tar.gz"} {
+		got, _ := os.ReadFile(dst.VersionFile(ref, ref.Tag, f))
+		if !bytes.Equal(got, read(f)) {
+			t.Fatalf("imported %s is not byte-identical", f)
+		}
+	}
+	ix, err := dst.ReadIndex("team", "api")
+	if err != nil || ix.Latest != "1.0.0" || !ix.Find("1.0.0").PublishedAt.Equal(published) {
+		t.Fatalf("index after import: %+v, %v", ix, err)
+	}
+	// Idempotent.
+	if err := dst.Import(ref, manifest, info, tb, published); err != nil {
+		t.Fatalf("re-import: %v", err)
+	}
+}
+
+func TestLayoutSummaries(t *testing.T) {
+	l := pack.Layout{Root: t.TempDir()}
+	for _, s := range []string{"reg.example/b/api:1.0.0", "reg.example/a/api:1.0.0", "reg.example/a/api:2.0.0"} {
+		r := mustRef(t, s)
+		if _, err := l.Publish(r, buildTarball(t, r, s), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A stray directory doesn't break listing.
+	if err := os.MkdirAll(filepath.Join(l.Root, "v1", "packs", "junk", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(l.Root, "v1", "packs", "junk", "x", "index.json"), "not json")
+
+	got, err := l.Summaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "a/api" || got[0].Latest != "2.0.0" || got[0].Versions != 2 ||
+		got[0].Description != "d" || strings.Join(got[0].Protocols, ",") != "http" || got[1].Name != "b/api" {
+		t.Fatalf("summaries = %+v", got)
+	}
+}

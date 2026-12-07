@@ -197,3 +197,21 @@ func (r Reference) String() string {
 	}
 	return b.String()
 }
+
+// NewReference builds a Reference from already-split parts (e.g. URL path
+// segments on the registry server), validating them with the same grammar
+// ParseReference applies. A namespace, name or tag that could smuggle a path
+// separator, "..", a fragment or a range never passes.
+func NewReference(host, namespace, name, tag string) (Reference, error) {
+	orig := host + "/" + namespace + "/" + name + ":" + tag
+	if !segmentRe.MatchString(namespace) {
+		return Reference{}, fmt.Errorf("pack: invalid namespace %q", namespace)
+	}
+	if !segmentRe.MatchString(name) {
+		return Reference{}, fmt.Errorf("pack: invalid name %q", name)
+	}
+	if err := validateTag(tag, orig); err != nil {
+		return Reference{}, err
+	}
+	return Reference{Host: host, Namespace: namespace, Name: name, Tag: tag}, nil
+}

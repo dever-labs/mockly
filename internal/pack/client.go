@@ -1,7 +1,9 @@
 package pack
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,8 +43,8 @@ type Client struct {
 	// DefaultBaseURL; tests override it.
 	BaseURL func(host string) string
 	// Token returns a bearer token for host, or "" for anonymous access.
-	// Defaults to TokenFromEnv.
-	Token func(host string) string
+	// Defaults to ResolveToken (env var, then the stored session).
+	Token func(host string) (string, error)
 }
 
 // NewClient returns a Client with a timeout-bounded HTTP client that honours
@@ -65,7 +67,7 @@ func NewClient() *Client {
 			},
 		},
 		BaseURL: DefaultBaseURL,
-		Token:   TokenFromEnv,
+		Token:   ResolveToken,
 	}
 }
 
@@ -146,10 +148,99 @@ func (c *Client) FetchManifest(ctx context.Context, ref Reference, tag string) (
 	return m, data, nil
 }
 
+// FetchInfo returns the served info.json for an exact tag, parsed and raw.
+func (c *Client) FetchInfo(ctx context.Context, ref Reference, tag string) (*Info, []byte, error) {
+	data, err := c.get(ctx, ref, c.packURL(ref, tag, infoFileName), maxIndexBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := parseInfo(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.Name != ref.Repository() || info.Tag != tag {
+		return nil, nil, fmt.Errorf("pack: %s served info for %s:%s when asked for %s:%s",
+			ref.Host, info.Name, info.Tag, ref.Repository(), tag)
+	}
+	return info, data, nil
+}
+
 // FetchTarball downloads pack.tar.gz for an exact tag. The caller must verify
 // its digest before trusting it.
 func (c *Client) FetchTarball(ctx context.Context, ref Reference, tag string) ([]byte, error) {
 	return c.get(ctx, ref, c.packURL(ref, tag, TarballName), MaxTarballBytes)
+}
+
+// Publish uploads a built pack.tar.gz as ref (which must carry an exact tag)
+// with PUT /v1/packs/{namespace}/{name}/{tag}. It returns the manifest the
+// registry now serves, and whether this call created the version (false when
+// identical bytes were already published — publishing is idempotent).
+// Different bytes for an existing tag fail with ErrVersionExists.
+func (c *Client) Publish(ctx context.Context, ref Reference, tarball []byte) (*Manifest, bool, error) {
+	if !ref.IsExact() {
+		return nil, false, fmt.Errorf("pack: publish needs an exact version tag (host/namespace/name:1.2.3), got %q", ref)
+	}
+	url := c.packURL(ref, ref.Tag)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(tarball))
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/gzip")
+	body, status, err := c.do(req, ref.Host, maxManifestBytes)
+	if err != nil {
+		return nil, false, err
+	}
+	switch status {
+	case http.StatusOK, http.StatusCreated:
+		m, err := parseManifest(body)
+		if err != nil {
+			return nil, false, err
+		}
+		return m, status == http.StatusCreated, nil
+	case http.StatusConflict:
+		return nil, false, fmt.Errorf("%w: %s (versions are immutable — bump the tag and rebuild)", ErrVersionExists, ref)
+	default:
+		return nil, false, c.statusError(url, ref.Host, status, body)
+	}
+}
+
+// Identity is who a registry token belongs to and what it may publish.
+type Identity struct {
+	Name    string   `json:"name"`
+	Publish []string `json:"publish,omitempty"`
+}
+
+// ErrNoWhoAmI means the registry has no /v1/auth/whoami endpoint (e.g. a
+// static file host), so a token can't be checked up front.
+var ErrNoWhoAmI = errors.New("registry does not support token verification")
+
+// WhoAmI checks token against host's GET /v1/auth/whoami. An empty token uses
+// the client's own token lookup.
+func (c *Client) WhoAmI(ctx context.Context, host, token string) (*Identity, error) {
+	url := c.BaseURL(host) + "/v1/auth/whoami"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	body, status, err := c.do(req, host, maxManifestBytes)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+		var id Identity
+		if err := json.Unmarshal(body, &id); err != nil {
+			return nil, fmt.Errorf("pack: parsing whoami from %s: %w", host, err)
+		}
+		return &id, nil
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return nil, ErrNoWhoAmI
+	default:
+		return nil, c.statusError(url, host, status, body)
+	}
 }
 
 func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64) ([]byte, error) {
@@ -157,33 +248,70 @@ func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64
 	if err != nil {
 		return nil, err
 	}
+	body, status, err := c.do(req, ref.Host, limit)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+		return body, nil
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("pack: %s: %w", url, ErrNotFound)
+	default:
+		return nil, c.statusError(url, ref.Host, status, body)
+	}
+}
+
+// do sends req (adding the User-Agent and, unless already set, host's bearer
+// token) and reads at most limit bytes of the response body.
+func (c *Client) do(req *http.Request, host string, limit int64) ([]byte, int, error) {
 	req.Header.Set("User-Agent", "mockly")
-	if tok := c.Token(ref.Host); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
+	if req.Header.Get("Authorization") == "" && c.Token != nil {
+		tok, err := c.Token(host)
+		if err != nil {
+			return nil, 0, err
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("pack: fetching %s: %w", url, err)
+		return nil, 0, fmt.Errorf("pack: %s %s: %w", req.Method, req.URL, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return nil, fmt.Errorf("pack: %s: %w", url, ErrNotFound)
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, fmt.Errorf("pack: %s: %s — %s requires authentication; set %s to a registry token",
-			url, resp.Status, ref.Host, TokenEnvVar(ref.Host))
-	default:
-		return nil, fmt.Errorf("pack: %s: unexpected status %s", url, resp.Status)
-	}
-
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("pack: reading %s: %w", url, err)
+		return nil, 0, fmt.Errorf("pack: reading %s: %w", req.URL, err)
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("pack: %s is larger than the %d-byte limit", url, limit)
+		if resp.StatusCode != http.StatusOK {
+			data = data[:limit]
+		} else {
+			return nil, 0, fmt.Errorf("pack: %s is larger than the %d-byte limit", req.URL, limit)
+		}
 	}
-	return data, nil
+	return data, resp.StatusCode, nil
+}
+
+// statusError turns a non-success response into an actionable error, using
+// the registry's {"error": "..."} body when it sent one.
+func (c *Client) statusError(url, host string, status int, body []byte) error {
+	detail := http.StatusText(status)
+	var e struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil && e.Error != "" {
+		detail = e.Error
+	}
+	switch status {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("pack: %s: %d %s — %s requires authentication; run `mockly auth login %s` or set %s",
+			url, status, detail, host, host, TokenEnvVar(host))
+	case http.StatusForbidden:
+		return fmt.Errorf("pack: %s: %d %s — your %s token isn't allowed to do this", url, status, detail, host)
+	default:
+		return fmt.Errorf("pack: %s: unexpected status %d: %s", url, status, detail)
+	}
 }

@@ -8,12 +8,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
 // ErrVersionExists is returned when publishing a tag that is already published
 // with different content. Published versions are immutable.
 var ErrVersionExists = errors.New("pack: version already published with different content")
+
+// ErrInvalidPack wraps every reason Publish rejects an uploaded tarball's
+// content (as opposed to a storage failure), so a registry server can answer
+// 400 with the reason rather than 500.
+var ErrInvalidPack = errors.New("invalid pack")
 
 // Layout is a registry's read path on disk: exactly the files served under
 // /v1/packs/..., so any static file server (nginx, S3, a CDN) pointed at Root
@@ -49,7 +55,7 @@ func (l Layout) Publish(ref Reference, tarball []byte, publishedAt time.Time) (*
 	digest := hex.EncodeToString(sum[:])
 
 	dir := l.packDir(ref.Namespace, ref.Name)
-	ix, err := l.readIndex(ref.Namespace, ref.Name)
+	ix, err := l.ReadIndex(ref.Namespace, ref.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -66,11 +72,11 @@ func (l Layout) Publish(ref Reference, tarball []byte, publishedAt time.Time) (*
 
 	archive, err := ReadArchive(tarball)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
 	}
 	if archive.Manifest.Name != ref.Repository() || archive.Manifest.Tag != ref.Tag {
-		return nil, fmt.Errorf("pack: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
-			archive.Manifest.Name, archive.Manifest.Tag, ref.Repository(), ref.Tag, ref)
+		return nil, fmt.Errorf("%w: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
+			ErrInvalidPack, archive.Manifest.Name, archive.Manifest.Tag, ref.Repository(), ref.Tag, ref)
 	}
 
 	manifest := *archive.Manifest
@@ -98,24 +104,162 @@ func (l Layout) Publish(ref Reference, tarball []byte, publishedAt time.Time) (*
 		}
 	}
 
-	if ix.Name == "" {
-		ix.Name = ref.Repository()
-	}
-	if err := ix.add(IndexVersion{Tag: ref.Tag, PublishedAt: publishedAt.UTC(), SHA256: digest}); err != nil {
-		return nil, err
-	}
-	indexJSON, err := marshalJSON(ix)
-	if err != nil {
-		return nil, err
-	}
-	if err := writeFileAtomic(filepath.Join(dir, IndexFileName), indexJSON); err != nil {
+	if err := l.addToIndex(ref, ix, IndexVersion{Tag: ref.Tag, PublishedAt: publishedAt.UTC(), SHA256: digest}); err != nil {
 		return nil, err
 	}
 	return &manifest, nil
 }
 
-// readIndex loads a pack's index.json, or an empty index if none exists yet.
-func (l Layout) readIndex(namespace, name string) (*Index, error) {
+// Import stores a version fetched from another registry (a pull-through
+// mirror filling its cache) byte-for-byte, so the served manifest.json keeps
+// the digest a client's mockly.lock pinned against the upstream. Everything
+// is verified before anything is written: both manifests and info.json must
+// name ref, and the tarball must match the served manifest's digest and be a
+// valid pack. Importing an identical version again is a no-op; a different
+// tarball for a stored tag returns ErrVersionExists.
+func (l Layout) Import(ref Reference, manifestRaw, infoRaw, tarball []byte, publishedAt time.Time) error {
+	if !ref.IsExact() {
+		return fmt.Errorf("pack: import needs an exact version tag, got %q", ref.Tag)
+	}
+	m, err := parseManifest(manifestRaw)
+	if err != nil {
+		return err
+	}
+	if m.Name != ref.Repository() || m.Tag != ref.Tag {
+		return fmt.Errorf("pack: manifest names %s:%s, not %s:%s", m.Name, m.Tag, ref.Repository(), ref.Tag)
+	}
+	if m.Tarball == nil {
+		return fmt.Errorf("pack: manifest for %s has no tarball digest", ref)
+	}
+	if err := VerifyIntegrity(tarball, "sha256-"+m.Tarball.SHA256); err != nil {
+		return err
+	}
+	info, err := parseInfo(infoRaw)
+	if err != nil {
+		return err
+	}
+	if info.Name != ref.Repository() || info.Tag != ref.Tag {
+		return fmt.Errorf("pack: info.json names %s:%s, not %s:%s", info.Name, info.Tag, ref.Repository(), ref.Tag)
+	}
+	archive, err := ReadArchive(tarball)
+	if err != nil {
+		return err
+	}
+	if archive.Manifest.Name != ref.Repository() || archive.Manifest.Tag != ref.Tag {
+		return fmt.Errorf("pack: tarball was built as %s:%s, not %s:%s",
+			archive.Manifest.Name, archive.Manifest.Tag, ref.Repository(), ref.Tag)
+	}
+
+	ix, err := l.ReadIndex(ref.Namespace, ref.Name)
+	if err != nil {
+		return err
+	}
+	if existing := ix.Find(ref.Tag); existing != nil {
+		if existing.SHA256 != m.Tarball.SHA256 {
+			return fmt.Errorf("%w: %s", ErrVersionExists, ref)
+		}
+		return nil
+	}
+
+	verDir := filepath.Join(l.packDir(ref.Namespace, ref.Name), ref.Tag)
+	if err := os.MkdirAll(verDir, 0o755); err != nil {
+		return err
+	}
+	for name, data := range map[string][]byte{
+		TarballName:      tarball,
+		manifestFileName: manifestRaw,
+		infoFileName:     infoRaw,
+	} {
+		if err := writeFileAtomic(filepath.Join(verDir, name), data); err != nil {
+			return err
+		}
+	}
+	return l.addToIndex(ref, ix, IndexVersion{Tag: ref.Tag, PublishedAt: publishedAt.UTC(), SHA256: m.Tarball.SHA256})
+}
+
+// addToIndex records v in ix and rewrites index.json. It runs after the
+// version's files are in place, so a reader never sees an index entry whose
+// files aren't there yet.
+func (l Layout) addToIndex(ref Reference, ix *Index, v IndexVersion) error {
+	if ix.Name == "" {
+		ix.Name = ref.Repository()
+	}
+	if err := ix.add(v); err != nil {
+		return err
+	}
+	indexJSON, err := marshalJSON(ix)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(l.packDir(ref.Namespace, ref.Name), IndexFileName), indexJSON)
+}
+
+// VersionFile returns the on-disk path of one served file of a version
+// (manifest.json, info.json or pack.tar.gz), or of index.json when tag is
+// empty. ref's segments must already be validated (see NewReference).
+func (l Layout) VersionFile(ref Reference, tag, file string) string {
+	if tag == "" {
+		return filepath.Join(l.packDir(ref.Namespace, ref.Name), IndexFileName)
+	}
+	return filepath.Join(l.packDir(ref.Namespace, ref.Name), tag, file)
+}
+
+// PackSummary is one pack's search/browse entry, taken from its latest
+// version.
+type PackSummary struct {
+	Name        string    `json:"name"`
+	Latest      string    `json:"latest"`
+	PublishedAt time.Time `json:"published_at"`
+	Versions    int       `json:"versions"`
+	Description string    `json:"description,omitempty"`
+	License     string    `json:"license,omitempty"`
+	Owner       string    `json:"owner,omitempty"`
+	Tags        []string  `json:"tags,omitempty"`
+	Protocols   []string  `json:"protocols,omitempty"`
+}
+
+// Summaries lists every pack stored in the layout, sorted by name. Packs
+// whose files can't be read are skipped (a half-written or foreign
+// directory must not break browsing the rest).
+func (l Layout) Summaries() ([]PackSummary, error) {
+	matches, err := filepath.Glob(filepath.Join(l.Root, "v1", "packs", "*", "*", IndexFileName))
+	if err != nil {
+		return nil, err
+	}
+	var out []PackSummary
+	for _, indexPath := range matches {
+		data, err := os.ReadFile(indexPath)
+		if err != nil {
+			continue
+		}
+		ix, err := parseIndex(data)
+		if err != nil || ix.Latest == "" {
+			continue
+		}
+		latest := ix.Find(ix.Latest)
+		if latest == nil {
+			continue
+		}
+		verDir := filepath.Join(filepath.Dir(indexPath), ix.Latest)
+		s := PackSummary{Name: ix.Name, Latest: ix.Latest, PublishedAt: latest.PublishedAt, Versions: len(ix.Versions)}
+		if raw, err := os.ReadFile(filepath.Join(verDir, infoFileName)); err == nil {
+			if info, err := parseInfo(raw); err == nil {
+				s.Description, s.License, s.Owner, s.Tags = info.Description, info.License, info.Owner, info.Tags
+			}
+		}
+		if raw, err := os.ReadFile(filepath.Join(verDir, manifestFileName)); err == nil {
+			if m, err := parseManifest(raw); err == nil {
+				s.Protocols = sortedProtocols(m.Footprint)
+			}
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// ReadIndex loads a pack's index.json, or an empty index if none exists yet.
+func (l Layout) ReadIndex(namespace, name string) (*Index, error) {
 	data, err := os.ReadFile(filepath.Join(l.packDir(namespace, name), IndexFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return &Index{SchemaVersion: SchemaVersion}, nil

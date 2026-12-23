@@ -17,7 +17,7 @@ Add this to `Cargo.toml`:
 [dev-dependencies]
 mockly-testcontainers = "0.17.0" # x-release-please-version
 reqwest = { version = "0.12", features = ["blocking"] }
-testcontainers = { version = "0.28", features = ["blocking", "http_wait"] }
+testcontainers = { version = "0.29", features = ["blocking", "http_wait"] }
 ```
 
 ## Quickstart

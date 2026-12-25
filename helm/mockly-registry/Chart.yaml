@@ -1,0 +1,19 @@
+apiVersion: v2
+name: mockly-registry
+description: Mockly's self-hostable pack registry server (`mockly registry serve`)
+type: application
+home: https://mockly.dever.dk
+sources:
+  - https://github.com/dever-labs/mockly
+keywords:
+  - mockly
+  - registry
+  - mock
+kubeVersion: ">=1.27.0-0"
+# Bumped by release-please (release-please-config.json extra-files); don't edit by hand.
+version: 0.17.0
+# Placeholder. deploy.yml packages the chart with --version and --app-version set to
+# the release version, and image.tag defaults to appVersion, so a published chart
+# X.Y.Z runs ghcr.io/dever-labs/mockly:X.Y.Z. Installing from a git checkout needs
+# --set image.tag=<a released version>.
+appVersion: "0.0.0"

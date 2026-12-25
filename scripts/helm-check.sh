@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Checks the mockly-registry Helm chart the way CI does (ci.yml, job "Helm chart"):
+#
+#   1. `helm lint --strict` with every values file in helm/mockly-registry/ci/
+#   2. `helm template` with each of them, validated by kubeconform against the
+#      Kubernetes and Gateway API schemas
+#   3. the guards: values the chart must refuse to render
+#   4. the chart contract of the release flow (deploy.yml): the chart is named
+#      mockly-registry and, with image.tag unset, runs
+#      ghcr.io/dever-labs/mockly:<appVersion>
+#
+# Needs helm. kubeconform is used when it is on PATH (or KUBECONFORM points at
+# it); set REQUIRE_KUBECONFORM=1 to fail without it, as CI does.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+CHART=helm/mockly-registry
+CHART_NAME=mockly-registry
+IMAGE=ghcr.io/dever-labs/mockly
+# Kubernetes version to validate against, and the commit of datreeio/CRDs-catalog
+# that provides the Gateway API (HTTPRoute) schema.
+KUBE_VERSION="${KUBE_VERSION:-1.33.0}"
+CRD_CATALOG_REF="${CRD_CATALOG_REF:-949aa8790a8382b195262b7b0655f7c91989fb62}"
+KUBECONFORM="${KUBECONFORM:-kubeconform}"
+
+fail() { echo "::error::$*" >&2; exit 1; }
+
+have_kubeconform=1
+if ! command -v "${KUBECONFORM}" >/dev/null 2>&1; then
+  have_kubeconform=0
+  [ "${REQUIRE_KUBECONFORM:-0}" = 1 ] && fail "kubeconform not found (KUBECONFORM=${KUBECONFORM})"
+  echo "kubeconform not found: rendering only, schemas are not checked"
+fi
+
+shopt -s nullglob
+values_files=("${CHART}"/ci/*-values.yaml)
+[ "${#values_files[@]}" -gt 0 ] || fail "no values files in ${CHART}/ci"
+
+for values in "${values_files[@]}"; do
+  echo "── ${values}"
+  helm lint "${CHART}" --strict -f "${values}"
+  rendered=$(helm template mockly "${CHART}" --namespace mockly-prod -f "${values}")
+  if [ "${have_kubeconform}" = 1 ]; then
+    "${KUBECONFORM}" -strict -summary \
+      -kubernetes-version "${KUBE_VERSION}" \
+      -schema-location default \
+      -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/${CRD_CATALOG_REF}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+      <<<"${rendered}"
+  fi
+  # Tenant boundaries and cluster-scoped objects belong to the platform.
+  forbidden=$(grep -E '^kind: (Namespace|NetworkPolicy|CiliumNetworkPolicy|ResourceQuota|LimitRange|Certificate|Issuer|ClusterIssuer|ClusterRole|ClusterRoleBinding|CustomResourceDefinition|PodMonitor|ServiceMonitor)$' <<<"${rendered}" || true)
+  [ -z "${forbidden}" ] || fail "${values}: the chart must not render: ${forbidden//$'\n'/, }"
+done
+
+echo "── guards"
+# Each of these must be refused; "$1" says why, the rest are helm arguments.
+refuses() {
+  local why="$1"; shift
+  if helm template mockly "${CHART}" "$@" >/dev/null 2>&1; then
+    fail "the chart rendered although ${why}"
+  fi
+  echo "refused: ${why}"
+}
+refuses "replicaCount is 2" --set replicaCount=2
+refuses "a token has neither sha256 nor env" --set 'registry.tokens[0].name=t'
+refuses "a token is read from the environment and no Secret is given" \
+  --set 'registry.tokens[0].name=t' --set 'registry.tokens[0].env=T'
+refuses "logFormat is not text or json" --set registry.logFormat=xml
+refuses "the backup has no Secret" --set backup.enabled=true
+refuses "the backup has no volume to copy" \
+  --set backup.enabled=true --set backup.existingSecret=s --set persistence.enabled=false
+refuses "the termination grace period is not above the shutdown grace" \
+  --set terminationGracePeriodSeconds=20
+refuses "a value is misspelled" --set registry.logformat=json
+
+echo "── chart contract"
+name=$(sed -nE 's/^name:[[:space:]]*//p' "${CHART}/Chart.yaml" | tr -d "\"' ")
+[ "${name}" = "${CHART_NAME}" ] || fail "${CHART}/Chart.yaml name is '${name}', expected '${CHART_NAME}'"
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp}"' EXIT
+helm package "${CHART}" --version 0.0.0-contract --app-version 9.9.9-contract -d "${tmp}" >/dev/null
+images=$(helm template contract "${tmp}"/*.tgz | sed -nE 's/^[[:space:]-]*image:[[:space:]]*//p' | tr -d "\"' " | sort -u)
+echo "${images}"
+grep -qxF "${IMAGE}:9.9.9-contract" <<<"${images}" \
+  || fail "with image.tag unset the chart must run ${IMAGE}:<appVersion>; it renders the images above"
+
+echo "Chart OK."

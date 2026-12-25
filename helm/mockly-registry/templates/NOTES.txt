@@ -1,0 +1,34 @@
+Mockly pack registry {{ include "mockly-registry.image" . }} is installed as "{{ include "mockly-registry.fullname" . }}" in namespace {{ .Release.Namespace }}.
+
+{{- if .Values.httpRoute.enabled }}
+
+It is served at https://{{ .Values.httpRoute.host }} through Gateway {{ .Values.httpRoute.gateway.namespace | default .Release.Namespace }}/{{ .Values.httpRoute.gateway.name }}.
+{{- else }}
+
+No route is created (httpRoute.enabled=false). To reach it from your machine:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "mockly-registry.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+  curl http://localhost:{{ .Values.service.port }}{{ .Values.probes.readiness.path }}
+{{- end }}
+
+{{- if not .Values.registry.tokens }}
+
+No tokens are configured, so nobody can publish{{ if .Values.registry.private }} or read (registry.private=true){{ end }}.
+Create one with `mockly registry token`, put its sha256 in registry.tokens, and upgrade.
+{{- end }}
+
+{{- if not .Values.persistence.enabled }}
+
+WARNING: persistence.enabled=false. Packs are stored in an emptyDir and are lost when the pod restarts.
+{{- else if .Values.persistence.keep }}
+
+The data volume ({{ include "mockly-registry.claimName" . }}) is kept when this release is uninstalled.
+{{- end }}
+
+{{- if .Values.backup.enabled }}
+
+Backups: CronJob {{ include "mockly-registry.fullname" . }}-backup ({{ .Values.backup.schedule }}) pushes {{ include "mockly-registry.storageDir" . }} to the restic repository in Secret {{ .Values.backup.existingSecret }}.
+{{- end }}
+
+Check it:  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+Metrics:   container port "metrics" ({{ .Values.registry.metricsPort }}), path /metrics; not exposed by the Service.

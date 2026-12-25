@@ -1,0 +1,3 @@
+# The chart's defaults, unchanged: a public-read registry without tokens.
+# (chart-testing and scripts/helm-check.sh render every ci/*-values.yaml.)
+{}

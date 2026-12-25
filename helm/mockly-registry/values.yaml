@@ -1,0 +1,279 @@
+# Mockly pack registry (`mockly registry serve`).
+#
+# The defaults give a standalone registry that anyone can read and nobody can
+# publish to (no tokens), on a 10Gi volume, with no route and no backup. Add
+# tokens to publish, turn on httpRoute to expose it, turn on backup to keep an
+# offsite copy. README.md documents every value.
+
+# -- Overrides the chart name in the app.kubernetes.io/name label.
+nameOverride: ""
+# -- Overrides the name of every resource. Default: the release name.
+fullnameOverride: ""
+
+image:
+  # The one Mockly image; the chart runs it with `registry serve` as arguments.
+  repository: ghcr.io/dever-labs/mockly
+  # Plain semver, without "v" (0.18.0). Empty: the chart's appVersion, which is
+  # the release the chart was published with.
+  tag: ""
+  # Optional sha256:... digest. The image is then referenced as
+  # repository:tag@digest, so the tag stays readable and the digest decides.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Pull secrets for the pods (registry, backup, test). The image is public, so
+# none are needed unless your cluster mirrors it.
+imagePullSecrets: []
+#  - name: ghcr-pull-secret
+
+# 0 or 1. The registry takes an exclusive lock on its storage directory and the
+# volume is ReadWriteOnce, so the chart refuses to render with more than one.
+# 0 stops the registry (for a restore, say) and keeps everything else.
+replicaCount: 1
+
+# ── The registry server ─────────────────────────────────────────────────────
+# Rendered into registry.yaml (templates/_helpers.tpl, "mockly-registry.config").
+# The server rejects keys it doesn't know, so the chart writes only the keys
+# listed here.
+registry:
+  # Arguments before `--config <file>`. The image's entrypoint is `mockly`.
+  args: [registry, serve]
+
+  # API port (`listen`). Also the container port named "http".
+  port: 5000
+  # Prometheus /metrics on its own port (`metrics_listen`), container port
+  # "metrics". The Service doesn't expose it, so a route never serves it.
+  metricsPort: 9090
+
+  # true: every read and search needs a token too. false: anyone can read,
+  # tokens are only for publishing.
+  private: false
+
+  # Accepted bearer tokens. Give each either
+  #   sha256: the hex sha256 of the token (`mockly registry token` prints a new
+  #           token and its hash). A hash is not a secret; it goes in the ConfigMap.
+  #   env:    the name of an environment variable that holds the token in plain
+  #           text. Provide it from a Secret with `envFromSecret` below.
+  # `publish` lists the namespaces the token may publish to, as glob patterns
+  # ("payments-team", "acme-*", "*"). Without it the token can only read, which
+  # matters when `private` is true.
+  tokens: []
+  #  - name: ci
+  #    sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+  #    publish: ["acme-*"]
+  #  - name: release-bot
+  #    env: MOCKLY_REGISTRY_TOKEN_RELEASE_BOT
+  #    publish: ["*"]
+
+  # Mirror mode: on a miss, fetch the pack from another registry and keep it.
+  # Off while `url` is empty.
+  upstream:
+    url: ""            # https://packs.example.com
+    # Environment variable holding a token for the upstream (from envFromSecret).
+    tokenEnv: ""
+    # Only these namespaces are fetched from the upstream. Empty: all.
+    namespaces: []
+    # Let clients without a token of their own pull through the mirror.
+    allowAnonymousProxy: false
+
+  # text or json. Use json where logs are collected (one object per line).
+  logFormat: text
+  # debug, info, warn or error.
+  logLevel: info
+
+  # true behind a reverse proxy or gateway you control: the client address is
+  # then taken from the forwarded headers. Leave false when clients connect
+  # directly, or they could forge their address.
+  trustProxy: false
+
+  # How long the server lets running requests finish after SIGTERM
+  # (`shutdown_grace`), in seconds. The pod's termination grace period is this
+  # plus 10 seconds unless terminationGracePeriodSeconds is set.
+  shutdownGraceSeconds: 20
+
+  # Extra keys merged over the generated registry.yaml, for server options this
+  # chart has no value for (for example `tls`, with the certificate mounted
+  # through extraVolumes). The server refuses to start on a key it doesn't know.
+  extraConfig: {}
+
+# Name of an existing Secret whose keys become environment variables of the
+# registry. It holds the tokens that registry.tokens[].env and
+# registry.upstream.tokenEnv name. The chart never creates it.
+envFromSecret: ""
+
+# Extra environment variables for the registry container (name/value or
+# name/valueFrom entries).
+extraEnv: []
+
+# ── Storage ─────────────────────────────────────────────────────────────────
+persistence:
+  # false: an emptyDir. Packs are then lost with the pod; only for trying it out.
+  enabled: true
+  # Use this PersistentVolumeClaim instead of creating one.
+  existingClaim: ""
+  # Empty: the cluster's default StorageClass. "-": no class (pre-provisioned PVs).
+  storageClass: ""
+  # 10Gi is also the smallest volume some CSI drivers hand out (Hetzner Cloud).
+  size: 10Gi
+  # Keep the claim when the release is uninstalled (helm.sh/resource-policy: keep).
+  # Published packs can't be rebuilt from anything else.
+  keep: true
+  # Extra annotations for the claim the chart creates.
+  annotations: {}
+  # Where the volume is mounted in the registry (and backup) container.
+  mountPath: /var/lib/mockly-registry
+  # The registry stores its packs in this directory below mountPath, and that
+  # directory is what the backup copies. Not the volume's root, so a filesystem's
+  # lost+found stays out of both. The server creates it. Empty: use the root.
+  subDirectory: data
+
+# ── Network ─────────────────────────────────────────────────────────────────
+service:
+  type: ClusterIP
+  port: 5000
+  annotations: {}
+
+# Gateway API route. The Gateway, its listener and the TLS certificate are not
+# the chart's: point at ones that exist.
+httpRoute:
+  enabled: false
+  host: ""             # mockly-packs.example.com
+  gateway:
+    name: ""
+    namespace: ""
+    # Listener on the Gateway to attach to. Empty: any listener that accepts it.
+    sectionName: ""
+  # Request timeout on the route. Uploads may be 64 MiB; Envoy Gateway's default
+  # of 15s is too short for one on a slow connection. Empty: the gateway's default.
+  requestTimeout: 300s
+  annotations: {}
+
+# ── Pod ─────────────────────────────────────────────────────────────────────
+serviceAccount:
+  create: true
+  # Default: the release name (or "default" when create is false).
+  name: ""
+  annotations: {}
+
+# The Pod Security "restricted" profile. 65532 is the user the image runs as;
+# fsGroup makes a fresh volume writable for it.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# The server writes only below its storage directory. /tmp is an emptyDir.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# An upload is read into memory and checked before it is stored, so one 64 MiB
+# publish costs a few times that. 512Mi leaves room for a couple at once; raise
+# it if many clients publish large packs together. No CPU limit, so the pod is
+# never throttled.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Paths and timing of the probes, all on the API port.
+# /healthz: the process is up. /readyz: the storage directory is writable.
+probes:
+  startup:
+    path: /healthz
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 30
+  liveness:
+    path: /healthz
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 6
+  readiness:
+    path: /readyz
+    periodSeconds: 5
+    timeoutSeconds: 2
+    failureThreshold: 3
+
+# Must be greater than registry.shutdownGraceSeconds. Empty: that plus 10.
+terminationGracePeriodSeconds:
+
+# Annotations for the Deployment itself, e.g. reloader.stakater.com/auto: "true"
+# to restart the registry when the envFromSecret Secret changes.
+deploymentAnnotations: {}
+# Annotations and extra labels for the registry pod.
+podAnnotations: {}
+podLabels: {}
+
+priorityClassName: ""
+nodeSelector: {}
+# Also applied to the backup job, which has to run on the registry's node.
+tolerations: []
+affinity: {}
+
+# Extra volumes and mounts for the registry container (a TLS certificate, a CA
+# bundle for a private upstream).
+extraVolumes: []
+extraVolumeMounts: []
+
+# ── Backup ──────────────────────────────────────────────────────────────────
+# A CronJob that pushes the storage directory to a restic repository. It runs
+# on the registry's node and mounts the volume read-only. It only ever adds
+# snapshots (no forget, no prune), so it works against an append-only store.
+backup:
+  enabled: false
+  schedule: "17 3 * * *"
+  # IANA time zone for the schedule. Empty: the cluster's (usually UTC).
+  timeZone: ""
+  # Existing Secret with RESTIC_REPOSITORY and RESTIC_PASSWORD (and whatever else
+  # the repository's backend needs, e.g. AWS_ACCESS_KEY_ID). Required when enabled.
+  existingSecret: ""
+  # restic's --host for the snapshots. Default: the release name.
+  host: ""
+  image:
+    repository: docker.io/restic/restic
+    tag: "0.20.0"
+    digest: sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
+  # The same user as the registry, so the job can read what the registry wrote.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+
+# ── helm test ───────────────────────────────────────────────────────────────
+# A pod that requests /readyz through the Service.
+tests:
+  enabled: true
+  image:
+    repository: docker.io/curlimages/curl
+    tag: "8.11.1"
+    digest: sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 64Mi

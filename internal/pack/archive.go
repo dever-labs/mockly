@@ -31,7 +31,8 @@ type BuildOptions struct {
 	// OutputPath, if set, writes the tarball there instead of the ref-keyed
 	// build store (mirrors `docker build -o`). Ignored when DryRun is set.
 	OutputPath string
-	// DryRun resolves and reports the file list without writing a tarball.
+	// DryRun runs the whole build — every check included — and reports the
+	// file list, but leaves no tarball behind.
 	DryRun bool
 }
 
@@ -44,6 +45,10 @@ type BuildResult struct {
 	Manifest    *Manifest
 	Info        *Info
 	Tarball     *TarballInfo // digest/size of the written tarball (nil on dry-run)
+	// Warnings are things a consumer's Mockly will ignore in this pack
+	// (record mode, a JetStream store_dir, ...), as LoadPackConfig reports
+	// them.
+	Warnings []string
 }
 
 // fixedModTime pins tar entry mod times to the Unix epoch so repeated builds
@@ -51,12 +56,36 @@ type BuildResult struct {
 // digests).
 var fixedModTime = time.Unix(0, 0).UTC()
 
-// Build bundles a pack source directory into a pack.tar.gz tagged with ref. It
-// validates pack.yaml, parses the entrypoint as a valid Mockly config, resolves
-// the include allow-list (every glob must match at least one file), and writes
-// the tarball containing manifest.json + info.json + the entrypoint + included
-// files (at their original relative paths) + CHECKSUMS.sha256. No network I/O.
+// maxBuiltTarballBytes is MaxTarballBytes, as a variable so a test can build
+// an "oversized" pack without writing 64 MiB.
+var maxBuiltTarballBytes int64 = MaxTarballBytes
+
+// Build bundles a pack source directory into a pack.tar.gz tagged with ref,
+// which must carry an exact version. It validates pack.yaml, resolves the
+// include allow-list (every glob must match at least one file), and writes
+// the tarball containing manifest.json + info.json + the entrypoint +
+// included files (at their original relative paths) + CHECKSUMS.sha256. No
+// network I/O.
+//
+// A published version is immutable, so Build refuses to produce anything a
+// consumer could not use — and judges that the way a consumer's Mockly will,
+// not by how the pack looks on the author's machine:
+//
+//   - the files to bundle are copied into a staging directory, and the mock
+//     config is loaded from there with LoadPackConfig: sandboxed (no
+//     environment variables, nothing outside the bundled files) and
+//     validated. The manifest's footprint and the mock summaries are
+//     computed from that load;
+//   - the finished tarball must be within MaxTarballBytes and is then put
+//     through CheckLoadable: extracted and loaded once more, exactly as
+//     `mockly start` loads a cached pack.
+//
+// A dry run does all of it too, into a temporary file.
 func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, error) {
+	if !ref.IsExact() {
+		return nil, fmt.Errorf("pack: a pack is built as one exact version, but %q has %s; give it a full version, e.g. %s:1.0.0",
+			ref.String(), describeInexactTag(ref), ref.RepositoryRef())
+	}
 	pf, err := LoadPackFile(sourceDir)
 	if err != nil {
 		return nil, err
@@ -67,10 +96,6 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 	entrypointPath := filepath.Join(sourceDir, entrypoint)
 	if _, err := os.Stat(entrypointPath); err != nil {
 		return nil, fmt.Errorf("pack: entrypoint %q not found in %q", entrypoint, sourceDir)
-	}
-	cfg, err := config.Load(entrypointPath)
-	if err != nil {
-		return nil, fmt.Errorf("pack: entrypoint %q is not a valid mockly config: %w", entrypoint, err)
 	}
 
 	included, err := resolveIncludes(sourceDir, pf.Include, entrypoint)
@@ -117,18 +142,41 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, fmt.Errorf("pack: the bundled files total %d bytes, over the %d-byte limit per pack", totalBytes, maxUnpackedBytes)
 	}
 
+	// Stage exactly the files that will be bundled, and load the config from
+	// there as a consumer would: what the author's directory and environment
+	// add on top must not be what makes the pack work.
+	work, err := os.MkdirTemp("", "mockly-pack-build-")
+	if err != nil {
+		return nil, fmt.Errorf("pack: %w", err)
+	}
+	defer os.RemoveAll(work) //nolint:errcheck // best effort
+	stage := filepath.Join(work, "stage")
+	for _, rel := range sourceFiles {
+		dst := filepath.Join(stage, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return nil, fmt.Errorf("pack: staging %q: %w", rel, err)
+		}
+		if err := copyFile(filepath.Join(sourceDir, filepath.FromSlash(rel)), dst); err != nil {
+			return nil, fmt.Errorf("pack: staging %q: %w", rel, err)
+		}
+	}
 	manifest := &Manifest{
 		SchemaVersion:    SchemaVersion,
 		Name:             ref.Repository(),
-		Tag:              ref.tagOrLatest(),
+		Tag:              ref.Tag,
 		Entrypoint:       filepath.ToSlash(entrypoint),
 		MocklyMinVersion: pf.MocklyMinVersion,
-		Footprint:        ComputeFootprint(cfg),
 	}
+	label := manifest.Name + ":" + manifest.Tag
+	cfg, warnings, err := LoadPackConfig(&CachedPack{Dir: stage, Manifest: manifest}, label)
+	if err != nil {
+		return nil, notLoadableError(err)
+	}
+	manifest.Footprint = ComputeFootprint(cfg)
 	info := &Info{
 		SchemaVersion: SchemaVersion,
 		Name:          ref.Repository(),
-		Tag:           ref.tagOrLatest(),
+		Tag:           ref.Tag,
 		Description:   pf.Description,
 		License:       pf.License,
 		Owner:         pf.Owner,
@@ -151,13 +199,14 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		TotalBytes: totalBytes,
 		Manifest:   manifest,
 		Info:       info,
-	}
-	if opts.DryRun {
-		return result, nil
+		Warnings:   warnings,
 	}
 
 	outPath := opts.OutputPath
-	if outPath == "" {
+	switch {
+	case opts.DryRun:
+		outPath = filepath.Join(work, TarballName)
+	case outPath == "":
 		if outPath, err = BuildStorePath(ref); err != nil {
 			return nil, err
 		}
@@ -166,25 +215,47 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, fmt.Errorf("pack: creating output dir: %w", err)
 	}
 
-	tb, err := writeTarball(outPath, sourceDir, sourceFiles, manifest, info)
+	// Built from the staged copies: the bytes that were just checked.
+	tb, err := writeTarball(outPath, stage, sourceFiles, manifest, info)
+	if err == nil && tb.SizeBytes > maxBuiltTarballBytes {
+		err = fmt.Errorf("pack: the tarball is %d bytes, over the limit of %d bytes (%d MiB) for a pack; registries and clients refuse anything larger, so bundle less under include: in %s",
+			tb.SizeBytes, maxBuiltTarballBytes, maxBuiltTarballBytes>>20, PackFileName)
+	}
 	if err == nil {
 		// Whatever was just written must be something a registry and a
-		// client will accept: read it back through the same validation.
+		// client will accept, and a consumer can load: read it back through
+		// the same validation and the same loader.
 		var built *ArchiveInfo
 		if built, err = InspectArchiveFile(outPath); err == nil && built.Tarball.SHA256 != tb.SHA256 {
 			err = fmt.Errorf("pack: %s changed while it was being checked", outPath)
 		}
 		if err != nil {
 			err = fmt.Errorf("pack: the built tarball is not a valid pack: %w", err)
+		} else {
+			_, err = CheckLoadable(outPath)
 		}
 	}
 	if err != nil {
 		os.Remove(outPath) //nolint:errcheck,gosec // don't leave an unusable tarball behind
 		return nil, err
 	}
+	if opts.DryRun {
+		return result, nil
+	}
 	result.TarballPath = outPath
 	result.Tarball = tb
 	return result, nil
+}
+
+// describeInexactTag says what a reference has in place of an exact version.
+func describeInexactTag(ref Reference) string {
+	switch {
+	case ref.Tag == "":
+		return "no version"
+	case ref.IsRange():
+		return fmt.Sprintf("the version range %q", ref.Tag)
+	}
+	return fmt.Sprintf("the tag %q", ref.Tag)
 }
 
 // resolveIncludes expands the pack.yaml include allow-list against the source

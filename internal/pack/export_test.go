@@ -101,3 +101,12 @@ func readArchive(tarball []byte, limits archiveLimits) (*Archive, error) {
 func PathsOverlap(aPrefix, aPattern, aRegex, bPrefix, bPattern, bRegex string) (bool, string) {
 	return pathClaim("http", 1, "a", aPrefix, aPattern, aRegex).overlap(pathClaim("http", 1, "b", bPrefix, bPattern, bRegex))
 }
+
+// SetMaxBuiltTarballBytes lowers the tarball size limit Build enforces and
+// returns a function restoring it, so the limit can be hit without building
+// a 64 MiB pack.
+func SetMaxBuiltTarballBytes(n int64) (restore func()) {
+	old := maxBuiltTarballBytes
+	maxBuiltTarballBytes = n
+	return func() { maxBuiltTarballBytes = old }
+}

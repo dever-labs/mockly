@@ -22,7 +22,16 @@ its full reference — like "docker build -t". This is build-only: no network, n
 upload (use "mockly publish" for that).
 
 The source directory must contain a pack.yaml (metadata + an explicit include
-allow-list) and an entrypoint mock file (mockly.yaml by default). By default the
+allow-list) and an entrypoint mock file (mockly.yaml by default). The tag must
+be one exact version (1.0.0, 2.3.0-rc.1): that is what gets published, and a
+published version can never be replaced.
+
+The build fails if the pack would not load for the people who install it. It
+is checked the way their Mockly will load it — from the bundled files alone,
+without your environment variables or the rest of your directory — so a body
+file missing from include:, a "${VAR}" without a default, a mock on an
+undeclared listener or a duplicate mock id is caught here, not after the
+version is published. --dry-run runs the same checks. By default the
 tarball is written to the local build store keyed by its reference
 (~/.cache/mockly/builds/<host>/<namespace>/<name>/<tag>/pack.tar.gz); pass
 -o to write it somewhere else instead.
@@ -48,6 +57,9 @@ Examples:
 			if err != nil {
 				return err
 			}
+			for _, w := range res.Warnings {
+				fmt.Fprintln(os.Stderr, "warn:", w)
+			}
 
 			if dryRun {
 				fmt.Printf("Pack %s (dry run) — %d file(s), %d bytes:\n", ref, len(res.Files), res.TotalBytes)
@@ -65,7 +77,7 @@ Examples:
 	}
 	cmd.Flags().StringVarP(&tag, "tag", "t", "", "Pack reference to tag the build: [host/]namespace/name:tag")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the tarball to this path instead of the local build store")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the resolved file list and total size without writing a tarball")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Run the whole build and its checks and print the file list and total size, but keep no tarball")
 	return cmd
 }
 

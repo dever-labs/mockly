@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/configgen"
@@ -106,6 +107,82 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		return nil, nil, errors.New(msg)
 	}
 	return cfg, warnings, nil
+}
+
+// checkFootprint requires the footprint a pack's manifest declares to be the
+// footprint of the config the pack really contains (computed by the function
+// Build uses, on the config as a consumer loads it). The conflict pre-check
+// runs on the manifest's footprint before anything is downloaded; a manifest
+// that understates it would defer a port clash to a bind error at startup, or
+// slip a protocol past the check altogether.
+func checkFootprint(m *Manifest, cfg *config.Config, label string) error {
+	actual := ComputeFootprint(cfg)
+	if sameFootprint(m.Footprint, actual) {
+		return nil
+	}
+	return fmt.Errorf("pack %s: its manifest.json declares a footprint that is not the one its mock config has (declared %s, actual %s); "+
+		"the port pre-check relies on the manifest, so the pack is refused — it was not built by this version's `mockly pack`, or was altered afterwards",
+		label, footprintString(m.Footprint), footprintString(actual))
+}
+
+// footprintString renders a footprint compactly, for error messages.
+func footprintString(fp Footprint) string {
+	var parts []string
+	for _, protocol := range sortedProtocols(fp) {
+		var ports []string
+		for _, ep := range fp[protocol] {
+			s := fmt.Sprint(ep.Port)
+			if n := len(ep.Paths) + len(ep.Services); n > 0 {
+				s += fmt.Sprintf(" (%d path(s))", n)
+			}
+			ports = append(ports, s)
+		}
+		parts = append(parts, protocol+" on "+strings.Join(ports, ", "))
+	}
+	if len(parts) == 0 {
+		return "nothing"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// CheckLoadable verifies that the pack tarball at tarballPath will load for
+// the people who install it: it is extracted into a temporary directory and
+// put through exactly what `mockly start` does with a cached pack — the
+// sandboxed LoadPackConfig (no environment variables, no files but the
+// bundled ones), validation, and the footprint cross-check. Build runs it on
+// everything it produces; a registry client should run it on a tarball it
+// did not just build before uploading it, because a published version is
+// immutable and a pack nobody can load burns its tag.
+//
+// The returned warnings are LoadPackConfig's (settings a consumer's Mockly
+// will ignore).
+func CheckLoadable(tarballPath string) (warnings []string, err error) {
+	tmp, err := os.MkdirTemp("", "mockly-pack-check-")
+	if err != nil {
+		return nil, fmt.Errorf("pack: %w", err)
+	}
+	defer os.RemoveAll(tmp) //nolint:errcheck // best effort
+	dir := filepath.Join(tmp, cacheContentDirName)
+	info, err := extractArchiveFile(tarballPath, dir)
+	if err != nil {
+		return nil, err
+	}
+	label := info.Manifest.Name + ":" + info.Manifest.Tag
+	cfg, warnings, err := LoadPackConfig(&CachedPack{Dir: dir, Manifest: info.Manifest}, label)
+	if err == nil {
+		err = checkFootprint(info.Manifest, cfg, label)
+	}
+	if err != nil {
+		return nil, notLoadableError(err)
+	}
+	return warnings, nil
+}
+
+// notLoadableError wraps a consumer-side load failure for the pack's author.
+func notLoadableError(err error) error {
+	return fmt.Errorf("pack: this pack would fail to load for consumers: %w\n"+
+		"(a pack is loaded from its bundled files alone: every file the config references must be the entrypoint or listed under include: in %s, "+
+		"and \"${VAR}\" is only filled from the config's own vars: map or a \"${VAR:-default}\" — never from the environment)", err, PackFileName)
 }
 
 // bundledFile resolves a pack-relative file reference to an absolute path,

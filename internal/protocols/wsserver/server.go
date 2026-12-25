@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 
 	"github.com/dever-labs/mockly/internal/config"
@@ -35,17 +36,23 @@ type Server struct {
 	mu    sync.RWMutex
 	mocks []config.WebSocketMock
 	srv   *http.Server
+	// router routes a request path to its mock. It is rebuilt from the mock
+	// list whenever that changes, so that what is routed is always exactly
+	// the current list: every mock under its own path pattern.
+	router atomic.Pointer[http.Handler]
 }
 
 // New creates a Server.
 func New(cfg *config.WebSocketConfig, store *state.Store, sc *scenarios.Store, log *logger.Logger) *Server {
-	return &Server{
+	s := &Server{
 		cfg:       cfg,
 		store:     store,
 		scenarios: sc,
 		log:       log,
 		mocks:     append([]config.WebSocketMock(nil), cfg.Mocks...),
 	}
+	s.route(s.mocks)
+	return s
 }
 
 // SetMocks replaces the current mock list.
@@ -53,6 +60,27 @@ func (s *Server) SetMocks(mocks []config.WebSocketMock) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mocks = append([]config.WebSocketMock(nil), mocks...)
+	s.route(s.mocks)
+}
+
+// route builds the router for mocks and puts it in service. A mock whose
+// path is not a valid routing pattern — config.Validate rejects those, so
+// only one set at runtime can be — is left out and logged, rather than
+// taking the server down.
+func (s *Server) route(mocks []config.WebSocketMock) {
+	paths := make([]string, len(mocks))
+	for i := range mocks {
+		paths[i] = mocks[i].Path
+	}
+	router, bad := config.NewWebSocketRouter(paths, func(i int) http.HandlerFunc {
+		mock := mocks[i]
+		return func(w http.ResponseWriter, r *http.Request) { s.handleConn(w, r, &mock) }
+	})
+	for i, err := range bad {
+		fmt.Fprintf(os.Stderr, "warn: websocket mock %q is not served: %v\n", mocks[i].ID, err)
+	}
+	var h http.Handler = router
+	s.router.Store(&h)
 }
 
 // GetMocks returns the current mock list.
@@ -64,20 +92,9 @@ func (s *Server) GetMocks() []config.WebSocketMock {
 
 // Start begins listening. It blocks until ctx is cancelled.
 func (s *Server) Start(ctx context.Context) error {
-	s.mu.RLock()
-	initialMocks := append([]config.WebSocketMock(nil), s.mocks...)
-	s.mu.RUnlock()
-
-	r := chi.NewRouter()
-	for _, m := range initialMocks {
-		path := m.Path
-		mock := m
-		r.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			s.handleConn(w, r, &mock)
-		})
-	}
-	// Catch-all for dynamically added mocks
-	r.HandleFunc("/*", s.handleDynamic)
+	r := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		(*s.router.Load()).ServeHTTP(w, req)
+	})
 
 	addr := fmt.Sprintf(":%d", s.cfg.Port)
 	s.srv = &http.Server{Addr: addr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
@@ -102,25 +119,6 @@ func (s *Server) Start(ctx context.Context) error {
 	case err := <-errCh:
 		return err
 	}
-}
-
-func (s *Server) handleDynamic(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-	s.mu.RLock()
-	var found *config.WebSocketMock
-	for i := range s.mocks {
-		if s.mocks[i].Path == path {
-			cp := s.mocks[i]
-			found = &cp
-			break
-		}
-	}
-	s.mu.RUnlock()
-	if found != nil {
-		s.handleConn(w, r, found)
-		return
-	}
-	http.NotFound(w, r)
 }
 
 func (s *Server) handleConn(w http.ResponseWriter, r *http.Request, mock *config.WebSocketMock) {

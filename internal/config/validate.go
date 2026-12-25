@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -28,6 +29,12 @@ func Validate(cfg *Config) []error {
 	errs = append(errs, validateTLSConfigs(cfg)...)
 	errs = append(errs, validateHTTPListeners(cfg)...)
 	errs = append(errs, validateWebSocketPaths(cfg)...)
+	// The servers packs run on ports of their own are configs of their own.
+	for _, own := range cfg.PackServers {
+		for _, err := range Validate(&Config{Protocols: own.Protocols}) {
+			errs = append(errs, fmt.Errorf("pack %s: %w", own.Label, err))
+		}
+	}
 	return errs
 }
 
@@ -35,24 +42,27 @@ func Validate(cfg *Config) []error {
 // to have a path starting with "/". The path is registered as a route when
 // the server starts, and the router panics on anything else — an empty path
 // (a mock without "path:") took the whole process down at startup.
+// validateWebSocketPaths rejects every WebSocket mock path the server's
+// router would panic on at startup — alone, or next to the paths before it.
 func validateWebSocketPaths(cfg *Config) []error {
 	var errs []error
 	ws := cfg.Protocols.WebSocket
 	if ws == nil || !ws.Enabled {
 		return errs
 	}
+	paths := make([]string, len(ws.Mocks))
 	for i, m := range ws.Mocks {
-		if !strings.HasPrefix(m.Path, "/") {
-			errs = append(errs, fmt.Errorf("protocols.websocket.mocks[%d] (%q): path %q must start with \"/\"", i, m.ID, m.Path))
+		paths[i] = m.Path
+	}
+	_, bad := NewWebSocketRouter(paths, func(int) http.HandlerFunc { return func(http.ResponseWriter, *http.Request) {} })
+	for i, m := range ws.Mocks {
+		if err := bad[i]; err != nil {
+			errs = append(errs, fmt.Errorf("protocols.websocket.mocks[%d] (%q): %w", i, m.ID, err))
 		}
 	}
 	return errs
 }
 
-// validateTLSConfigs checks every TLS-capable protocol's tls block:
-// cert_file and key_file must either both be set or both be empty. Setting
-// only one is ambiguous (ERROR) rather than silently falling back to
-// certificate auto-generation, which could hide a typo'd path.
 func validateTLSConfigs(cfg *Config) []error {
 	var errs []error
 	check := func(field string, tlsCfg *TLSConfig) {

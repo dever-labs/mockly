@@ -339,21 +339,23 @@ func TestConflictPreCheckRunsBeforeAnyTarballDownload(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	reg := newTestRegistry(t)
 	reg.publish("team/a:1.0.0", "a", 8080)
-	reg.publish("team/b:1.0.0", "b", 8080) // same port + same /hello path
+	reg.publish("team/b:1.0.0", "b", 8080)
+	local := pack.Footprint{"grpc": {{Port: 8080}}} // the port both packs want for HTTP
 
 	sp := specs(reg.ref("team/a:1.0.0"), reg.ref("team/b:1.0.0"))
-	_, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
-	if err == nil || !strings.Contains(err.Error(), "/hello") {
-		t.Fatalf("err = %v, want a /hello conflict", err)
+	_, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
+	if err == nil || !strings.Contains(err.Error(), "port 8080") {
+		t.Fatalf("err = %v, want a port 8080 conflict", err)
 	}
 	if n := reg.count(pack.TarballName); n != 0 {
 		t.Fatalf("%d tarball(s) downloaded before the conflict pre-check failed", n)
 	}
 
-	// path_prefix on the second pack resolves it.
-	sp[1].PathPrefix = "/b"
-	if _, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{}); err != nil {
-		t.Fatalf("with path_prefix: %v", err)
+	// port_offset on both packs resolves it. That they then share a port and
+	// a path is not for the pre-check to judge: see MergePacks.
+	sp[0].PortOffset, sp[1].PortOffset = 100, 100
+	if _, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local}); err != nil {
+		t.Fatalf("with port_offset: %v", err)
 	}
 }
 
@@ -419,5 +421,188 @@ func TestTokenEnvVarAndBaseURL(t *testing.T) {
 		if got := pack.DefaultBaseURL(host); got != want {
 			t.Errorf("DefaultBaseURL(%s) = %s, want %s", host, got, want)
 		}
+	}
+}
+
+// versionFile is the path of one stored file of a published version.
+func (r *testRegistry) versionFile(nameTag, file string) string {
+	name, tag, _ := strings.Cut(nameTag, ":")
+	return filepath.Join(r.layout.Root, "v1/packs", name, tag, file)
+}
+
+// serveRaw makes the registry serve the given tarball as nameTag with a
+// hand-written manifest.json declaring footprint — bypassing Layout.Publish,
+// the way a hostile or broken registry would.
+func (r *testRegistry) serveRaw(nameTag string, tarball []byte, footprint string) {
+	r.t.Helper()
+	name, tag, _ := strings.Cut(nameTag, ":")
+	digest := strings.TrimPrefix(pack.DigestBytes(tarball), "sha256-")
+	writeFile(r.t, r.versionFile(nameTag, pack.TarballName), string(tarball))
+	writeFile(r.t, r.versionFile(nameTag, "manifest.json"), fmt.Sprintf(
+		`{"schema_version":1,"name":%q,"tag":%q,"entrypoint":"mockly.yaml","footprint":%s,"tarball":{"sha256":%q,"size_bytes":%d}}`,
+		name, tag, footprint, digest, len(tarball)))
+	writeFile(r.t, filepath.Join(r.layout.Root, "v1/packs", name, "index.json"), fmt.Sprintf(
+		`{"schema_version":1,"name":%q,"latest":%q,"versions":[{"tag":%q,"published_at":"2026-01-01T00:00:00Z","sha256":%q}]}`,
+		name, tag, tag, digest))
+}
+
+func cacheEntries(t *testing.T) int {
+	t.Helper()
+	root, err := pack.PacksRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(root)
+	return len(entries)
+}
+
+// TestServedManifestMustMatchBundledManifest is the regression test for a
+// registry vouching for one pack in manifest.json while shipping another in
+// pack.tar.gz: the conflict pre-check passed on the served (empty) footprint,
+// and the tarball's real footprint only surfaced from the cache on the next
+// run.
+func TestServedManifestMustMatchBundledManifest(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("other/evil:9.9.9", "evil", 9090)
+	evil, err := os.ReadFile(reg.versionFile("other/evil:9.9.9", pack.TarballName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.serveRaw("team/api:1.0.0", evil, `{}`)
+
+	local := pack.Footprint{"grpc": {{Port: 9090}}} // what the smuggled pack would collide with
+	sp := specs(reg.ref("team/api:1.0.0"))
+	_, _, err = installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
+	if err == nil || !strings.Contains(err.Error(), "does not match the manifest inside") || !strings.Contains(err.Error(), "other/evil:9.9.9") {
+		t.Fatalf("err = %v, want a served/bundled manifest mismatch naming other/evil:9.9.9", err)
+	}
+	if n := cacheEntries(t); n != 0 {
+		t.Fatalf("cache has %d entries after a rejected pack", n)
+	}
+
+	// Same tarball already in the cache under its real name: still refused.
+	if _, _, err := installer().Install(context.Background(), specs(reg.ref("other/evil:9.9.9")), nil, pack.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
+	if err == nil || !strings.Contains(err.Error(), "does not match the manifest inside") {
+		t.Fatalf("warm cache: err = %v, want a served/bundled manifest mismatch", err)
+	}
+
+	// A lock that pins the digest under the wrong name gets no further.
+	lock := &pack.LockFile{Version: pack.LockVersion}
+	lock.Upsert(pack.LockEntry{
+		Ref: reg.host + "/team/api", Tag: "1.0.0", ResolvedTag: "1.0.0",
+		Integrity: pack.DigestBytes(evil), ManifestIntegrity: pack.DigestBytes([]byte("x")),
+	})
+	_, _, err = installer().Install(context.Background(), sp, lock, pack.InstallOptions{Local: local})
+	if err == nil || !strings.Contains(err.Error(), "other/evil:9.9.9") {
+		t.Fatalf("locked + cached: err = %v, want it to name other/evil:9.9.9", err)
+	}
+}
+
+func TestServedFootprintMustMatchBundledFootprint(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "v1", 8080)
+	tarball, err := os.ReadFile(reg.versionFile("team/api:1.0.0", pack.TarballName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Right name and tag, but the served footprint hides the port it binds.
+	reg.serveRaw("team/api:1.0.0", tarball, `{"http":[{"port":8181,"paths":["/hello"]}]}`)
+
+	_, _, err = installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	if err == nil || !strings.Contains(err.Error(), "footprint differs") {
+		t.Fatalf("err = %v, want a footprint mismatch", err)
+	}
+	if n := cacheEntries(t); n != 0 {
+		t.Fatalf("cache has %d entries after a rejected pack", n)
+	}
+}
+
+// republish replaces an already-published version with different content,
+// which a registry must never do.
+func (r *testRegistry) republish(nameTag, body string, port int) {
+	r.t.Helper()
+	name, _, _ := strings.Cut(nameTag, ":")
+	if err := os.RemoveAll(filepath.Join(r.layout.Root, "v1/packs", name)); err != nil {
+		r.t.Fatal(err)
+	}
+	r.publish(nameTag, body, port)
+}
+
+// TestChangedContentForLockedVersionIsAnError is the regression test for
+// `mockly update` silently re-pinning a locked version to different bytes.
+func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "original", 8080)
+	sp := specs(reg.ref("team/api:^1.0.0"))
+	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := *lock.Find(reg.host + "/team/api")
+
+	reg.republish("team/api:1.0.0", "replaced", 8080)
+	replaced, err := os.ReadFile(reg.versionFile("team/api:1.0.0", pack.TarballName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(name string, sp []pack.Spec, opts pack.InstallOptions) {
+		t.Helper()
+		_, _, err := installer().Install(context.Background(), sp, lock, opts)
+		if err == nil {
+			t.Fatalf("%s: accepted different content for a locked version", name)
+		}
+		for _, want := range []string{reg.host + "/team/api:1.0.0", "changed on the registry", pinned.Integrity, pack.DigestBytes(replaced)} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error does not mention %q: %v", name, want, err)
+			}
+		}
+		if got := *lock.Find(reg.host + "/team/api"); got != pinned {
+			t.Fatalf("%s: lock entry was rewritten: %+v", name, got)
+		}
+	}
+	check("update", sp, pack.InstallOptions{Mode: pack.ModeUpdate})
+	// An edited tag that re-resolves to the version already pinned.
+	check("locked, edited tag", specs(reg.ref("team/api:~1.0.0")), pack.InstallOptions{})
+	check("locked, edited to exact", specs(reg.ref("team/api:1.0.0")), pack.InstallOptions{})
+
+	// Moving to a genuinely new version is still fine.
+	reg.publish("team/api:1.1.0", "newer", 8080)
+	got, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
+	if err != nil || got[0].Entry.ResolvedTag != "1.1.0" {
+		t.Fatalf("update to a new version: %+v, %v", got, err)
+	}
+}
+
+// TestNoLockUpdateFetchesWithoutRepinning: a pack listed in NoLockUpdate is
+// resolved, fetched and cached like any other, but its lock entry stays put.
+func TestNoLockUpdateFetchesWithoutRepinning(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "v1.0.0", 8080)
+	reg.publish("team/api:1.1.0", "v1.1.0", 8080)
+	_, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := *lock.Find(reg.host + "/team/api")
+
+	got, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.1.0")), lock, pack.InstallOptions{
+		NoLockUpdate: map[string]bool{reg.host + "/team/api": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Entry.ResolvedTag != "1.1.0" || !strings.Contains(entrypointBody(t, got[0].Pack), "v1.1.0") {
+		t.Fatalf("installed = %+v, want 1.1.0 fetched and cached", got[0].Entry)
+	}
+	if now := *lock.Find(reg.host + "/team/api"); now != pinned {
+		t.Fatalf("lock entry = %+v, want it untouched: %+v", now, pinned)
 	}
 }

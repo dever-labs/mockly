@@ -19,10 +19,12 @@ import (
 // It never applies a reload that fails: the caller keeps serving the
 // previously loaded config.
 //
-// Packs are re-merged from the lock and the local cache only (offline,
-// frozen): a running instance never resolves or fetches packs.
+// Packs are re-merged from the lock and the local cache only (offline): a
+// running instance never resolves or fetches packs, and never writes the
+// lock. A pack added to packs: while running is reported as needing a
+// restart.
 func reloadConfig(path string) (*config.Config, error) {
-	cfg, err := loadEffectiveConfig(context.Background(), path, pack.InstallOptions{Mode: pack.ModeFrozen, Offline: true})
+	cfg, err := loadEffectiveConfig(context.Background(), path, pack.InstallOptions{Offline: true})
 	if err != nil {
 		return nil, err
 	}

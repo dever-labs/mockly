@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -24,10 +25,24 @@ import (
 const registryTokenEnvPrefix = "MOCKLY_REGISTRY_TOKEN_"
 
 // Response size caps for the small JSON documents. The tarball cap is
-// MaxTarballBytes.
+// MaxTarballBytes. Build and Layout.Publish refuse to produce a manifest.json
+// or info.json over its cap, so nothing gets published that can't be read.
 const (
 	maxIndexBytes    = 4 << 20
 	maxManifestBytes = 256 << 10
+	maxInfoBytes     = 4 << 20
+)
+
+// Timeouts for the phases of a registry request that have a natural bound.
+// There is deliberately no overall per-request timeout: a 64 MiB tarball on a
+// slow link legitimately takes minutes, so the total is bounded only by the
+// caller's context, and a transfer that stops making progress is caught by
+// the idle timeout instead.
+const (
+	dialTimeout           = 30 * time.Second
+	tlsHandshakeTimeout   = 15 * time.Second
+	responseHeaderTimeout = 60 * time.Second
+	defaultIdleTimeout    = 60 * time.Second
 )
 
 // ErrNotFound is returned (wrapped) when the registry has no such pack or
@@ -45,17 +60,24 @@ type Client struct {
 	// Token returns a bearer token for host, or "" for anonymous access.
 	// Defaults to ResolveToken (env var, then the stored session).
 	Token func(host string) (string, error)
+	// IdleTimeout aborts a transfer when no response body bytes arrive for
+	// this long. Zero means the default (60s).
+	IdleTimeout time.Duration
 }
 
-// NewClient returns a Client with a timeout-bounded HTTP client that honours
-// HTTP_PROXY/HTTPS_PROXY/NO_PROXY.
+// NewClient returns a Client whose HTTP client honours
+// HTTP_PROXY/HTTPS_PROXY/NO_PROXY and bounds connecting, the TLS handshake
+// and the wait for response headers. Downloads have no total time limit of
+// their own (see IdleTimeout); pass a context with a deadline for one.
 func NewClient() *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = http.ProxyFromEnvironment
+	transport.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = tlsHandshakeTimeout
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
 	return &Client{
 		HTTP: &http.Client{
 			Transport: transport,
-			Timeout:   2 * time.Minute,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 10 {
 					return errors.New("stopped after 10 redirects")
@@ -63,12 +85,53 @@ func NewClient() *Client {
 				if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
 					return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
 				}
+				// The token belongs to the registry the ref names and to
+				// nothing else. net/http would still forward it to a
+				// subdomain or to another port on the same host.
+				if !sameOrigin(req.URL, via[0].URL) {
+					req.Header.Del("Authorization")
+				}
 				return nil
 			},
 		},
 		BaseURL: DefaultBaseURL,
 		Token:   ResolveToken,
 	}
+}
+
+// sameOrigin reports whether two URLs share scheme, host and (effective) port.
+func sameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// errStalled is the cancellation cause set when a download makes no progress
+// for the client's idle timeout.
+var errStalled = errors.New("transfer stalled")
+
+// idleTimeoutReader re-arms timer on every read that delivers bytes; the
+// timer firing cancels the request, which unblocks the pending read.
+type idleTimeoutReader struct {
+	r     io.Reader
+	timer *time.Timer
+	d     time.Duration
+}
+
+func (i *idleTimeoutReader) Read(p []byte) (int, error) {
+	n, err := i.r.Read(p)
+	if n > 0 {
+		i.timer.Reset(i.d)
+	}
+	return n, err
 }
 
 // DefaultBaseURL uses https for every registry except loopback hosts
@@ -150,7 +213,7 @@ func (c *Client) FetchManifest(ctx context.Context, ref Reference, tag string) (
 
 // FetchInfo returns the served info.json for an exact tag, parsed and raw.
 func (c *Client) FetchInfo(ctx context.Context, ref Reference, tag string) (*Info, []byte, error) {
-	data, err := c.get(ctx, ref, c.packURL(ref, tag, infoFileName), maxIndexBytes)
+	data, err := c.get(ctx, ref, c.packURL(ref, tag, infoFileName), maxInfoBytes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -263,8 +326,13 @@ func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64
 }
 
 // do sends req (adding the User-Agent and, unless already set, host's bearer
-// token) and reads at most limit bytes of the response body.
+// token) and reads at most limit bytes of the response body. The body read is
+// subject to the idle timeout whatever the method, so a stalled download and
+// a stalled publish response are both caught.
 func (c *Client) do(req *http.Request, host string, limit int64) ([]byte, int, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	defer cancel(nil)
+	req = req.WithContext(ctx)
 	req.Header.Set("User-Agent", "mockly")
 	if req.Header.Get("Authorization") == "" && c.Token != nil {
 		tok, err := c.Token(host)
@@ -281,8 +349,19 @@ func (c *Client) do(req *http.Request, host string, limit int64) ([]byte, int, e
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	idle := c.IdleTimeout
+	if idle <= 0 {
+		idle = defaultIdleTimeout
+	}
+	timer := time.AfterFunc(idle, func() { cancel(errStalled) })
+	defer timer.Stop()
+	body := &idleTimeoutReader{r: resp.Body, timer: timer, d: idle}
+
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
+		if errors.Is(context.Cause(ctx), errStalled) {
+			return nil, 0, fmt.Errorf("pack: reading %s: %w (no data for %s)", req.URL, errStalled, idle)
+		}
 		return nil, 0, fmt.Errorf("pack: reading %s: %w", req.URL, err)
 	}
 	if int64(len(data)) > limit {

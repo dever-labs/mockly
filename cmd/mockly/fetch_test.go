@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,6 +140,237 @@ func TestFetchAndUpdateCommands(t *testing.T) {
 	run(fetchCmd, host+"/team/api:1.0.0", "--save")
 	if got := readFile(t, cfgPath); !strings.Contains(got, host+"/team/api:1.0.0") || strings.Count(got, "- ref:") != 1 {
 		t.Fatalf("--save should have replaced the existing entry:\n%s", got)
+	}
+}
+
+// packFixture is a project directory (mockly.yaml + mockly.lock) next to a
+// static-file registry on loopback, for driving the real commands.
+type packFixture struct {
+	t        *testing.T
+	layout   pack.Layout
+	host     string
+	cfgPath  string
+	lockPath string
+	requests atomic.Int64 // registry requests served so far
+}
+
+func newPackFixture(t *testing.T, config string) *packFixture {
+	t.Helper()
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	f := &packFixture{t: t, layout: pack.Layout{Root: t.TempDir()}}
+	files := http.FileServer(http.Dir(f.layout.Root))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests.Add(1)
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	f.host = strings.TrimPrefix(srv.URL, "http://")
+	proj := t.TempDir()
+	f.cfgPath = filepath.Join(proj, "mockly.yaml")
+	f.lockPath = filepath.Join(proj, pack.LockFileName)
+	writeTestFile(t, f.cfgPath, strings.ReplaceAll(config, "HOST", f.host))
+	return f
+}
+
+// publish publishes namespace/name:tag as a pack with one HTTP mock for path
+// on port 8080. The mock's id is the pack's name ("team/api" -> "team-api"),
+// so two packs' mocks are different mocks, not overrides of one another.
+func (f *packFixture) publish(nameTag, path string) {
+	f.t.Helper()
+	name, _, _ := strings.Cut(nameTag, ":")
+	f.publishConfig(nameTag, fmt.Sprintf(
+		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: %s\n        request: {method: GET, path: %s}\n        response: {status: 200, body: %q}\n",
+		strings.ReplaceAll(name, "/", "-"), path, nameTag))
+}
+
+// publishConfig publishes namespace/name:tag as a pack whose entrypoint is
+// the given mockly.yaml.
+func (f *packFixture) publishConfig(nameTag, mocklyYAML string) {
+	f.t.Helper()
+	dir := f.t.TempDir()
+	writeTestFile(f.t, filepath.Join(dir, "pack.yaml"), "description: d\n")
+	writeTestFile(f.t, filepath.Join(dir, "mockly.yaml"), mocklyYAML)
+	ref, err := pack.ParseReference(f.host + "/" + nameTag)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	res, err := pack.Build(dir, ref, pack.BuildOptions{OutputPath: filepath.Join(dir, "p.tgz")})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.layout.Publish(ref, []byte(readFile(f.t, res.TarballPath)), time.Now()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// run executes a command against the fixture's project and returns its error.
+func (f *packFixture) run(c func() *cobra.Command, args ...string) error {
+	f.t.Helper()
+	cfgFile = f.cfgPath
+	cmd := c()
+	cmd.SetArgs(args)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	return cmd.Execute()
+}
+
+func (f *packFixture) mustRun(c func() *cobra.Command, args ...string) {
+	f.t.Helper()
+	if err := f.run(c, args...); err != nil {
+		f.t.Fatalf("%v: %v", args, err)
+	}
+}
+
+// locked returns the lock entry for namespace/name, or nil.
+func (f *packFixture) locked(name string) *pack.LockEntry {
+	f.t.Helper()
+	lock, err := pack.LoadLock(f.lockPath)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return lock.Find(f.host + "/" + name)
+}
+
+func cachedPacks(t *testing.T) int {
+	t.Helper()
+	root, err := pack.PacksRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(root)
+	return len(entries)
+}
+
+// TestAdHocFetchDoesNotRepinDeclaredPack is the regression test for
+// `mockly fetch <ref>` (no --save) of a pack mockly.yaml declares replacing
+// that pack's lock entry, after which the next plain run saw a "tag edit",
+// re-resolved the declared range and silently moved to the newest version.
+func TestAdHocFetchDoesNotRepinDeclaredPack(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd)
+	pinned := *f.locked("team/api")
+	if pinned.ResolvedTag != "1.0.0" {
+		t.Fatalf("setup: %+v", pinned)
+	}
+	f.publish("team/api:1.1.0", "/x")
+	f.publish("team/api:1.2.0", "/x")
+	f.publish("team/other:1.0.0", "/x")
+	config := readFile(t, f.cfgPath)
+
+	f.mustRun(fetchCmd, f.host+"/team/api:1.1.0")
+	if got := *f.locked("team/api"); got != pinned {
+		t.Fatalf("ad-hoc fetch rewrote the declared pack's lock entry: %+v, want %+v", got, pinned)
+	}
+	if n := cachedPacks(t); n != 2 {
+		t.Fatalf("cache holds %d packs, want 1.0.0 and the ad-hoc 1.1.0", n)
+	}
+
+	// The project is exactly where it was: still 1.0.0, not 1.2.0.
+	f.mustRun(fetchCmd)
+	if got := *f.locked("team/api"); got != pinned {
+		t.Fatalf("after a plain fetch: %+v, want %+v", got, pinned)
+	}
+
+	// An undeclared pack is recorded as an untracked extra (and, sharing
+	// team/api's port and path, was not conflict-checked against it).
+	f.mustRun(fetchCmd, f.host+"/team/other:1.0.0")
+	if e := f.locked("team/other"); e == nil || e.ResolvedTag != "1.0.0" {
+		t.Fatalf("ad-hoc fetch of an undeclared pack: lock entry = %+v", e)
+	}
+	if got := readFile(t, f.cfgPath); got != config {
+		t.Fatalf("fetch without --save changed mockly.yaml:\n%s", got)
+	}
+}
+
+func TestAdHocFetchOfDeclaredPackDoesNotCreateLock(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd, f.host+"/team/api:1.0.0")
+	if _, err := os.Stat(f.lockPath); !os.IsNotExist(err) {
+		t.Fatalf("mockly.lock was created with nothing to record (stat err = %v)", err)
+	}
+}
+
+// TestFetchSaveChecksConflictsBeforeSaving is the regression test for
+// `fetch <ref> --save` skipping the conflict check and writing a ref into
+// mockly.yaml that made the very next run fail.
+func TestFetchSaveChecksConflictsBeforeSaving(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.publish("team/clash:1.0.0", "/x") // same port, same path
+	f.publish("team/fine:1.0.0", "/y")
+	f.mustRun(fetchCmd)
+	config, lock := readFile(t, f.cfgPath), readFile(t, f.lockPath)
+
+	err := f.run(fetchCmd, f.host+"/team/clash:1.0.0", "--save")
+	if err == nil || !strings.Contains(err.Error(), "/x") || !strings.Contains(err.Error(), "team/clash") {
+		t.Fatalf("err = %v, want a conflict on /x naming team/clash", err)
+	}
+	if got := readFile(t, f.cfgPath); got != config {
+		t.Fatalf("a rejected --save changed mockly.yaml:\n%s", got)
+	}
+	if got := readFile(t, f.lockPath); got != lock {
+		t.Fatalf("a rejected --save changed mockly.lock:\n%s", got)
+	}
+
+	// The local config counts too.
+	writeTestFile(t, f.cfgPath, config+"protocols:\n  grpc:\n    enabled: true\n    port: 8080\n")
+	if err := f.run(fetchCmd, f.host+"/team/fine:1.0.0", "--save"); err == nil || !strings.Contains(err.Error(), "port 8080") {
+		t.Fatalf("err = %v, want a port 8080 conflict with the local config", err)
+	}
+	writeTestFile(t, f.cfgPath, config)
+
+	// A pack that fits is saved and locked, and the project still fetches.
+	f.mustRun(fetchCmd, f.host+"/team/fine:1.0.0", "--save")
+	if got := readFile(t, f.cfgPath); !strings.Contains(got, "- ref: "+f.host+"/team/fine:1.0.0") {
+		t.Fatalf("--save did not add the ref:\n%s", got)
+	}
+	if e := f.locked("team/fine"); e == nil || e.ResolvedTag != "1.0.0" {
+		t.Fatalf("lock entry = %+v", e)
+	}
+	f.mustRun(fetchCmd)
+}
+
+// TestFetchSaveWithBarePacksKey is the regression test for --save failing
+// with "packs: is not a list" on a bare "packs:" key — after mockly.lock had
+// already been written.
+func TestFetchSaveWithBarePacksKey(t *testing.T) {
+	f := newPackFixture(t, "# project mocks\npacks: # none yet\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd, f.host+"/team/api:1.0.0", "--save")
+	got := readFile(t, f.cfgPath)
+	for _, want := range []string{"# project mocks", "# none yet", "- ref: " + f.host + "/team/api:1.0.0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if e := f.locked("team/api"); e == nil || e.Tag != "1.0.0" {
+		t.Fatalf("lock entry = %+v", e)
+	}
+	f.mustRun(fetchCmd)
+}
+
+// TestFetchSaveWritesNothingWhenConfigCannotBeEdited: a mockly.yaml that
+// --save can't edit must fail the command before mockly.lock is written, so
+// the two never disagree.
+func TestFetchSaveWritesNothingWhenConfigCannotBeEdited(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.publish("team/fine:1.0.0", "/y")
+	f.mustRun(fetchCmd)
+	lock := readFile(t, f.lockPath)
+
+	if err := f.run(fetchCmd, "not a ref", "--save"); err == nil {
+		t.Fatal("expected an error for an unparseable ref")
+	}
+	if err := f.run(fetchCmd, f.host+"/team/fine:1.0.0", f.host+"/team/missing:1.0.0", "--save"); err == nil {
+		t.Fatal("expected an error for a pack the registry doesn't have")
+	}
+	if got := readFile(t, f.cfgPath); strings.Contains(got, "team/fine") {
+		t.Fatalf("a failed --save changed mockly.yaml:\n%s", got)
+	}
+	if got := readFile(t, f.lockPath); got != lock {
+		t.Fatalf("a failed --save changed mockly.lock:\n%s", got)
 	}
 }
 

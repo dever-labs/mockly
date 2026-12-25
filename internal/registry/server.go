@@ -315,7 +315,7 @@ func (s *Server) upstreamIndex(ctx context.Context, ref pack.Reference) *pack.In
 		if data, merr := pack.MarshalIndex(ix); merr == nil {
 			p := s.upstreamIndexPath(ref)
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
-				if err := writeFileAtomic(p, data); err != nil {
+				if err := pack.WriteFileAtomic(p, data); err != nil {
 					s.log.Warn("caching upstream index", "err", err)
 				}
 			}
@@ -515,21 +515,4 @@ func unauthorized(w http.ResponseWriter, msg string) {
 func (s *Server) internalError(w http.ResponseWriter, what string, err error) {
 	s.log.Error(what, "err", err)
 	writeError(w, http.StatusInternalServerError, "internal error")
-}
-
-// writeFileAtomic writes via a temp file + rename.
-func writeFileAtomic(p string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after a successful rename
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close() //nolint:errcheck,gosec // already failing
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), p)
 }

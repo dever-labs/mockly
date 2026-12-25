@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,42 @@ type Server struct {
 	callCounts map[string]int64 // mock ID → total call count (for sequences + API)
 
 	recorder *recorder // non-nil when HTTP record mode is enabled
+
+	errLog io.Writer // where request-time errors are logged; os.Stderr unless SetErrorLog
+}
+
+// SetErrorLog sends the server's request-time error log (e.g. a body file
+// that can't be read) to w instead of os.Stderr. Call it before Start.
+func (s *Server) SetErrorLog(w io.Writer) {
+	s.errLog = w
+}
+
+// logBodyError logs, at error level, that a mock's body file could not be
+// read, with the full path and cause (err carries both).
+func (s *Server) logBodyError(source, id string, err error) {
+	w := s.errLog
+	if w == nil {
+		w = os.Stderr
+	}
+	_, _ = fmt.Fprintf(w, "error: http mock %s: %v\n", describeMock(source, id), err)
+}
+
+// bodyErrorResponse is the 500 body for a mock whose body file could not
+// be read. It names the mock but never the file's path.
+func bodyErrorResponse(source, id string) string {
+	b, _ := json.Marshal(map[string]string{
+		"error": "mockly: the body of mock " + describeMock(source, id) + " could not be read; see the server log",
+	})
+	return string(b)
+}
+
+// describeMock names a mock as `"id"`, or `"id" (pack <source>)` for one
+// that comes from a pack.
+func describeMock(source, id string) string {
+	if source == "" {
+		return strconv.Quote(id)
+	}
+	return strconv.Quote(id) + " (pack " + source + ")"
 }
 
 // New creates a Server. The mocks slice is taken from cfg initially but can
@@ -344,6 +381,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	delay := time.Duration(0)
 	var stream *config.HTTPStream
 	var reqCtx engine.RequestContext
+	var bodyErr error // the chosen body's file could not be read
 
 	// Opt-in near-miss diagnostics: only computed (and only changes the
 	// response) when explicitly requested, so normal 404 behavior for real
@@ -368,6 +406,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		matchedID, matchedSource = result.MockID, result.Source
 		delay = result.Delay
 		stream = result.Stream
+		bodyErr = result.BodyErr
 
 		reqCtx = engine.RequestContext{
 			Method:     r.Method,
@@ -415,7 +454,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 				}
 				if !entry.Body.IsEmpty() {
 					var bodyCT string
-					respBody, bodyCT = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
+					respBody, bodyCT, bodyErr = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
 					if bodyCT != "" && respHdrs["Content-Type"] == "" {
 						respHdrs["Content-Type"] = bodyCT
 					}
@@ -440,7 +479,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					}
 					if !entry.Body.IsEmpty() {
 						var bodyCT string
-						respBody, bodyCT = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
+						respBody, bodyCT, bodyErr = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
 						if bodyCT != "" && respHdrs["Content-Type"] == "" {
 							respHdrs["Content-Type"] = bodyCT
 						}
@@ -461,7 +500,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					}
 					if !entry.Body.IsEmpty() {
 						var bodyCT string
-						respBody, bodyCT = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
+						respBody, bodyCT, bodyErr = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
 						if bodyCT != "" && respHdrs["Content-Type"] == "" {
 							respHdrs["Content-Type"] = bodyCT
 						}
@@ -474,6 +513,17 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+
+		// A body file that can't be read is the server's fault, not the
+		// mock's content: answer a 500 that names the mock but not the
+		// file's path on this host, and log the path and error for the
+		// operator. A stream's events are its body, so it is unaffected.
+		if bodyErr != nil && stream == nil {
+			s.logBodyError(result.Source, matchedID, bodyErr)
+			status = http.StatusInternalServerError
+			respBody = bodyErrorResponse(result.Source, matchedID)
+			respHdrs = map[string]string{"Content-Type": "application/json"}
 		}
 
 		// Apply the first active scenario patch for this mock (if any).

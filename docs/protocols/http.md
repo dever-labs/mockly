@@ -400,6 +400,12 @@ file on disk takes effect immediately, no restart required. Templates
 binary content-types (images, fonts, pdf, wasm, audio/video), which are
 served as-is.
 
+If the file can't be read when a request comes in (it was deleted or
+moved after mockly loaded the config, or its permissions changed), the
+mock answers `500` with a JSON error that names the mock — but not the
+file's path on the host — and mockly logs the full path and the cause to
+stderr as an `error:` line. The same applies to a mock from a pack.
+
 ```yaml
       - id: checkout-page
         request:

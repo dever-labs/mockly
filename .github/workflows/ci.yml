@@ -272,6 +272,29 @@ jobs:
       - name: Run .NET testcontainers tests
         run: dotnet test clients/dotnet --filter "Category=Integration" -v minimal
 
+      # PHP: the runner's own PHP and Composer, as php-client.yml uses. That
+      # workflow runs the unit tests only (composer test excludes the
+      # integration group); these need the image built above.
+      - name: Run PHP testcontainers tests
+        run: |
+          composer install --no-interaction --prefer-dist
+          vendor/bin/phpunit --group integration
+        working-directory: clients/php-testcontainers
+
+      # Elixir: no workflow sets up Elixir, so the tests run in the official
+      # image (pinned by digest), on the host network with the runner's Docker
+      # socket: testcontainers-elixir reaches the containers it starts through
+      # the bridge gateway, as it would on the runner itself.
+      - name: Run Elixir testcontainers tests
+        env:
+          ELIXIR_IMAGE: elixir:1.17-otp-27@sha256:230d6d952c8fbae32161c5306f1bb4b20114ead71a2eefef48d27c14665c653a
+        run: |
+          docker run --rm --network host \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${PWD}:/work" -w /work "${ELIXIR_IMAGE}" \
+            sh -c 'mix local.hex --force && mix local.rebar --force && mix deps.get && mix test --only integration'
+        working-directory: clients/elixir-testcontainers
+
   # ─── Helm chart (pack registry) ─────────────────────────────────────────────
   # helm/mockly-registry: `helm lint --strict` and `helm template | kubeconform`
   # for every values file in the chart's ci/ directory, the guards, and the chart

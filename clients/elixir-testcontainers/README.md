@@ -112,7 +112,9 @@ down from full client parity:
 
 **Explicitly deferred pending a decision to pursue full parity:**
 - Publishing to [Hex](https://hex.pm) (`mix hex.publish`).
-- A CI workflow (`.github/workflows/*`) running this package's test suite.
+- A CI workflow of its own running this package's unit tests. (Its
+  integration tests run in `ci.yml`'s `test-testcontainers` job, against an
+  image built from the checkout, with the other testcontainers modules'.)
 - `mkdocs` / `docs/` entries and a "driver" (non-Docker) Elixir package —
   see the issue for the open question of whether a standalone driver is
   wanted in addition to this testcontainers module.

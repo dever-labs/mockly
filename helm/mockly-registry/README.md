@@ -315,23 +315,23 @@ lock when it starts.
 | `registry.upstream.url` | `""` | Upstream registry to mirror. Empty: not a mirror. |
 | `registry.upstream.tokenEnv` | `""` | Environment variable with a token for the upstream. |
 | `registry.upstream.namespaces` | `[]` | Namespaces fetched from the upstream. Empty: all. |
-| `registry.upstream.allowAnonymousProxy` | `false` | Let clients without a token pull through the mirror. |
+| `registry.upstream.allowAnonymousProxy` | `false` | Acknowledge that, with `tokenEnv` set and `private` false, anyone who can reach the registry reads everything the upstream token can (`allow_anonymous_proxy`). Without it the server refuses that combination at startup. No effect otherwise. |
 | `registry.upstream.indexTTL` | `1m` | How long an upstream index answer is reused (`index_ttl`). |
 | `registry.upstream.maxLookupsPerSecond` | `20` | Lookups of unknown names per second (`max_lookups_per_second`); over it, `429`. Negative: no limit. |
 | `registry.upstream.maxConcurrentLookups` | `8` | Upstream index requests at once (`max_concurrent_lookups`). Negative: no limit. |
 | `registry.logFormat` | `text` | `text` or `json`. |
 | `registry.logLevel` | `info` | `debug`, `info`, `warn` or `error`. |
-| `registry.trustProxy` | `false` | Take the client address from forwarded headers. Only behind your own proxy. |
+| `registry.trustProxy` | `false` | The access log's `remote` is the last `X-Forwarded-For` entry instead of the peer address (`trust_proxy`). Affects only the log. Only behind your own proxy. |
 | `registry.limits.maxConnections` | `1024` | Connections open at once on the API port (`max_connections`). Negative: no limit. |
 | `registry.limits.maxConcurrentUploads` | `8` | Publishes in progress at once (`max_concurrent_uploads`); over it, `429`. Negative: no limit. |
 | `registry.limits.maxConcurrentUploadsPerToken` | `2` | The same for one token (`max_concurrent_uploads_per_token`). Written to `registry.yaml` only when it is not `2`: Trivy's KSV-0109 reports a ConfigMap line ending in `_token: <value>` as a stored secret. |
-| `registry.limits.maxUploadDuration` | `10m` | Longest one upload may take (`max_upload_duration`). A Go duration; negative: no limit. |
+| `registry.limits.maxUploadDuration` | `10m` | Longest one upload may take (`max_upload_duration`). A Go duration with a unit; `-1s`: no limit (a bare `-1` is refused). |
 | `registry.limits.minTransferRate` | `16Ki` | Slowest transfer allowed, bytes per second (`min_transfer_rate`). Negative: off. |
 | `registry.limits.minFreeBytes` | `256Mi` | Free space kept on the volume (`min_free_bytes`); below it publishes get `507`. Negative: off. |
 | `registry.limits.maxStorageBytes` | `0` | Cap on all stored tarballs (`max_storage_bytes`); over it, `507`. `0`: no cap. |
 | `registry.limits.maxNamespaceBytes` | `0` | Cap on one namespace's tarballs (`max_namespace_bytes`); over it, `507`. `0`: no cap. |
 | `registry.limits.maxVersionsPerPack` | `0` | Versions per pack (`max_versions_per_pack`); over it, `400`. `0`: only the index's 10,000. |
-| `registry.shutdownGraceSeconds` | `20` | Time for running requests to finish on shutdown (`shutdown_grace`). |
+| `registry.shutdownGraceSeconds` | `20` | Time downloads in progress get to finish on shutdown (`shutdown_grace`); at least `1`. Uploads still being received are cut off at once with `503` and retried by the client. |
 | `registry.extraConfig` | `{}` | Extra keys merged over the generated `registry.yaml`. Unknown keys stop the server. |
 | `envFromSecret` | `""` | Existing Secret whose keys become environment variables (the `env` tokens). |
 | `extraEnv` | `[]` | Extra environment variables for the registry container. |

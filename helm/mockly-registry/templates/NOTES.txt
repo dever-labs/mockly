@@ -19,7 +19,7 @@ Create one with `mockly registry token`, put its sha256 in registry.tokens, and 
 
 {{- if not .Values.persistence.enabled }}
 
-WARNING: persistence.enabled=false. Packs are stored in an emptyDir and are lost when the pod restarts.
+WARNING: persistence.enabled=false. Packs are stored in an emptyDir and are lost when the pod is deleted or replaced (an upgrade, an eviction, a node drain); a container restart in the same pod keeps them.
 {{- else if .Values.persistence.keep }}
 
 The data volume ({{ include "mockly-registry.claimName" . }}) is kept when this release is uninstalled.

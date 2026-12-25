@@ -78,7 +78,10 @@ registry:
     tokenEnv: ""
     # Only these namespaces are fetched from the upstream. Empty: all.
     namespaces: []
-    # Let clients without a token of their own pull through the mirror.
+    # Acknowledge that, with tokenEnv set and `private` false, anyone who can
+    # reach this registry reads everything the upstream token can read. Without
+    # it the server refuses to start on that combination. It changes nothing
+    # else: with no tokenEnv, or with `private` true, it has no effect.
     allowAnonymousProxy: false
     # How long an upstream index.json answer (including "no such pack") is
     # reused before the upstream is asked again (`index_ttl`). A Go duration.
@@ -95,9 +98,11 @@ registry:
   # debug, info, warn or error.
   logLevel: info
 
-  # true behind a reverse proxy or gateway you control: the client address is
-  # then taken from the forwarded headers. Leave false when clients connect
-  # directly, or they could forge their address.
+  # true behind a reverse proxy or gateway you control: the access log's
+  # `remote` field is then the last X-Forwarded-For entry (the one the proxy in
+  # front appended) instead of the connection's peer. It affects only the log
+  # (no limit or rule is per client address). Leave false when clients connect
+  # directly, or they could write any address into the log.
   trustProxy: false
 
   # Limits that keep one client, or a full volume, from taking the registry
@@ -105,7 +110,8 @@ registry:
   # durations and rates a negative value means no limit; for the three caps at
   # the end 0 means no cap. Sizes are bytes as an integer or with a unit:
   # K, M, G, T (powers of 1000) or Ki, Mi, Gi, Ti (powers of 1024), e.g. "256Mi".
-  # Durations are Go durations ("90s", "10m").
+  # Durations are Go durations with a unit ("90s", "10m"); for no limit write
+  # "-1s", as a bare -1 is refused.
   limits:
     # Connections open at once on the API port (`max_connections`); further ones
     # are closed on arrival. The metrics port (and so the probes) doesn't count.
@@ -138,9 +144,11 @@ registry:
     # 10,000 is never reached.
     maxVersionsPerPack: 0
 
-  # How long the server lets running requests finish after SIGTERM
-  # (`shutdown_grace`), in seconds. The pod's termination grace period is this
-  # plus 10 seconds unless terminationGracePeriodSeconds is set.
+  # How long downloads in progress get to finish after SIGTERM
+  # (`shutdown_grace`), in seconds, at least 1. Uploads still being received are
+  # cut off at once (503 with Retry-After; the client retries). The pod's
+  # termination grace period is this plus 10 seconds unless
+  # terminationGracePeriodSeconds is set.
   shutdownGraceSeconds: 20
 
   # Extra keys merged over the generated registry.yaml, for server options this

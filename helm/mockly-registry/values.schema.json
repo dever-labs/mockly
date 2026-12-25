@@ -53,9 +53,14 @@
       ]
     },
     "duration": {
-      "description": "A Go duration such as 90s, 10m or 1h30m.",
+      "description": "A Go duration with a unit, such as 90s, 10m or 1h30m; -1s for no limit. A bare number (-1) is refused, as the server refuses it.",
       "type": "string",
       "pattern": "^(0|-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
+    },
+    "nonNegativeDuration": {
+      "description": "A Go duration with a unit, such as 30s or 1m. Not negative.",
+      "type": "string",
+      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
     }
   },
   "properties": {
@@ -131,7 +136,7 @@
               "items": { "type": "string", "minLength": 1 }
             },
             "allowAnonymousProxy": { "type": "boolean" },
-            "indexTTL": { "$ref": "#/definitions/duration" },
+            "indexTTL": { "$ref": "#/definitions/nonNegativeDuration" },
             "maxLookupsPerSecond": { "type": "number" },
             "maxConcurrentLookups": { "type": "integer" }
           }
@@ -154,7 +159,7 @@
             "maxVersionsPerPack": { "type": "integer", "minimum": 0 }
           }
         },
-        "shutdownGraceSeconds": { "type": "integer", "minimum": 0 },
+        "shutdownGraceSeconds": { "type": "integer", "minimum": 1 },
         "extraConfig": { "type": "object" }
       }
     },

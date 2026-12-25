@@ -94,6 +94,10 @@ refuses "goMemLimit.percent is above 100" --set goMemLimit.percent=120
 refuses "a limit is misspelled" --set registry.limits.maxConnection=10
 refuses "a size has a unit the server does not read" --set-string registry.limits.minFreeBytes=1Gb
 refuses "a duration is a bare number" --set registry.limits.maxUploadDuration=600
+refuses "no limit is written -1 instead of -1s" --set registry.limits.maxUploadDuration=-1
+refuses "no limit is written \"-1\" instead of -1s" --set-string registry.limits.maxUploadDuration=-1
+refuses "upstream.indexTTL is negative" --set registry.upstream.url=https://up.example --set-string registry.upstream.indexTTL=-1s
+refuses "shutdownGraceSeconds is 0 (the server would take its 30s default)" --set registry.shutdownGraceSeconds=0
 refuses "a storage cap is negative" --set registry.limits.maxStorageBytes=-1
 
 echo "── chart contract"

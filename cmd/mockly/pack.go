@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -105,6 +106,7 @@ protocols:
 
 func newCmd() *cobra.Command {
 	var fromPreset string
+	var force bool
 	cmd := &cobra.Command{
 		Use:   "new <dir>",
 		Short: "Scaffold a new mock pack source directory",
@@ -115,18 +117,33 @@ With --from-preset, the entrypoint is seeded from a bundled preset and pack.yaml
 is pre-filled from the preset's metadata — a one-command migration from a preset
 to a pack.
 
+Nothing is overwritten: if the directory already has a pack.yaml or a
+mockly.yaml, the command stops and names them. Pass --force to replace them.
+
 Examples:
   mockly new ./payments-api
   mockly new ./keycloak-pack --from-preset keycloak`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := args[0]
+			packPath := filepath.Join(dir, pack.PackFileName)
+			entrypointPath := filepath.Join(dir, pack.DefaultEntrypoint)
+			// Everything this command writes, checked before anything is
+			// written (or created): an existing mockly.yaml is as much
+			// somebody's work as an existing pack.yaml.
+			var existing []string
+			for _, p := range []string{packPath, entrypointPath} {
+				if _, err := os.Lstat(p); err == nil {
+					existing = append(existing, p)
+				} else if !os.IsNotExist(err) {
+					return fmt.Errorf("checking %q: %w", p, err)
+				}
+			}
+			if len(existing) > 0 && !force {
+				return fmt.Errorf("refusing to overwrite existing file(s): %s (pass --force to replace them, or scaffold into an empty directory)", strings.Join(existing, ", "))
+			}
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return fmt.Errorf("creating %q: %w", dir, err)
-			}
-			packPath := filepath.Join(dir, pack.PackFileName)
-			if _, err := os.Stat(packPath); err == nil {
-				return fmt.Errorf("%s already exists in %q — refusing to overwrite", pack.PackFileName, dir)
 			}
 
 			entrypoint := []byte(stubEntrypoint)
@@ -147,7 +164,6 @@ Examples:
 			if err := os.WriteFile(packPath, []byte(packYAML), 0o644); err != nil {
 				return fmt.Errorf("writing %s: %w", pack.PackFileName, err)
 			}
-			entrypointPath := filepath.Join(dir, pack.DefaultEntrypoint)
 			if err := os.WriteFile(entrypointPath, entrypoint, 0o644); err != nil {
 				return fmt.Errorf("writing %s: %w", pack.DefaultEntrypoint, err)
 			}
@@ -160,6 +176,7 @@ Examples:
 		},
 	}
 	cmd.Flags().StringVar(&fromPreset, "from-preset", "", "Seed the entrypoint and metadata from a bundled preset (see 'mockly preset list')")
+	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing pack.yaml / mockly.yaml in <dir>")
 	return cmd
 }
 
@@ -173,7 +190,9 @@ func scaffoldPackYAML(description, license string, tags []string) string {
 		license = "MIT"
 	}
 	out := "# pack.yaml — mock pack metadata and the explicit file allow-list.\n"
-	out += fmt.Sprintf("description: %s\n", description)
+	// Quoted: a description with a ": " in it (the placeholder has one) is
+	// otherwise not valid YAML, and the scaffold would not build.
+	out += fmt.Sprintf("description: %q\n", description)
 	out += fmt.Sprintf("license: %s\n", license)
 	if len(tags) > 0 {
 		out += "tags:\n"

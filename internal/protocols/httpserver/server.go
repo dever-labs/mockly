@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -279,6 +280,46 @@ func noSniffMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isScriptableXML reports whether a response of this Content-Type is an XML
+// document a browser renders and runs script in: SVG, and generic XML (which
+// may hold XHTML-namespaced elements). Those are templated with the plain,
+// non-escaping engine — XML and SOAP mocks echo request data, XML included,
+// on purpose — so request-derived data in them is not escaped. HTML and
+// XHTML are not included: they are escaped (engine.RenderHTML), and an HTML
+// mock's own scripts are meant to run.
+func isScriptableXML(contentType string) bool {
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	mt = strings.ToLower(mt)
+	if mt == "application/xhtml+xml" {
+		return false
+	}
+	return mt == "text/xml" || mt == "application/xml" || strings.HasSuffix(mt, "+xml")
+}
+
+// sandboxScriptableXML sets "Content-Security-Policy: sandbox" on a response
+// that isScriptableXML, unless the mock declared a policy of its own: a
+// browser then renders the document with scripts disabled, so request data
+// echoed into it unescaped can't run as script (reflected XSS). Clients
+// other than browsers ignore the header.
+func sandboxScriptableXML(h http.Header) {
+	if h.Get("Content-Security-Policy") == "" && isScriptableXML(h.Get("Content-Type")) {
+		h.Set("Content-Security-Policy", "sandbox")
+	}
+}
+
+// headerSet reports whether headers has name, in any letter case.
+func headerSet(headers map[string]string, name string) bool {
+	for k := range headers {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // mocksForListener filters mocks down to the ones reachable on listenerName:
@@ -646,6 +687,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		// header set for every response (see noSniffMiddleware).
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
+	sandboxScriptableXML(w.Header())
 	w.WriteHeader(status)
 
 	if stream != nil && len(stream.Events) > 0 {
@@ -717,6 +759,7 @@ func (s *Server) recordAndServe(w http.ResponseWriter, r *http.Request, listener
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
+	sandboxScriptableXML(w.Header())
 	w.WriteHeader(status)
 	_, _ = w.Write(respBody)
 
@@ -948,6 +991,7 @@ func truncateResponse(w http.ResponseWriter, status int, headers map[string]stri
 		if w.Header().Get("Content-Type") == "" {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
+		sandboxScriptableXML(w.Header())
 		w.WriteHeader(status)
 		_, _ = fmt.Fprint(w, body)
 		return
@@ -996,6 +1040,9 @@ func truncateResponse(w http.ResponseWriter, status int, headers map[string]stri
 		// does this automatically for the non-hijacked path, but this raw
 		// branch bypasses it entirely).
 		_, _ = fmt.Fprintf(buf, "%s: %s\r\n", sanitizeHeaderLine(k), sanitizeHeaderLine(v))
+	}
+	if hasCSP := headerSet(headers, "Content-Security-Policy"); !hasCSP && isScriptableXML(contentType) {
+		_, _ = fmt.Fprint(buf, "Content-Security-Policy: sandbox\r\n")
 	}
 	_, _ = fmt.Fprintf(buf, "Content-Length: %d\r\nContent-Type: %s\r\nX-Content-Type-Options: nosniff\r\n\r\n", claimedLen, contentType)
 	_, _ = buf.WriteString(truncated)

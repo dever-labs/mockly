@@ -41,10 +41,14 @@ type Entry struct {
 
 // Logger stores recent entries and broadcasts to SSE subscribers.
 type Logger struct {
-	mu          sync.RWMutex
-	entries     []Entry
-	maxEntries  int
-	subscribers map[string]chan Entry
+	mu         sync.RWMutex
+	entries    []Entry
+	maxEntries int
+	// subscribers is keyed by a sequence number Subscribe hands out, not
+	// by the caller's id, so two subscribers sharing an id never replace
+	// each other.
+	subscribers map[uint64]chan Entry
+	nextSub     uint64
 }
 
 // New creates a Logger that keeps at most maxEntries recent log entries.
@@ -54,7 +58,7 @@ func New(maxEntries int) *Logger {
 	}
 	return &Logger{
 		maxEntries:  maxEntries,
-		subscribers: make(map[string]chan Entry),
+		subscribers: make(map[uint64]chan Entry),
 	}
 }
 
@@ -176,18 +180,23 @@ func (l *Logger) WaitFor(ctx context.Context, protocol, source, mockID string, c
 }
 
 // Subscribe returns a channel that receives new log entries and a cancel func.
+// id only names the subscriber for the caller; subscribers sharing an id are
+// kept apart.
 func (l *Logger) Subscribe(id string) (<-chan Entry, func()) {
+	_ = id
 	ch := make(chan Entry, 64)
 	l.mu.Lock()
-	l.subscribers[id] = ch
+	l.nextSub++
+	key := l.nextSub
+	l.subscribers[key] = ch
 	l.mu.Unlock()
 	cancel := func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		// Close only if still registered: once removed under the lock,
 		// Log can no longer send to it. A second cancel is a no-op.
-		if cur, ok := l.subscribers[id]; ok && cur == ch {
-			delete(l.subscribers, id)
+		if _, ok := l.subscribers[key]; ok {
+			delete(l.subscribers, key)
 			close(ch)
 		}
 	}

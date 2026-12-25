@@ -127,8 +127,25 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, fmt.Errorf("pack: %d files is over the limit of %d per pack", len(sourceFiles), maxArchiveEntries-len(metadataNames))
 	}
 
+	// A symbolic link inside the pack directory is bundled as the regular
+	// file it points to — as long as that file is inside the pack directory
+	// too. One that leads out of it is refused: `mockly pack` (and `publish
+	// <dir>`) would otherwise put whatever the link reaches — a key, a
+	// credentials file — into a tarball that is about to be published,
+	// under an innocent-looking name.
+	root, err := filepath.EvalSymlinks(sourceDir)
+	if err != nil {
+		return nil, fmt.Errorf("pack: %w", err)
+	}
 	var totalBytes int64
 	for _, rel := range sourceFiles {
+		resolved, err := filepath.EvalSymlinks(filepath.Join(sourceDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, fmt.Errorf("pack: cannot bundle %q: %w", rel, err)
+		}
+		if inside, err := filepath.Rel(root, resolved); err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) || filepath.IsAbs(inside) {
+			return nil, fmt.Errorf("pack: cannot bundle %q: it is, or is reached through, a symbolic link that leads outside the pack directory (to %s); copy the file into the pack instead", rel, resolved)
+		}
 		fi, err := os.Stat(filepath.Join(sourceDir, filepath.FromSlash(rel)))
 		if err != nil {
 			return nil, fmt.Errorf("pack: stat %q: %w", rel, err)

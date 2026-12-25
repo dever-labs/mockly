@@ -523,11 +523,22 @@ func (m *merger) restrict(pc PackConfig) {
 
 	if s := pc.Config.Protocols.SNMP; s != nil && len(s.Traps) > 0 {
 		n := plural(len(s.Traps), "SNMP trap", "SNMP traps")
-		if pc.Spec.Allows(CapSNMPTraps) {
-			sum.Granted = append(sum.Granted, n+" allowed")
-		} else {
+		switch {
+		case !pc.Spec.Allows(CapSNMPTraps):
 			s.Traps = nil
 			sum.Disabled = append(sum.Disabled, n+" disabled (allow with allow: [snmp-traps])")
+		default:
+			// Confined to public addresses, as webhooks are, unless the
+			// local network is allowed too.
+			public := !pc.Spec.Allows(CapLocalNetwork)
+			for j := range s.Traps {
+				s.Traps[j].PublicOnly = public
+			}
+			if public {
+				sum.Granted = append(sum.Granted, n+" allowed, to public addresses only")
+			} else {
+				sum.Granted = append(sum.Granted, n+" allowed, to any address")
+			}
 		}
 	}
 

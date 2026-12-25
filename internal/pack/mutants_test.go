@@ -591,9 +591,12 @@ func TestCapabilitiesOverEverySubset(t *testing.T) {
 			default:
 				wantGranted = append(wantGranted, nHooks+" allowed, to public addresses only")
 			}
-			if has[pack.CapSNMPTraps] {
-				wantGranted = append(wantGranted, nTraps+" allowed")
-			} else {
+			switch {
+			case has[pack.CapSNMPTraps] && has[pack.CapLocalNetwork]:
+				wantGranted = append(wantGranted, nTraps+" allowed, to any address")
+			case has[pack.CapSNMPTraps]:
+				wantGranted = append(wantGranted, nTraps+" allowed, to public addresses only")
+			default:
 				wantDisabled = append(wantDisabled, nTraps+" disabled (allow with allow: [snmp-traps])")
 			}
 			if has[pack.CapGlobalFaults] {
@@ -656,6 +659,9 @@ func TestCapabilitiesOverEverySubset(t *testing.T) {
 				for _, tr := range got {
 					if tr.Source != src("a") {
 						t.Errorf("%s: trap %q has source %q", name, tr.ID, tr.Source)
+					}
+					if tr.PublicOnly == has[pack.CapLocalNetwork] {
+						t.Errorf("%s: trap %q PublicOnly = %v", name, tr.ID, tr.PublicOnly)
 					}
 				}
 			}
@@ -1370,12 +1376,16 @@ func TestParseSpecsAllow(t *testing.T) {
 		{[]string{"webhook"}, `packs[0] (reg.example/team/a): allow: unknown capability "webhook" (known: webhooks, local-network, global-faults, snmp-traps)`},
 		{[]string{"webhooks", "Webhooks"}, `allow: unknown capability "Webhooks"`},
 		{[]string{""}, `allow: unknown capability ""`},
-		{[]string{"local-network"}, `packs[0] (reg.example/team/a): allow: "local-network" only widens what the pack's webhooks may reach, so it needs "webhooks" as well`},
-		{[]string{"local-network", "snmp-traps"}, `so it needs "webhooks" as well`},
+		{[]string{"local-network"}, `packs[0] (reg.example/team/a): allow: "local-network" only widens what the pack's webhooks and SNMP traps may reach, so it needs "webhooks" or "snmp-traps" as well`},
+		{[]string{"local-network", "global-faults"}, `so it needs "webhooks" or "snmp-traps" as well`},
 	} {
 		if _, err := parse(tc.allow...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("allow %q: err = %v, want %s", tc.allow, err, tc.want)
 		}
+	}
+	// local-network widens what SNMP traps may reach too.
+	if specs, err := parse("snmp-traps", "local-network"); err != nil || !specs[0].Allows(pack.CapLocalNetwork) {
+		t.Errorf("allow: [snmp-traps, local-network]: %v, %+v", err, specs)
 	}
 }
 

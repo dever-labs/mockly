@@ -17,6 +17,7 @@ import (
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
+	"github.com/dever-labs/mockly/internal/webhook"
 )
 
 // Server is the SNMP mock agent server.
@@ -396,7 +397,15 @@ func (s *Server) sendTrap(trap *config.SNMPTrap) error {
 		ExponentialTimeout: false,
 		MaxOids:            gosnmp.MaxOids,
 	}
+	if trap.PublicOnly {
+		// A pack's trap: only to a public address, judged on the address
+		// the socket connects to (after name resolution).
+		g.Control = webhook.PublicOnlyControl("; allow it with allow: [snmp-traps, local-network] on the pack's entry in packs:")
+	}
 	if err := g.Connect(); err != nil {
+		if trap.PublicOnly {
+			return fmt.Errorf("blocked: SNMP trap %q of pack %s to %s: %w", trap.ID, trap.Source, trap.Target, err)
+		}
 		return fmt.Errorf("connecting to trap target %s: %w", trap.Target, err)
 	}
 	defer g.Conn.Close() //nolint:errcheck

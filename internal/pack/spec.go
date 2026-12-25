@@ -31,9 +31,10 @@ const (
 	// calls, templated with request data). Without it they are removed.
 	// Even with it they only reach public addresses; see CapLocalNetwork.
 	CapWebhooks Capability = "webhooks"
-	// CapLocalNetwork lets the pack's webhooks also reach this machine
-	// (including Mockly's own management API), loopback, link-local and
-	// private-network addresses. Only meaningful together with CapWebhooks.
+	// CapLocalNetwork lets the pack's webhooks and SNMP traps also reach
+	// this machine (including Mockly's own management API), loopback,
+	// link-local and private-network addresses. Only meaningful together
+	// with CapWebhooks or CapSNMPTraps.
 	CapLocalNetwork Capability = "local-network"
 	// CapGlobalFaults lets the pack's scenarios carry protocol-wide faults,
 	// which affect every mock of that protocol — the local config's and
@@ -41,7 +42,8 @@ const (
 	// faults are removed from the pack's scenarios.
 	CapGlobalFaults Capability = "global-faults"
 	// CapSNMPTraps lets the pack define SNMP traps, which are sent to the
-	// address the pack names. Without it they are removed.
+	// address the pack names. Without it they are removed. Even with it they
+	// only reach public addresses; see CapLocalNetwork.
 	CapSNMPTraps Capability = "snmp-traps"
 )
 
@@ -80,8 +82,8 @@ func parseAllow(list []string) ([]Capability, error) {
 			out = append(out, c)
 		}
 	}
-	if seen[CapLocalNetwork] && !seen[CapWebhooks] {
-		return nil, fmt.Errorf("allow: %q only widens what the pack's webhooks may reach, so it needs %q as well", CapLocalNetwork, CapWebhooks)
+	if seen[CapLocalNetwork] && !seen[CapWebhooks] && !seen[CapSNMPTraps] {
+		return nil, fmt.Errorf("allow: %q only widens what the pack's webhooks and SNMP traps may reach, so it needs %q or %q as well", CapLocalNetwork, CapWebhooks, CapSNMPTraps)
 	}
 	return out, nil
 }

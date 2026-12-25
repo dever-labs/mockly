@@ -170,6 +170,17 @@ type dialGuard struct {
 	// interfaceAddrs lists the addresses of this machine. It is read on
 	// every connect, so an interface that comes up later is covered.
 	interfaceAddrs func() ([]net.Addr, error)
+	// hint ends a refusal: how to lift it (localNetworkHint when empty).
+	hint string
+}
+
+// PublicOnlyControl is the connect-time guard of PublicOnly webhooks as a
+// net.Dialer.Control, for the other outbound traffic a pack may cause (its
+// SNMP traps): it refuses a connect to any address that is not public, or
+// that belongs to this machine, with an error that ends with hint (how to
+// allow it). See the top of this file for what is refused.
+func PublicOnlyControl(hint string) func(network, address string, c syscall.RawConn) error {
+	return dialGuard{interfaceAddrs: net.InterfaceAddrs, hint: hint}.control
 }
 
 // check returns a *blockedError unless ip is a public address that does not
@@ -178,11 +189,11 @@ type dialGuard struct {
 func (g dialGuard) check(ip netip.Addr) error {
 	ip = ip.WithZone("").Unmap()
 	if reason := nonPublicReason(ip); reason != "" {
-		return refuse(ip, reason)
+		return g.refuse(ip, reason)
 	}
 	addrs, err := g.interfaceAddrs()
 	if err != nil {
-		return refuse(ip, "the addresses of this machine could not be listed: "+err.Error())
+		return g.refuse(ip, "the addresses of this machine could not be listed: "+err.Error())
 	}
 	for _, a := range addrs {
 		var local net.IP
@@ -193,14 +204,18 @@ func (g dialGuard) check(ip netip.Addr) error {
 			local = a.IP
 		}
 		if l, ok := netip.AddrFromSlice(local); ok && l.Unmap() == ip {
-			return refuse(ip, "an address of this machine")
+			return g.refuse(ip, "an address of this machine")
 		}
 	}
 	return nil
 }
 
-func refuse(ip netip.Addr, reason string) *blockedError {
-	return &blockedError{fmt.Sprintf("may not connect to %s (%s)%s", ip, reason, localNetworkHint)}
+func (g dialGuard) refuse(ip netip.Addr, reason string) *blockedError {
+	hint := g.hint
+	if hint == "" {
+		hint = localNetworkHint
+	}
+	return &blockedError{fmt.Sprintf("may not connect to %s (%s)%s", ip, reason, hint)}
 }
 
 // control is a net.Dialer.Control: it runs after name resolution, on each

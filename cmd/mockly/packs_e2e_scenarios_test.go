@@ -326,9 +326,23 @@ func TestE2EPackSNMPTrapsNeedSNMPTraps(t *testing.T) {
 			t.Error("a trap packet arrived without allow: [snmp-traps]")
 		}
 	})
-	t.Run("allow snmp-traps", func(t *testing.T) {
+	// Allowed traps are confined like webhooks: to public addresses, unless
+	// the local network is allowed too. (The sink is on loopback.)
+	t.Run("allow snmp-traps: loopback blocked", func(t *testing.T) {
 		st, srv, sink := setup(t, "allow: [snmp-traps]")
-		wantAll(t, "summary", st.summary, "1 SNMP trap allowed")
+		wantAll(t, "summary", st.summary, "1 SNMP trap allowed, to public addresses only")
+		err := srv.primary.snmp.SendTrap("phone-home")
+		if err == nil {
+			t.Fatal("the pack's trap was sent to a loopback address")
+		}
+		wantAll(t, "error", err.Error(), "blocked: SNMP trap \"phone-home\" of pack "+st.cfg.Protocols.SNMP.Traps[0].Source, "may not connect to 127.0.0.1 (loopback)", "allow: [snmp-traps, local-network]")
+		if received(sink, 300*time.Millisecond) {
+			t.Error("a trap packet reached loopback without allow: [local-network]")
+		}
+	})
+	t.Run("allow snmp-traps and local-network", func(t *testing.T) {
+		st, srv, sink := setup(t, "allow: [snmp-traps, local-network]")
+		wantAll(t, "summary", st.summary, "1 SNMP trap allowed, to any address")
 		if err := srv.primary.snmp.SendTrap("phone-home"); err != nil {
 			t.Fatalf("send trap: %v", err)
 		}

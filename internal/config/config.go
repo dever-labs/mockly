@@ -1041,13 +1041,17 @@ type SNMPUser struct {
 
 // SNMPTrap is an outbound TRAP definition that can be triggered via the management API.
 type SNMPTrap struct {
-	ID        string            `yaml:"id" json:"id"`
-	Source    string            `yaml:"-" json:"source,omitempty"`
-	Target    string            `yaml:"target" json:"target"`                       // host:port
-	Version   string            `yaml:"version,omitempty" json:"version,omitempty"` // "1"|"2c"|"3"
-	Community string            `yaml:"community,omitempty" json:"community,omitempty"`
-	OID       string            `yaml:"oid" json:"oid"`
-	Bindings  []SNMPTrapBinding `yaml:"bindings,omitempty" json:"bindings,omitempty"`
+	ID     string `yaml:"id" json:"id"`
+	Source string `yaml:"-" json:"source,omitempty"`
+	Target string `yaml:"target" json:"target"` // host:port
+	// PublicOnly is set by the pack merge on the traps of a pack the user
+	// did not allow the local network: the trap may only be sent to a
+	// public address (see webhook.PublicOnlyControl).
+	PublicOnly bool              `yaml:"-" json:"-"`
+	Version    string            `yaml:"version,omitempty" json:"version,omitempty"` // "1"|"2c"|"3"
+	Community  string            `yaml:"community,omitempty" json:"community,omitempty"`
+	OID        string            `yaml:"oid" json:"oid"`
+	Bindings   []SNMPTrapBinding `yaml:"bindings,omitempty" json:"bindings,omitempty"`
 	// Enterprise and AgentAddress are required by RFC 1157 §4.1.6 for
 	// Version 1 traps only (ignored for v2c/v3). If unset, Enterprise
 	// defaults to OID and AgentAddress defaults to the agent's outbound

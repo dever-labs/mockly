@@ -303,3 +303,22 @@ func TestScaffolderUndoRemovesOnlyWhatItCreated(t *testing.T) {
 		t.Errorf("after a forced write and undo the file is %q, want the new content kept", got)
 	}
 }
+
+// TestScaffolderForceReplacingADanglingLinkIsNotCreating: --force replacing
+// a dangling symlink replaces something that was there, which a later
+// failure must not remove (undo removes only what the run created).
+func TestScaffolderForceReplacingADanglingLinkIsNotCreating(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pack.yaml")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "not-there"), path); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	s := &scaffolder{force: true}
+	if err := s.write(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	s.undo()
+	if got := readFile(t, path); got != "new" {
+		t.Fatalf("after undo pack.yaml = %q: undo removed the file that --force put in place of the link", got)
+	}
+}

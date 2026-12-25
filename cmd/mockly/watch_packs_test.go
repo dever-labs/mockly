@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -275,5 +276,31 @@ func TestReloadRefusesAChangeOfAllow(t *testing.T) {
 	}
 	if got := readFile(t, f.lockPath); got != lock {
 		t.Fatalf("mockly.lock changed:\n%s", got)
+	}
+}
+
+// TestWatchKeepsTheLockWatchedWhileTheConfigDoesNotLoad: an edit that adds
+// packs: with a mistake in it leaves a config that cannot be loaded, so
+// nobody can say whether it reads mockly.lock — the fix may well come with
+// a `mockly fetch` that writes it. The lock is watched meanwhile.
+func TestWatchKeepsTheLockWatchedWhileTheConfigDoesNotLoad(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mockly.yaml")
+	writeTestFile(t, path, watchedHTTP)
+	prev, err := resolveWatch(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := absClean(filepath.Join(dir, pack.LockFileName))
+	if slices.Contains(prev.content, lock) {
+		t.Fatalf("fixture: a config without packs: watches %s", lock)
+	}
+	writeTestFile(t, path, watchedHTTP+"packs:\n  - ref: [not, a, ref\n")
+	now, err := resolveWatch(path, prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(now.content, lock) || !now.direct[lock] {
+		t.Fatalf("while the config does not load, the watched files are %v: not %s", now.content, lock)
 	}
 }

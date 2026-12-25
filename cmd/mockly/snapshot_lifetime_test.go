@@ -237,6 +237,10 @@ func TestFrozenWatchSnapshotLifetime(t *testing.T) {
 			data, _ := io.ReadAll(resp.Body)
 			return fmt.Sprintf("%d %s", resp.StatusCode, data)
 		}
+		// The start banner names each pack and what it contributed.
+		if out := readFile(t, p.stdout); !strings.Contains(out, "→ Pack              "+f.host+"/team/bodies:1.0.0") {
+			t.Errorf("the start banner has no line for the pack:\n%s", out)
+		}
 		want := "200 from the pack's body file"
 		waitSnapshotSets(t, 1, "after the start")
 		if got := get("/p"); got != want {

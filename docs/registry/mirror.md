@@ -51,10 +51,12 @@ upstream is asked again.
 
 A client accepts an `index.json` of at most 10,000 versions. If the merged
 list would be longer — a mirror keeps every version it has stored, even ones
-the upstream no longer lists — the mirror leaves out the **oldest versions
-only the upstream has** until it fits, and logs `the merged index would list
-more versions than clients accept` at `warn` with how many it left out.
-Every version stored on the mirror stays listed. A version left out is still
+the upstream no longer lists — the mirror leaves out **versions only the
+upstream has** until it fits: prereleases first, then stable versions, each
+oldest first, and never the highest stable version, so `latest` and ranges
+over stable versions resolve as they would against the full list. It logs
+`the merged index would list more versions than clients accept` at `warn`
+with how many it left out. Every version stored on the mirror stays listed. A version left out is still
 served: a lockfile pins an exact tag, and fetching an exact tag through the
 mirror checks the upstream's own index, not the merged one. Only a range
 such as `^1` resolves without it. (Refusing the merge instead would make the

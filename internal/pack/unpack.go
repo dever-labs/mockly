@@ -78,6 +78,9 @@ type Archive struct {
 	// Files maps each bundled source file (slash-separated, relative) to its
 	// bytes. It excludes manifest.json, info.json and CHECKSUMS.sha256.
 	Files map[string][]byte
+	// Checksums is the bundled CHECKSUMS.sha256, already verified against
+	// Files. The cache keeps it so cached files can be re-verified later.
+	Checksums []byte
 }
 
 // ReadArchive decompresses and validates a pack.tar.gz held in memory:
@@ -186,7 +189,7 @@ func readArchive(tarball []byte, limits archiveLimits) (*Archive, error) {
 	if _, ok := entries[manifest.Entrypoint]; !ok {
 		return nil, fmt.Errorf("pack: entrypoint %q is not in the tarball", manifest.Entrypoint)
 	}
-	return &Archive{Manifest: manifest, Info: info, Files: entries}, nil
+	return &Archive{Manifest: manifest, Info: info, Files: entries, Checksums: checksums}, nil
 }
 
 // cleanEntryName normalizes a tar entry name and rejects anything that could
@@ -209,7 +212,8 @@ func validPackPath(name string) bool {
 }
 
 // verifyChecksums checks CHECKSUMS.sha256 ("<hex>  <path>" lines) against the
-// source files: every file listed, every listed file present and matching.
+// source files (of a tarball, or of a cached pack): every file listed, every
+// listed file present and matching.
 func verifyChecksums(checksums []byte, files map[string][]byte) error {
 	listed := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimRight(string(checksums), "\n"), "\n") {
@@ -222,7 +226,7 @@ func verifyChecksums(checksums []byte, files map[string][]byte) error {
 		}
 		data, present := files[name]
 		if !present {
-			return fmt.Errorf("pack: %s lists %q, which is not in the tarball", checksumsFileName, name)
+			return fmt.Errorf("pack: %s lists %q, which is not in the pack", checksumsFileName, name)
 		}
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != want {
@@ -232,7 +236,7 @@ func verifyChecksums(checksums []byte, files map[string][]byte) error {
 	}
 	for name := range files {
 		if !listed[name] {
-			return fmt.Errorf("pack: tarball file %q is not listed in %s", name, checksumsFileName)
+			return fmt.Errorf("pack: file %q is not listed in %s", name, checksumsFileName)
 		}
 	}
 	return nil

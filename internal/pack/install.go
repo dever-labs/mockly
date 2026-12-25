@@ -20,8 +20,11 @@ const (
 	// ModeUpdate (`mockly update`) re-resolves ranges to the newest matching
 	// versions and rewrites their lock entries.
 	ModeUpdate
-	// ModeFrozen (`--frozen-lockfile`) never resolves: the lock must exist and
-	// cover every declared pack, and every digest is verified against it.
+	// ModeFrozen (`--frozen-lockfile`) never resolves and never changes the
+	// lock: the lock must exist and cover every declared pack. Nothing is
+	// taken on trust: a pack that has to be downloaded is verified against
+	// the pinned digests as always, and one already in the cache has its
+	// files re-hashed (see CachedPack.Verify) instead of being trusted as-is.
 	ModeFrozen
 )
 
@@ -178,6 +181,12 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 			if cached.Manifest.Name != ref.Repository() || cached.Manifest.Tag != locked.ResolvedTag {
 				return nil, fmt.Errorf("pack: %s pins %s:%s to %s, but that tarball is %s:%s",
 					LockFileName, ref.RepositoryRef(), locked.ResolvedTag, locked.Integrity, cached.Manifest.Name, cached.Manifest.Tag)
+			}
+			if opts.Mode == ModeFrozen {
+				if err := cached.Verify(); err != nil {
+					return nil, fmt.Errorf("pack: %s:%s: the cached copy in %s no longer matches what was downloaded (%w); run `mockly cache clean` to fetch it again",
+						ref.RepositoryRef(), locked.ResolvedTag, cached.Dir, err)
+				}
 			}
 			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached}, nil
 		}

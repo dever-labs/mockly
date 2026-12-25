@@ -3,6 +3,7 @@ package pack
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,8 @@ import (
 
 // CachedPack is a verified, extracted pack in the content-addressed cache
 // (<cache>/packs/<sha256>/). The directory holds the pack's source files at
-// their original relative paths, plus the bundled manifest.json/info.json.
+// their original relative paths, plus the bundled manifest.json, info.json
+// and CHECKSUMS.sha256.
 type CachedPack struct {
 	Dir      string
 	Manifest *Manifest // the bundled copy (Tarball field nil)
@@ -35,8 +37,11 @@ func integrityHex(integrity string) (string, error) {
 // it isn't cached. Contents were verified when stored and are trusted after
 // that — the same model as Go's module cache; `mockly cache clean` resets it.
 //
-// A cache directory without a readable manifest.json counts as not cached:
-// callers fetch the pack again and StoreCached replaces the directory.
+// For --frozen-lockfile, which does not extend that trust, see Verify.
+//
+// A cache directory without a readable manifest.json or without its
+// CHECKSUMS.sha256 counts as not cached: callers fetch the pack again and
+// StoreCached replaces the directory.
 func LoadCached(integrity string) (*CachedPack, error) {
 	h, err := integrityHex(integrity)
 	if err != nil {
@@ -57,7 +62,56 @@ func LoadCached(integrity string) (*CachedPack, error) {
 	if err != nil {
 		return nil, nil
 	}
+	if _, err := os.Stat(filepath.Join(dir, checksumsFileName)); err != nil {
+		return nil, nil
+	}
 	return &CachedPack{Dir: dir, Manifest: m}, nil
+}
+
+// Verify re-hashes the cached pack's files against the per-file checksums
+// that came in its tarball (CHECKSUMS.sha256, kept in the cache directory):
+// every source file must be listed and match, and nothing may have been
+// added or removed. It catches a cache entry that was edited, truncated or
+// otherwise damaged after it was stored.
+//
+// The tarball itself is not kept, so this is not a re-check of the lock's
+// tarball digest: the checksums were verified against that digest when the
+// pack was stored, and a change that rewrites both a file and its line in
+// CHECKSUMS.sha256 is not detected. The cache's own manifest.json/info.json
+// copies are not covered either.
+func (p *CachedPack) Verify() error {
+	checksums, err := os.ReadFile(filepath.Join(p.Dir, checksumsFileName))
+	if err != nil {
+		return fmt.Errorf("pack: reading cached checksums: %w", err)
+	}
+	files := map[string][]byte{}
+	err = filepath.WalkDir(p.Dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(p.Dir, path)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		switch name {
+		case manifestFileName, infoFileName, checksumsFileName:
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("pack: cached file %q is not a regular file", name)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[name] = data
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return verifyChecksums(checksums, files)
 }
 
 // StoreCached verifies tarball against integrity, validates and extracts it,
@@ -138,6 +192,9 @@ func storeCached(integrity string, tarball []byte, check func(*Archive) error) (
 		return nil, err
 	}
 	if err := writeFileSync(filepath.Join(tmp, infoFileName), infoJSON); err != nil {
+		return nil, err
+	}
+	if err := writeFileSync(filepath.Join(tmp, checksumsFileName), archive.Checksums); err != nil {
 		return nil, err
 	}
 	// manifest.json last: LoadCached keys "is it cached" off its presence.

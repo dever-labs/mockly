@@ -269,3 +269,32 @@ func TestStartFailsOnPackMissingItsEntrypoint(t *testing.T) {
 		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
 	}
 }
+
+// TestFrozenStartVerifiesCachedPack is the regression test for
+// --frozen-lockfile trusting whatever sat in the cache: a cached pack that
+// no longer matches what was downloaded must fail a frozen start.
+func TestFrozenStartVerifiesCachedPack(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustStart(pack.InstallOptions{})
+	f.requests.Store(0)
+	f.mustStart(pack.InstallOptions{Mode: pack.ModeFrozen})
+	if n := f.requests.Load(); n != 0 {
+		t.Fatalf("a warm frozen start made %d registry request(s)", n)
+	}
+
+	root, err := pack.PacksRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "mockly.yaml"))
+	if len(entrypoints) != 1 {
+		t.Fatalf("cached entrypoints = %v", entrypoints)
+	}
+	writeTestFile(t, entrypoints[0], strings.ReplaceAll(readFile(t, entrypoints[0]), "/x", "/tampered"))
+
+	_, err = f.start(pack.InstallOptions{Mode: pack.ModeFrozen})
+	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
+		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	}
+}

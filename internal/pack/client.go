@@ -66,10 +66,16 @@ type Client struct {
 	// download open indefinitely (64 MiB at a byte a minute). Zero means the
 	// default (DefaultMinRate, or $MOCKLY_REGISTRY_MIN_RATE when NewClient
 	// built the client); negative disables the rule.
+	//
+	// See transferGuard for how the two rules fit together and what they
+	// add up to.
 	MinRate int64
 	// RateWindow is the period MinRate is averaged over, and so also the
 	// grace a transfer gets before the rule first applies. Zero means the
-	// default (30s).
+	// default: two minutes, or twice IdleTimeout if that is longer — a
+	// window must be long enough that one pause the idle timeout allows
+	// can't sink it. A window set shorter than that is honoured, and gives
+	// up that guarantee.
 	RateWindow time.Duration
 }
 
@@ -135,7 +141,7 @@ var ErrTooSlow = errors.New("transfer too slow")
 // still lets the largest pack (64 MiB) through in a little over an hour.
 const (
 	DefaultMinRate    = 16 << 10
-	defaultRateWindow = 30 * time.Second
+	defaultRateWindow = 120 * time.Second
 	// minRateEnv overrides DefaultMinRate for clients built by NewClient: a
 	// number of bytes per second, or 0 to disable the rule (for a link that
 	// really is that slow).
@@ -176,22 +182,63 @@ func (e *slowError) Error() string {
 func (e *slowError) Is(target error) bool { return target == ErrTooSlow }
 
 // transferGuard enforces the two rules that bound a transfer without
-// capping its total time: the idle timeout (no bytes at all for too long)
-// and the minimum rate (bytes, but too few). Either cancels the request,
-// which unblocks whatever read or write is pending. One guard serves one
-// request: its upload and then its download.
+// capping its total time. Either cancels the request, which unblocks
+// whatever read or write is pending. One guard serves one request: its
+// upload and then its download.
+//
+// The idle timeout: no bytes at all for IdleTimeout (60s) ends the transfer.
+// A pause shorter than that never does, by this rule.
+//
+// The minimum rate: time is cut into windows of RateWindow (120s). A window
+// starts when the transfer starts, or when the previous window was judged;
+// it is judged at the first read that completes once RateWindow has passed,
+// and the transfer ends if the bytes of that window, divided by its actual
+// length, are fewer than MinRate (16 KiB/s) per second. Nothing is judged
+// before a window is over — a transfer that finishes inside its first
+// window is never too slow — and a read that ends the body (or fails) is
+// not judged at all: there is nothing left to hold open.
+//
+// How they compose. The window is at least twice the idle timeout so that
+// one pause the idle rule tolerates can't decide a window by itself. With
+// the defaults, the worst a single 59-second pause does to a window is
+// leave 61 seconds of it for the 1920 KiB the whole window needs (16 KiB/s
+// x 120s):
+//
+//	link        moved in the other 61s   needed   margin
+//	100 KiB/s   6,100 KiB                1,920    3.2x
+//	1 MiB/s     62,464 KiB               1,920    32x
+//	31.5 KiB/s  1,921 KiB                1,920    1.0x  <- the slowest link a 59s pause can't trip
+//
+// (If the pause runs over the end of the window, the window is judged when
+// it ends: on the 100 KiB/s link at 120-179 seconds, with 6,100-12,000 KiB
+// against 1,920-2,864 needed.) So on any link of at least twice the minimum
+// rate, a pause shorter than the idle timeout never ends a transfer, wherever
+// it falls. What still does, by design, is a link that pauses for most of
+// every window — two 59-second pauses in one 120-second window leave a
+// 100 KiB/s link 200 KiB — which is the drip-feed the rule exists for.
+//
+// What it adds up to. Every judged window averaged at least MinRate, and an
+// unjudged one lasts less than RateWindow + IdleTimeout (reads are never
+// further apart than the idle timeout), so a body of n bytes is held open
+// for at most
+//
+//	n/MinRate + RateWindow + IdleTimeout
+//
+// — 71 minutes 16 seconds for the largest tarball (64 MiB), 7 minutes
+// 16 seconds for the largest index.json (4 MiB) — whatever the server does.
 type transferGuard struct {
 	cancel  context.CancelCauseFunc
 	idle    time.Duration
 	timer   *time.Timer // the idle timer; disarmed until a body is moving
 	minRate int64       // <= 0: no minimum
 	window  time.Duration
+	now     func() time.Time
 }
 
 // newTransferGuard returns a guard that cancels through cancel. The caller
 // must call stop when the request is over.
 func (c *Client) newTransferGuard(cancel context.CancelCauseFunc) *transferGuard {
-	g := &transferGuard{cancel: cancel, idle: c.IdleTimeout, minRate: c.MinRate, window: c.RateWindow}
+	g := &transferGuard{cancel: cancel, idle: c.IdleTimeout, minRate: c.MinRate, window: c.RateWindow, now: time.Now}
 	if g.idle <= 0 {
 		g.idle = defaultIdleTimeout
 	}
@@ -199,7 +246,7 @@ func (c *Client) newTransferGuard(cancel context.CancelCauseFunc) *transferGuard
 		g.minRate = DefaultMinRate
 	}
 	if g.window <= 0 {
-		g.window = defaultRateWindow
+		g.window = max(defaultRateWindow, 2*g.idle)
 	}
 	g.timer = time.AfterFunc(g.idle, func() { cancel(errStalled) })
 	g.timer.Stop()
@@ -248,6 +295,11 @@ type guardedReader struct {
 
 func (gr *guardedReader) Read(p []byte) (int, error) {
 	g := gr.g
+	if g.minRate > 0 && gr.winStart.IsZero() {
+		// The first window starts with the transfer, so the wait for the
+		// first byte counts.
+		gr.winStart = g.now()
+	}
 	n, err := gr.r.Read(p)
 	switch {
 	case gr.upload && err != nil:
@@ -256,11 +308,8 @@ func (gr *guardedReader) Read(p []byte) (int, error) {
 		g.timer.Reset(g.idle)
 	}
 	if g.minRate > 0 && err == nil {
-		now := time.Now()
-		if gr.winStart.IsZero() {
-			gr.winStart = now
-		}
 		gr.winBytes += int64(n)
+		now := g.now()
 		if elapsed := now.Sub(gr.winStart); elapsed >= g.window {
 			if float64(gr.winBytes) < float64(g.minRate)*elapsed.Seconds() {
 				slow := &slowError{bytes: gr.winBytes, elapsed: elapsed, minRate: g.minRate}

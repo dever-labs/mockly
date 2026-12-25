@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"time"
 )
 
 // ReadArchiveWithLimits is ReadArchive with test-sized limits, so the size and
@@ -205,4 +206,16 @@ var PackLockPath = packLockPath
 // is given, returning the digest it claims to have written.
 func StoreCachedWith(integrity string, obtain func(dst string) (sha256hex string, err error)) (*CachedPack, error) {
 	return storeCached(context.Background(), integrity, obtain, nil)
+}
+
+// GuardedDownload wraps a response body the way the client does — subject to
+// its idle timeout and minimum rate, cancelling through cancel — reading the
+// time from now, so a test can play out minutes of a transfer in no time.
+// The returned stop must be called when the transfer is over.
+func GuardedDownload(c *Client, cancel context.CancelCauseFunc, body io.Reader, now func() time.Time) (guarded io.Reader, stop func()) {
+	g := c.newTransferGuard(cancel)
+	if now != nil {
+		g.now = now
+	}
+	return g.download(body), g.stop
 }

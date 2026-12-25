@@ -4,6 +4,7 @@ import { getHTTPMocks, createHTTPMock, updateHTTPMock, deleteHTTPMock } from '..
 import type { HTTPMock } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { PackBadge } from '../components/PackBadge'
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']
 
@@ -60,12 +61,15 @@ export function HTTPPage() {
 
       <div className="space-y-2 mt-4">
         {mocks.map((m) => (
-          <div key={m.id} className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
+          <div key={`${m.source ?? ''}|${m.id}`} className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
             <span className={`font-mono text-xs font-bold w-16 ${methodColor(m.request.method)}`}>
               {m.request.method}
             </span>
             <span className="font-mono text-sm text-zinc-300">
-              {m.request.path_prefix ?? ''}{m.request.path}
+              {/* Where the mock answers, as the server computes it: a pack's
+                  path prefix is not simply glued to the pattern ("/pay" + "*"
+                  is "/pay/*"). */}
+              {m.effective_path ?? m.request.path}
               {m.request.query && Object.keys(m.request.query).length > 0 && (
                 <span className="ml-1 text-zinc-500">
                   ?{new URLSearchParams(m.request.query).toString()}
@@ -80,8 +84,14 @@ export function HTTPPage() {
               <span className="text-xs text-zinc-500">{m.response.delay}</span>
             )}
             <span className="text-xs text-zinc-600 font-mono">{m.id}</span>
-            <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>Edit</Button>
-            <Button size="sm" variant="danger" onClick={() => remove.mutate(m.id)}>✕</Button>
+            {m.source ? (
+              <PackBadge source={m.source} />
+            ) : (
+              <>
+                <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>Edit</Button>
+                <Button size="sm" variant="danger" onClick={() => remove.mutate(m.id)}>✕</Button>
+              </>
+            )}
           </div>
         ))}
         {mocks.length === 0 && !isLoading && (

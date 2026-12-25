@@ -49,7 +49,7 @@ mockly registry serve --config registry.yaml
 ```
 
 ```
-time=2026-12-25T01:39:01.502Z level=INFO msg="registry listening" addr=127.0.0.1:5000 metrics_addr="" storage=/srv/registry-data mirror_of="" private=false tls=false tokens=1
+time=2026-12-25T01:39:01.502Z level=INFO msg="registry listening" addr=127.0.0.1:5000 metrics_addr="" metrics="" storage=/srv/registry-data mirror_of="" private=false tls=false tokens=1 max_connections=1024 max_concurrent_uploads=8
 ```
 
 ```sh
@@ -79,12 +79,13 @@ mockly registry serve [flags]
 | `--upstream <url>` | — | [Mirror](mirror.md) this upstream registry. Overrides `upstream.url` only. |
 | `--log-format <fmt>` | `text` | `text` or `json`. |
 | `--log-level <lvl>` | `info` | `debug`, `info`, `warn` or `error`. |
+| `--metrics-listen <addr>` | — | Where to serve `/metrics`: `main` (on `--listen`) or an address of its own such as `:9090`. Not served by default. |
 
 Configure with a file, with flags, or both: a flag given on the command line
 wins over the same setting in the file. `--token-env` adds a token to the
 file's list rather than replacing it. Everything else — named tokens with
-namespace restrictions, TLS, `metrics_listen`, `trust_proxy`, the mirror's
-allow-list — is only available in the file.
+namespace restrictions, TLS, `trust_proxy`, the [limits](configuration.md#limits),
+the mirror's allow-list — is only available in the file.
 
 `--config` here names a `registry.yaml`, not a `mockly.yaml`, and has no `-c`
 shorthand (`-c` is rejected as an unknown flag).
@@ -95,10 +96,13 @@ With no tokens configured the registry starts, read-only, and says so:
 level=WARN msg="no tokens configured: the registry is read-only (nothing can publish)"
 ```
 
-`SIGTERM` and `SIGINT` stop accepting connections and let requests in flight
-finish (for [`shutdown_grace`](configuration.md), default 30s). A clean drain
-exits 0; if requests are still running when the grace period ends, the server
-exits non-zero.
+`SIGTERM` and `SIGINT` stop accepting connections. Uploads still being
+received are cut off at once and answered `503` with `Retry-After` (publishing
+is idempotent and `mockly publish` retries); an upload that is already in and
+being stored is finished. Downloads in progress get
+[`shutdown_grace`](configuration.md) (default 30s) to finish, after which their
+connections are closed with a warning in the log. The exit status is 0 either
+way: a rollout is not an error.
 
 ## Tokens
 
@@ -182,7 +186,11 @@ root filesystem.
   _staging/                                           uploads in progress; emptied at startup
   _upstream/                                          mirror bookkeeping (mirror mode only)
   .registry.lock                                      the single-writer lock
+  .write-probe                                        the storage check's probe file, present for a moment
 ```
+
+An upload is streamed into `_staging/` and validated from there, never held
+in memory, so a 64 MiB publish costs disk space for a moment, not memory.
 
 The `v1/` tree is **exactly what is served** under `/v1/packs/…`, byte for
 byte. Any static file server (nginx, an object-store bucket, a CDN) pointed at
@@ -192,6 +200,23 @@ A version directory is written completely and then renamed into place, and
 `index.json` is rewritten last, so a crash never leaves a half-published
 version visible. Publishing the same bytes again repairs an interrupted
 publish.
+
+**Reconciling at startup.** Every pack's `index.json` is made to agree with
+its version directories when the server starts (and when a read finds an
+index visibly damaged). Each pack that needed it is logged as
+`reconciled pack`, with counts:
+
+```json
+{"level":"ERROR","msg":"reconciled pack","pack":"team/demo","report":"team/demo: corrected the digest listed for 1.0.0","indexed":0,"missing":0,"corrected":1,"incomplete":0,"index_rewritten":true}
+```
+
+`indexed` versions were on disk but not listed, `missing` ones were listed but
+are not on disk (they resolve but can't be downloaded until published again),
+`corrected` ones were listed with a digest other than their tarball's (the
+index now lists the tarball's; clients that locked the old digest get a
+mismatch), and `incomplete` ones were half-written. The line is at `ERROR`
+level when anything is `missing` or `corrected` — the storage was changed
+behind the registry's back — and at `WARN` otherwise.
 
 ### One registry per storage directory
 
@@ -238,9 +263,9 @@ lockfiles pinned is
 
 | Method and path | Auth | Purpose |
 |---|---|---|
-| `GET /healthz` | none | Liveness: `200 ok` while the process serves. |
-| `GET /readyz` | none | Readiness: `200 ok` while the storage directory is writable, else `503`. |
-| `GET /metrics` | none | Prometheus metrics. Moves to [`metrics_listen`](configuration.md) when that is set (and is then `404` here). |
+| `GET /healthz` | none | Liveness: `200` with `ok` while the process serves. |
+| `GET /readyz` | none | Readiness: whether reads work, with a JSON body — see [below](#readiness). |
+| `GET /metrics` | none | Prometheus metrics, only where [`metrics_listen`](configuration.md) says: not served by default (`404`), here with `metrics_listen: main`, or on a listener of its own. |
 | `GET /v1/packs/{namespace}/{name}/index.json` | token if `private` | A pack's version list. |
 | `GET /v1/packs/{namespace}/{name}/{tag}/manifest.json` | token if `private` | A version's manifest (footprint and tarball digest). |
 | `GET /v1/packs/{namespace}/{name}/{tag}/info.json` | token if `private` | A version's description and mock summary. |
@@ -251,7 +276,9 @@ lockfiles pinned is
 
 Tokens are sent as `Authorization: Bearer <token>`. `/healthz`, `/readyz` and
 `/metrics` never need one, also on a private registry. `HEAD` works wherever
-`GET` does. There is no `DELETE`.
+`GET` does. There is no `DELETE`. When `metrics_listen` is an address of its
+own, that listener serves `/healthz` and `/readyz` too; it is not subject to
+`max_connections`, which makes it the port for probes.
 
 Every error has the same JSON shape, `{"error": "<message>"}`; a 401 carries
 `WWW-Authenticate: Bearer realm="mockly-registry"`. `{tag}` must be an exact
@@ -261,6 +288,27 @@ semver version — `latest` and ranges are resolved by clients from
 The API is also described as OpenAPI in
 [`registry-openapi.yaml`](../registry-openapi.yaml).
 
+### Readiness
+
+`GET /readyz` answers whether **reads work**:
+
+```json
+{"status":"ready","storage":{"readable":true,"writable":true,"accepting_publishes":true,"free_bytes":9663676416,"total_bytes":10464022528,"min_free_bytes":268435456}}
+```
+
+| `status` | Code | Meaning |
+|---|---|---|
+| `ready` | `200` | Reads are served and publishes accepted. |
+| `degraded` | `200` | Reads are served; publishes are refused — the volume is read-only, full, or has less than [`min_free_bytes`](configuration.md#limits) free. |
+| `unavailable` | `503` | The storage directory can't be read. |
+
+A full or read-only volume keeps the registry ready on purpose: every pack can
+still be fetched, and taking the only replica out of service would turn a
+publish outage into a total one. Alert on the body or on
+`mockly_registry_storage_ready` for publishes. `free_bytes` and `total_bytes`
+are omitted where they can't be measured. The storage is looked at at most
+once a second, however often `/readyz` is asked.
+
 ### Publish
 
 `PUT /v1/packs/{namespace}/{name}/{tag}` with the tarball as the body.
@@ -269,19 +317,26 @@ The API is also described as OpenAPI in
 |---|---|
 | `201` | Created. The body is the served `manifest.json`; `Location` points at it. |
 | `200` | The identical tarball was already published. Same body. |
-| `400` | Not a valid pack, built for a different name or tag, or `{tag}` is not an exact version. |
+| `400` | Not a valid pack, or built for a different name or tag; `{tag}` is not an exact version; or the pack is at [`max_versions_per_pack`](configuration.md#limits), or at the 10,000 versions an `index.json` may list (the 10,001st is refused). |
 | `401` | No token, or an unknown one. |
 | `403` | The token may not publish to this namespace. |
+| `408` | The upload was cut off: no byte for 60 seconds, slower than [`min_transfer_rate`](configuration.md#limits), or longer than `max_upload_duration`. |
 | `409` | The version exists with different content — or, on a mirror, the name belongs to the upstream. |
 | `413` | Over 64 MiB. |
-| `503` | Mirror only: the upstream could not be asked whether it owns the name. |
+| `429` | Every upload slot is taken (`max_concurrent_uploads`, or `max_concurrent_uploads_per_token`). With `Retry-After`. |
+| `503` | The registry is shutting down (with `Retry-After`), or its storage can't be written (it serves reads only); on a mirror, also when the upstream could not be asked whether it owns the name. |
+| `507` | No room: the volume would keep less than `min_free_bytes` free, it ran out of space, or the publish would exceed `max_storage_bytes` or `max_namespace_bytes`. |
 
-Authentication, the namespace check and the size check (from
-`Content-Length`) all happen before the body is read, so a client that sends
-`Expect: 100-continue` — as `mockly publish` does — is refused without
-uploading anything. The registry validates the pack fully (see
+Everything that can refuse a publish without looking at the upload is checked
+before the body is read — the token, the namespace, the size (from
+`Content-Length`), the upload slots, the storage and the caps, and on a mirror
+the name's owner — so a client that sends `Expect: 100-continue`, as
+`mockly publish` does, is refused without uploading anything. (A version that
+exists with different content is a `409` only once the upload is in.) The
+registry validates the pack fully (see
 [What the registry verifies](#what-the-registry-does-and-does-not-verify))
-before it stores anything.
+before it stores anything. `mockly publish` retries `429` and `503` for a
+while, honouring `Retry-After`.
 
 ### Search
 
@@ -295,7 +350,7 @@ curl "http://localhost:5000/v1/search?q=payments"
 
 | Parameter | Default | Description |
 |---|---|---|
-| `q` | empty (everything) | Whitespace-separated terms. Every term must appear (case-insensitively, as a substring) in the pack's name, description, owner, tags or protocols. |
+| `q` | empty (everything) | Whitespace-separated terms. Every term must appear (case-insensitively, as a substring) in the pack's name, description, owner, tags or protocols. At most 256 bytes and 8 distinct terms (`400` beyond). |
 | `limit` | `50` | Page size; at most `200`. |
 | `offset` | `0` | Results to skip. |
 
@@ -314,7 +369,7 @@ Logs go to **stderr**.
 Every request produces one access-log line with the message `request`:
 
 ```json
-{"time":"2026-12-25T01:45:09.468454549Z","level":"INFO","msg":"request","method":"GET","path":"/v1/search","status":200,"bytes":25,"duration":114792,"remote":"10.0.0.7"}
+{"time":"2026-12-25T01:45:09.468454549Z","level":"INFO","msg":"request","method":"GET","path":"/v1/search","status":200,"bytes":25,"duration_ms":0.114,"remote":"10.0.0.7"}
 ```
 
 | Field | Content |
@@ -322,17 +377,20 @@ Every request produces one access-log line with the message `request`:
 | `method`, `path` | The request line (no query string). |
 | `status` | Response status code. |
 | `bytes` | Response body size. |
-| `duration` | Time to serve. Nanoseconds in JSON; a duration string (`5.49ms`) in text. |
+| `duration_ms` | Time to serve, in milliseconds (a number, to the microsecond), in both formats. |
 | `remote` | Client address — see `trust_proxy` below. |
 | `token` | The **name** of the token the request authenticated with. Absent for anonymous requests. The token itself is never logged. |
+| `aborted` | Only on a response the server cut off: `idle` (the client took no byte for 60 seconds) or `slow` (below `min_transfer_rate`). |
 
 Requests to `/healthz`, `/readyz` and `/metrics` are logged at `debug`, so
 probes and scrapes stay out of the log at the default level.
 
 Besides access lines, the registry logs `registry listening` at startup (with
-its effective settings), `published` (pack, token name, size, digest),
-`mirrored`, mirror failures at `warn`, and `shutting down` /
-`shutdown complete`.
+its effective settings), [`reconciled pack`](#storage) for each pack it had to
+repair at startup, `published` (pack, token name, size, digest), `upload cut
+off` (with the reason) at `warn`, `mirrored`, mirror failures at `warn`,
+storage that can't be written or is below `min_free_bytes` at `error`, and
+`shutting down` / `shutdown complete`.
 
 **`trust_proxy`.** By default `remote` is the address of the TCP peer — behind
 a reverse proxy, that is the proxy. With `trust_proxy: true` it is the **last**
@@ -343,25 +401,44 @@ write anything into the log. It affects the log only, never authentication.
 
 ## Metrics
 
-`GET /metrics` serves Prometheus text format, without authentication. Set
-[`metrics_listen`](configuration.md) to move it to a separate port, so it is
-not reachable through whatever exposes the registry publicly.
+`GET /metrics` serves Prometheus text format, without authentication. It is
+**not served by default**: set [`metrics_listen`](configuration.md) to an
+address of its own (`":9090"`), so it is not reachable through whatever
+exposes the registry publicly, or to `main` to serve it on `listen`.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `mockly_registry_http_requests_total` | counter | `method`, `route`, `status` | Requests served. `route` is the route pattern (e.g. `/v1/packs/{namespace}/{name}/index.json`), or `unmatched`. |
+| `mockly_registry_http_requests_total` | counter | `method`, `route`, `status` | Requests served on `listen`. `route` is the route pattern (e.g. `/v1/packs/{namespace}/{name}/index.json`), `unmatched`, or `too_long` (a request target over 8 KiB). |
 | `mockly_registry_http_request_duration_seconds` | histogram | `method`, `route`, `status` | Time to serve a request. Buckets from 5 ms to 300 s. |
-| `mockly_registry_publishes_total` | counter | `result` | Publish requests by outcome: `created`, `unchanged`, `unauthorized`, `forbidden`, `invalid`, `too_large`, `conflict`, `upstream_conflict`, `upstream_unavailable`, `error`. |
+| `mockly_registry_publishes_total` | counter | `result` | Publish requests by outcome: `created`, `unchanged`, `unauthorized`, `forbidden`, `invalid`, `too_large`, `conflict`, `upstream_conflict`, `upstream_unavailable`, `throttled` (429), `timeout` (408), `insufficient_storage` (507: below `min_free_bytes` or out of space), `quota` (507, or 400 for `max_versions_per_pack`: a configured cap), `storage_unavailable` (503: storage can't be written), `shutdown` (503), `error`. |
+| `mockly_registry_uploads_throttled_total` | counter | `limit` | Publishes answered `429`, by the limit hit: `server` (`max_concurrent_uploads`) or `token` (`max_concurrent_uploads_per_token`). |
+| `mockly_registry_transfers_aborted_total` | counter | `direction`, `reason` | Transfers the server cut off: `direction` `upload` or `download`; `reason` `idle` (no byte for 60s), `slow` (below `min_transfer_rate`), `duration` (over `max_upload_duration`) or `shutdown`. |
+| `mockly_registry_connections_rejected_total` | counter | — | Connections closed on arrival because `max_connections` were already open on `listen`. |
+| `mockly_registry_connections_open` | gauge | — | Connections open on `listen` (at most `max_connections`). |
+| `mockly_registry_uploads_in_flight` | gauge | — | Publishes holding an upload slot (being received or stored). |
 | `mockly_registry_mirror_pulls_total` | counter | `result` | Mirror mode: pull-throughs of a version from the upstream — `ok`, `not_found`, `error`. |
-| `mockly_registry_uploads_in_flight` | gauge | — | Publish uploads being received right now. |
-| `mockly_registry_storage_ready` | gauge | — | `1` if the storage directory is writable (what `/readyz` reports), else `0`. |
+| `mockly_registry_mirror_index_lookups_total` | counter | `result` | Mirror mode: upstream `index.json` lookups — `found`, `not_found`, `error`, `throttled`. |
+| `mockly_registry_storage_ready` | gauge | — | `1` if the registry is fully operational: the storage directory can be read and written and has at least `min_free_bytes` free, so publishes are accepted. `0` means publishes are refused (or, with `storage_readable` 0, reads fail too). |
+| `mockly_registry_storage_readable` | gauge | — | `1` if the storage directory can be read, so packs are served. What `/readyz` reports with its status code. |
+| `mockly_registry_storage_writable` | gauge | — | `1` if a file can be created in the storage directory. `0` on a read-only or completely full volume. |
+| `mockly_registry_storage_free_bytes` | gauge | — | Bytes available on the storage volume (`0` where that can't be measured). |
+| `mockly_registry_storage_total_bytes` | gauge | — | Size of the storage volume (`0` where that can't be measured). |
+| `mockly_registry_storage_min_free_bytes` | gauge | — | The configured `min_free_bytes` (`0` if the check is disabled). |
+| `mockly_registry_stored_bytes` | gauge | — | Total size of the stored pack tarballs (what `max_storage_bytes` limits). |
+| `mockly_registry_packs` | gauge | — | Packs stored. |
+| `mockly_registry_versions` | gauge | — | Pack versions stored, as listed by the packs' indexes. |
 
 Only these are exported — no Go runtime or process metrics. A labelled series
-appears once its first event has happened.
+appears once its first event has happened. The storage gauges look at the
+volume at most once a second.
 
-Worth alerting on: `mockly_registry_storage_ready == 0`, a rising
+Worth alerting on: `mockly_registry_storage_readable == 0` (reads fail),
+`mockly_registry_storage_ready == 0` (publishes are refused), free space
+approaching `storage_min_free_bytes`, a rising
 `publishes_total{result="error"}`, and on a mirror
-`mirror_pulls_total{result="error"}`.
+`mirror_pulls_total{result="error"}`. A `reconciled pack` line at `ERROR`
+(digests `corrected`, versions `missing`) is only in the log; there is no
+metric for it.
 
 ## Security notes
 
@@ -385,12 +462,16 @@ per-pack permission.
 
 On publish, the registry **does** verify that the upload:
 
-- is at most 64 MiB, unpacks to at most 256 MiB and has at most 10,000 entries;
+- is at most 64 MiB, unpacks to at most 256 MiB and has at most 10,000 entries,
+  with a `manifest.json` of at most 256 KiB and an `info.json` of at most
+  2 MiB;
 - is a gzip'd tar of regular files at safe relative paths — no links, devices,
   absolute paths, `..` or duplicate entries;
 - contains `manifest.json`, `info.json` and `CHECKSUMS.sha256`, with every file
   listed and matching its checksum, and the entrypoint present;
-- was built for the name and version it is being published as;
+- was built for the name and version it is being published as — a name of
+  lowercase ASCII letters, digits and `.`, `_`, `-`, and an exact semver
+  version without build metadata (`1.0.0+build.5`) or leading zeros (`01.0.0`);
 - does not replace an existing version with different bytes (including a tag
   differing only in letter case).
 

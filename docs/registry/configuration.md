@@ -20,6 +20,9 @@ Rules that apply to the whole file:
 - The file is read once, at startup. Changing anything — tokens included —
   takes a restart.
 - Durations are written like `30s`, `1m`, `90s`.
+- Sizes in bytes are a plain integer or a number with a unit: `K`, `M`, `G`,
+  `T` (or `KB` … `TB`) for powers of 1000, `Ki`, `Mi`, `Gi`, `Ti` (or `KiB` …
+  `TiB`) for powers of 1024 — `256Mi`, `10G`.
 
 ## Example
 
@@ -34,6 +37,17 @@ log_level: info
 trust_proxy: true
 shutdown_grace: 30s
 metrics_listen: ":9090"
+
+# limits (these are the defaults)
+max_connections: 1024
+max_concurrent_uploads: 8
+max_concurrent_uploads_per_token: 2
+max_upload_duration: 10m
+min_transfer_rate: 16Ki
+min_free_bytes: 256Mi
+max_storage_bytes: 0          # 0: no cap
+max_namespace_bytes: 0
+max_versions_per_pack: 0
 
 tokens:
   - name: ci
@@ -53,6 +67,8 @@ tokens:
 #   url: https://mockly-packs.dever.dk
 #   namespaces: ["mockly", "vendor-*"]
 #   index_ttl: 1m
+#   max_lookups_per_second: 20
+#   max_concurrent_lookups: 8
 #   token_env: MOCKLY_UPSTREAM_TOKEN
 #   allow_anonymous_proxy: false
 ```
@@ -67,15 +83,35 @@ tokens:
 | `log_format` | string | `text` | `text` or `json`. See [Logging](index.md#logging). |
 | `log_level` | string | `info` | `debug`, `info`, `warn` or `error`. Requests are logged at `info`; health, readiness and metrics requests at `debug`. |
 | `trust_proxy` | bool | `false` | Take the client address in the access log from the last entry of `X-Forwarded-For` instead of from the TCP connection. Enable only when every request arrives through a proxy you control. |
-| `shutdown_grace` | duration | `30s` | How long requests in flight (an upload, say) get to finish after `SIGTERM`/`SIGINT` before the server gives up and exits non-zero. Must not be negative. |
-| `metrics_listen` | string | — | Serve `GET /metrics` on this separate address **instead of** on `listen`. Omit it to serve `/metrics` on `listen`. Must differ from `listen`. |
+| `shutdown_grace` | duration | `30s` | How long downloads in progress get to finish after `SIGTERM`/`SIGINT` before their connections are closed. Uploads still being received are cut off at once (`503`, retried by the client). The server exits 0 either way. Must not be negative. |
+| `metrics_listen` | string | — (not served) | Where `GET /metrics` is served. Omitted: **nowhere**. `main`: on `listen`, next to the API. An address (`":9090"`): on a listener of its own, which also serves `/healthz` and `/readyz` and is not subject to `max_connections` — the port for probes and scrapes. An address must differ from `listen`. |
 | `tokens` | list | `[]` | Accepted bearer tokens — see [below](#tokens). With none, the registry is read-only. |
 | `tls` | object | — | Serve HTTPS directly — see [below](#tls). |
 | `upstream` | object | — | Make the registry a pull-through mirror — see [below](#upstream). |
+| `max_connections` … `max_versions_per_pack` | | | See [Limits](#limits). |
 
 ¹ `storage` has no default in the file format itself; `mockly registry serve`
 supplies its `--storage` flag's default, `./mockly-registry`, when neither the
 file nor the flag sets it. Set it explicitly in any real deployment.
+
+## Limits
+
+What keeps one client, or a full volume, from taking the registry down. For
+the counts, durations and rates, `0` (or omitting the key) means the default
+and a negative value means no limit; for the three caps, `0` means no cap and
+a negative value is refused.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `max_connections` | int | `1024` | Connections open at once on `listen`. Further ones are closed as soon as they are accepted (`mockly_registry_connections_rejected_total`). The `metrics_listen` listener does not count. |
+| `max_concurrent_uploads` | int | `8` | Publishes in progress at once, across all tokens. Further ones get `429` with `Retry-After` before any of the upload is read. |
+| `max_concurrent_uploads_per_token` | int | `2` | The same, for one token, so one publisher can't take every slot. |
+| `max_upload_duration` | duration | `10m` | The longest one upload may take from its first byte to its last (`408` beyond). Independently, an upload or download that moves no byte for 60 seconds is cut off. |
+| `min_transfer_rate` | size | `16Ki` | The slowest an upload or a download may run, in bytes per second, averaged over 30 seconds spent waiting for the client. A client that keeps a transfer alive by trickling bytes is cut off (`408` for an upload). |
+| `min_free_bytes` | size | `256Mi` | Free space the storage volume must keep. A publish, or a mirror pull, that would leave less (counting the uploads already in flight) is refused with `507` before it is read. Reads keep working; `/readyz` stays `200` with `"status": "degraded"`. |
+| `max_storage_bytes` | size | `0` (no cap) | Cap on the total size of the stored `pack.tar.gz` files. A publish over it is refused with `507`. |
+| `max_namespace_bytes` | size | `0` (no cap) | The same cap for each namespace alike — what stops a token limited to one namespace from filling the volume. `507` beyond it. |
+| `max_versions_per_pack` | int | `0` (no cap) | Versions one pack may have; one more is refused with `400`. Whatever it says, an `index.json` lists at most 10,000 versions (the cap clients enforce), so the 10,001st version of a pack is always a `400`, and a value above 10,000 is never reached. |
 
 ## `tokens`
 
@@ -114,6 +150,8 @@ registry. Omit the block for a standalone registry.
 | `url` | string | required | Base URL of the upstream: `scheme://host[:port]`, `http` or `https`, with no path, query, fragment or credentials. |
 | `namespaces` | list of strings | `[]` (every namespace) | The only namespaces ever looked up on the upstream, as glob patterns. Requests for any other namespace are answered from local storage alone, and their names are never sent upstream. |
 | `index_ttl` | duration | `1m` | How long an upstream version-list answer (including "no such pack") is reused before the upstream is asked again. Must not be negative. |
+| `max_lookups_per_second` | number | `20` | How often the upstream may be asked about pack names this mirror knows nothing about (what a client requesting made-up names causes). Requests over it get `429`. Packs already mirrored are not affected. Negative: no limit. |
+| `max_concurrent_lookups` | int | `8` | Upstream `index.json` requests in progress at once. Negative: no limit. |
 | `token_env` | string | — | Name of an environment variable holding a token for the upstream, if it needs one. Requires an `https` (or loopback) `url`, a non-empty variable, and either `private: true` or `allow_anonymous_proxy: true`. |
 | `allow_anonymous_proxy` | bool | `false` | Acknowledges that, with `token_env` set on a registry that is not `private`, anyone who can reach this registry can read everything the upstream token can. Without it that combination is refused at startup. |
 
@@ -123,7 +161,10 @@ The server refuses to start, with a message naming the field, when:
 
 - the file has an unknown key or is not valid YAML;
 - `log_format` or `log_level` has an unknown value, `shutdown_grace` or
-  `upstream.index_ttl` is negative, or `metrics_listen` equals `listen`;
+  `upstream.index_ttl` is negative, or `metrics_listen` is the same address
+  as `listen`;
+- `max_storage_bytes`, `max_namespace_bytes` or `max_versions_per_pack` is
+  negative, or a size is not an integer with an optional unit;
 - `tls` lacks one of its files, or the pair cannot be loaded;
 - a token has no `name`, a duplicate `name`, neither or both of `sha256` /
   `env`, a malformed hash, an empty environment variable, a bad `publish`
@@ -131,5 +172,9 @@ The server refuses to start, with a message naming the field, when:
 - `upstream.url` is not a bare `http(s)://host[:port]`, or `upstream.token_env`
   is used over plain HTTP, with an empty variable, or on a public registry
   without `allow_anonymous_proxy`;
-- the storage directory cannot be created or written, or another registry
-  process holds its lock.
+- the storage directory cannot be created or set up (wrong owner, wrong
+  path), or another registry process holds its lock.
+
+A volume that is **full or mounted read-only** is different: the server
+starts, logs it at `error` level, serves reads and refuses every publish
+(`503`), so a publishing outage never becomes a fetching one.

@@ -54,8 +54,18 @@ upstream is not contacted. If not, the mirror pulls it: it downloads the
 manifest, `info.json` and the tarball, checks that the manifest's digest is
 the one the upstream's index lists, that the tarball matches the manifest's
 digest, and that the tarball is a valid pack built for that name and version —
-and only then stores and serves it. Concurrent requests for the same version
-share one pull; at most four pulls run at a time.
+and only then stores and serves it. The tarball is streamed to the storage
+directory and checked from there, never held in memory. Concurrent requests
+for the same version share one pull; at most four pulls run at a time. A pull
+is refused with `507` while the storage can't take it (below
+[`min_free_bytes`](configuration.md#limits), or not writable); versions already
+stored are still served.
+
+**Lookups of unknown names.** Asking the upstream about pack names the mirror
+knows nothing about — what a client requesting made-up names causes — is
+limited to [`max_lookups_per_second`](configuration.md#upstream) (default 20)
+and `max_concurrent_lookups` (default 8) at once. Requests over the rate get
+`429` with `Retry-After`. Packs already mirrored are not affected.
 
 **Search.** `GET /v1/search` covers only what the mirror has stored — its own
 packs and the versions it has mirrored — not the whole upstream.
@@ -225,7 +235,9 @@ unaffected by it — they are immutable and served from disk.
 - **Disk.** Storage grows with every distinct version requested; nothing is
   evicted.
 - **Metrics.** `mockly_registry_mirror_pulls_total{result="ok|not_found|error"}`
-  counts pull-throughs, and `mockly_registry_publishes_total` has the
+  counts pull-throughs,
+  `mockly_registry_mirror_index_lookups_total{result="found|not_found|error|throttled"}`
+  the upstream lookups, and `mockly_registry_publishes_total` has the
   `upstream_conflict` and `upstream_unavailable` results. See
   [Metrics](index.md#metrics).
 - **Logs.** Each stored version logs `mirrored` with its digest and size.

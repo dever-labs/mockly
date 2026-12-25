@@ -33,16 +33,19 @@ variables apply on the client.
 **Allow 64 MiB request bodies.** A pack upload is one `PUT` of up to 64 MiB.
 Many proxies default to far less (nginx: 1 MiB) and answer `413` themselves.
 
-**Allow long requests.** The registry has no total time limit on an upload — only
-an idle timeout: an upload that delivers no bytes for 60 seconds is dropped.
-Responses are given up to 30 minutes. A proxy with a short request timeout
-(Envoy Gateway's default is 15 seconds) cuts slow uploads off; the Helm chart
-sets 300 seconds on its route. On a [mirror](mirror.md), the first request for
-a version also waits while the mirror pulls it from the upstream.
+**Allow long requests.** An upload may take up to
+[`max_upload_duration`](configuration.md#limits) (default 10 minutes), and is
+cut off earlier if it delivers no byte for 60 seconds or runs slower than
+`min_transfer_rate` (default 16 KiB/s, averaged over 30 seconds of waiting). A
+download is held to the same idle and rate rules but has no total limit. A
+proxy with a short request timeout (Envoy Gateway's default is 15 seconds)
+cuts slow uploads off first; the Helm chart sets 300 seconds on its route. On
+a [mirror](mirror.md), the first request for a version also waits while the
+mirror pulls it from the upstream.
 
 **`Expect: 100-continue`.** `mockly publish` sends this header so that the
-registry can refuse a publish (401, 403, 409, 413) before the tarball is
-uploaded. The proxy must not reject it. A proxy that passes it through keeps
+registry can refuse a publish (401, 403, 413, 429, 503, 507, and on a mirror
+the upstream's names with 409) before the tarball is uploaded. The proxy must not reject it. A proxy that passes it through keeps
 the early refusal; one that answers `100 Continue` itself, or ignores the
 header (the client then starts sending after one second), still works — a
 refused publish is just rejected after the upload instead of before it.
@@ -52,12 +55,17 @@ proxy's address unless you set [`trust_proxy: true`](index.md#logging), which
 takes the last `X-Forwarded-For` entry instead. The proxy must *append* the
 client address to that header (most do).
 
-**Keep `/metrics` internal.** `/metrics` is unauthenticated. Set
-[`metrics_listen`](configuration.md) so it is served on a second port that the
-proxy does not route; the main port then answers `404` for `/metrics`.
+**Keep `/metrics` internal.** `/metrics` is unauthenticated and not served at
+all by default. Set [`metrics_listen`](configuration.md) to a second port that
+the proxy does not route (`":9090"`); the main port keeps answering `404` for
+`/metrics`.
 
 **Health checks.** Use `GET /healthz` for liveness and `GET /readyz` for
-readiness.
+readiness, preferably on the `metrics_listen` port, which serves both and is
+not subject to `max_connections`. `/readyz` is `200` while reads work — also
+on a full or read-only volume, when its JSON body says `"status": "degraded"`
+and publishes are refused — and `503` when the storage can't be read. See
+[Readiness](index.md#readiness).
 
 **Caching.** The registry sets `Cache-Control` itself: `no-cache` on
 `index.json`, and `public, max-age=31536000, immutable` on version files
@@ -118,7 +126,7 @@ started with different arguments. There is no separate registry image.
 | | |
 |---|---|
 | Entrypoint | `mockly` |
-| Default command | `start -c /config/mockly.yaml` — a **mock server**. Override it with `registry serve …`. |
+| Default command | `start` — a **mock server** (it picks up `/config/mockly.yaml` if one is mounted). Override it with `registry serve …`. |
 | User | `65532:65532` (numeric, non-root) |
 | Registry port | `5000` |
 | Storage path | `/var/lib/mockly-registry` exists in the image, owned by `65532`. Mount a volume over it. |
@@ -140,7 +148,7 @@ docker run -d --name mockly-registry \
 
 ```json
 {"time":"2026-12-25T01:37:33.873515629Z","level":"INFO","msg":"--token-env: accepting the token held in this environment variable for publishing to every namespace; it is named after the variable in logs and whoami","env":"REGISTRY_TOKEN","token":"REGISTRY_TOKEN","publish":"*"}
-{"time":"2026-12-25T01:37:33.876348254Z","level":"INFO","msg":"registry listening","addr":"[::]:5000","metrics_addr":"","storage":"/var/lib/mockly-registry","mirror_of":"","private":false,"tls":false,"tokens":1}
+{"time":"2026-12-25T01:37:33.876348254Z","level":"INFO","msg":"registry listening","addr":"[::]:5000","metrics_addr":"","metrics":"","storage":"/var/lib/mockly-registry","mirror_of":"","private":false,"tls":false,"tokens":1,"max_connections":1024,"max_concurrent_uploads":8}
 ```
 
 What that command relies on:
@@ -148,8 +156,9 @@ What that command relies on:
 - **The arguments replace the default command.** Everything after the image
   name is passed to `mockly`.
 - **A read-only root filesystem works**, because the registry writes only
-  under its storage directory — uploads in progress and its lock file
-  included. It needs no writable `/tmp`.
+  under its storage directory — uploads in progress (streamed to `_staging/`,
+  never held in memory) and its lock file included. It needs no writable
+  `/tmp`.
 - **The volume must be writable by uid 65532.** A named Docker volume mounted
   over `/var/lib/mockly-registry` inherits the image's ownership. A host
   directory (bind mount) must be `chown`ed to `65532` first; on Kubernetes use
@@ -178,8 +187,10 @@ docker run -d --name mockly-registry \
   registry serve --config /etc/mockly-registry/registry.yaml
 ```
 
-`docker stop` sends `SIGTERM`; the registry drains in-flight requests and
-exits 0.
+`docker stop` sends `SIGTERM`; the registry cuts off uploads still arriving
+(the client retries), gives downloads `shutdown_grace` to finish, and exits 0.
+Docker's own default stop timeout is 10 seconds, so pass `docker stop -t 40`
+to let a 30-second grace period run out.
 
 ## Kubernetes: the Helm chart
 
@@ -247,6 +258,9 @@ The values that matter most:
 | `httpRoute.requestTimeout` | `300s` | Request timeout on the route, sized for 64 MiB uploads. |
 | `backup.enabled`, `.existingSecret` | `false` | The backup CronJob (below). |
 | `image.tag` | chart `appVersion` | Run a different Mockly version than the chart's. Required (or `image.digest`) when installing the chart from a git checkout. |
+| `registry.limits.*` | the server's defaults | The [limits](configuration.md#limits) in camelCase: `maxConnections` (1024), `maxConcurrentUploads` (8), `maxConcurrentUploadsPerToken` (2), `maxUploadDuration` (`10m`), `minTransferRate` (`16Ki`), `minFreeBytes` (`256Mi`), `maxStorageBytes`, `maxNamespaceBytes`, `maxVersionsPerPack` (all `0`, no cap). |
+| `registry.upstream.indexTTL`, `.maxLookupsPerSecond`, `.maxConcurrentLookups` | `1m`, `20`, `8` | The mirror's [lookup settings](configuration.md#upstream). |
+| `resources` | requests `50m` / `128Mi`, limit `512Mi` memory | Uploads are streamed to disk, not held in memory, so memory does not grow with pack size. |
 | `goMemLimit.enabled`, `.percent` | `true`, `90` | Sets `GOMEMLIMIT` to that share of `resources.limits.memory`, so Go's garbage collector works harder before the container is OOM-killed. |
 | `registry.extraConfig` | `{}` | Extra `registry.yaml` keys merged over the generated file. |
 
@@ -255,12 +269,16 @@ The complete list, with every default, is in the
 `values.schema.json` rejects misspelled or invalid values at install time.
 
 The chart mirrors the `registry.yaml` fields under `registry.*` in camelCase
-(`logFormat`, `trustProxy`, `upstream.tokenEnv`, …), serves metrics on a
-separate port (`registry.metricsPort`, 9090) that the Service does not expose,
-runs with the "restricted" Pod Security settings (uid/gid/fsGroup `65532`,
-read-only root filesystem, all capabilities dropped), and creates no
-Namespace, Secret, Gateway, Certificate or NetworkPolicy — those belong to
-whoever runs the cluster.
+(`logFormat`, `trustProxy`, `upstream.tokenEnv`, `limits.minFreeBytes`, …),
+serves metrics on a separate port (`registry.metricsPort`, 9090, rendered as
+`metrics_listen: ":9090"`) that the Service does not expose, and points its
+startup, liveness and readiness probes (`/healthz`, `/readyz`) at that port,
+which is not subject to `max_connections`. A full or read-only volume keeps
+the pod ready, since reads still work. `helm test` requests `/readyz` through
+the Service and passes on a `200`. The chart runs with the "restricted" Pod
+Security settings (uid/gid/fsGroup `65532`, read-only root filesystem, all
+capabilities dropped), and creates no Namespace, Secret, Gateway, Certificate
+or NetworkPolicy — those belong to whoever runs the cluster.
 
 ### The single-replica constraint
 
@@ -275,8 +293,8 @@ The volume is `ReadWriteOnce`.
   A change to the Secret in `envFromSecret` does not; restart the Deployment
   or use a reloader via `deploymentAnnotations`.
 - Keep `terminationGracePeriodSeconds` above `registry.shutdownGraceSeconds`
-  (the chart defaults to the latter plus 10), so an upload in flight can finish
-  on shutdown.
+  (the chart defaults to the latter plus 10, and refuses a value that is not
+  above it), so downloads in flight get the whole grace period on shutdown.
 
 Clients that have their packs locked and cached do not notice the outage;
 `mockly start` only contacts the registry for packs missing from the cache.
@@ -296,7 +314,7 @@ repository's backend needs).
   one hour) and counted as failed, so it never blocks the next one.
 - The server's working files are left out: the `_staging` directory of uploads
   in flight, `.registry.lock`, and the temporary entries `.*.tmp-*`, `.tmp-*`
-  and `.write-probe-*`. `backup.extraExcludes` adds patterns.
+  and `.write-probe*`. `backup.extraExcludes` adds patterns.
 - Snapshots are tagged `mockly-registry`, with `backup.host` as the restic
   host (default: the release name).
 - It only adds snapshots; it never runs `restic forget` or `prune`. Expire old

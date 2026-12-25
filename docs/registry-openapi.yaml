@@ -13,8 +13,14 @@ info:
 
     All error responses share one shape: `{"error": "<message>"}`.
 
-    Served on the registry's `listen` address (default: **5000**). See
-    https://mockly.dever.dk/registry/ for the operator guide.
+    Served on the registry's `listen` address (default: **5000**).
+    `/healthz` and `/readyz` are also served on `metrics_listen` when that is
+    an address of its own, which is also the only place `/metrics` is served
+    unless `metrics_listen` is `main`. See https://mockly.dever.dk/registry/
+    for the operator guide.
+
+    Every route can also answer `405` (wrong method, with `Allow`) and `414`
+    (a request target over 8 KiB).
   version: "1.0.0"
   license:
     name: MIT
@@ -68,8 +74,12 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
         "502":
           $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
 
   /v1/packs/{namespace}/{name}/{tag}/manifest.json:
     get:
@@ -100,8 +110,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
         "502":
           $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
+        "507":
+          $ref: "#/components/responses/MirrorNoRoom"
 
   /v1/packs/{namespace}/{name}/{tag}/info.json:
     get:
@@ -126,8 +142,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
         "502":
           $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
+        "507":
+          $ref: "#/components/responses/MirrorNoRoom"
 
   /v1/packs/{namespace}/{name}/{tag}/pack.tar.gz:
     get:
@@ -137,7 +159,8 @@ paths:
       description: |
         At most 64 MiB. Its sha256 is the `tarball.sha256` of the version's
         manifest and the `sha256` of its index entry. Range requests are
-        supported.
+        supported. Served with
+        `Content-Disposition: attachment; filename="<namespace>-<name>-<tag>.tar.gz"`.
       security:
         - {}
         - bearerToken: []
@@ -157,8 +180,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
         "502":
           $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
+        "507":
+          $ref: "#/components/responses/MirrorNoRoom"
 
   # ---------------------------------------------------------------------------
   # Publish
@@ -174,9 +203,19 @@ paths:
         identical tarball again answers 200, different bytes for an existing
         tag answer 409.
 
-        Authentication, the namespace permission and the declared size are
-        checked before the body is read, so a client sending
-        `Expect: 100-continue` is refused without uploading.
+        Everything that can refuse the publish without the upload is checked
+        before the body is read: the token (401), the reference (400), the
+        namespace permission (403), the declared size (413), the server
+        shutting down (503), the upload slots (429), the storage (503, 507),
+        the version cap (400) and, on a mirror, the name's owner (409, 503).
+        A client sending `Expect: 100-continue` is then refused without
+        uploading. A version that exists with different content is only
+        found to conflict (409) once the upload is in.
+
+        The upload is streamed to the storage directory and held to the
+        transfer rules: cut off (408) after 60s without a byte, below
+        `min_transfer_rate` (default 16 KiB/s, averaged over 30s of waiting),
+        or past `max_upload_duration` (default 10m).
       security:
         - bearerToken: []
       parameters:
@@ -216,8 +255,11 @@ paths:
                 $ref: "#/components/schemas/Manifest"
         "400":
           description: |
-            The tag is not an exact semver version, or the upload is not a
-            valid pack built for this name and tag.
+            The tag is not an exact semver version (`latest`, a range, build
+            metadata such as `1.0.0+build.5`, or a leading zero are refused);
+            the upload is not a valid pack built for this name and tag; or the
+            pack already has `max_versions_per_pack` versions, or 10,000 (the
+            most an `index.json` may list; the 10,001st version is refused).
           content:
             application/json:
               schema:
@@ -238,16 +280,49 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "408":
+          description: |
+            The upload was cut off: no byte for 60s, slower than
+            `min_transfer_rate`, or longer than `max_upload_duration`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "413":
           description: The tarball is over the 64 MiB limit.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "429":
+          description: |
+            Every upload slot is taken (`max_concurrent_uploads`, default 8,
+            or `max_concurrent_uploads_per_token`, default 2). Sent before
+            any of the upload is read.
+          headers:
+            Retry-After:
+              description: Seconds to wait (2)
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: |
-            Mirror only: the upstream could not be asked whether it owns this
-            pack name. Try again later.
+            The registry is shutting down (with `Retry-After`; an upload being
+            received is cut off and answered this), its storage can't be
+            written (it serves reads only), or, on a mirror, the upstream
+            could not be asked whether it owns this pack name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "507":
+          description: |
+            No room: the volume would have less than `min_free_bytes`
+            (default 256 MiB) free, it ran out of space, or the publish would
+            exceed `max_storage_bytes` or `max_namespace_bytes`.
           content:
             application/json:
               schema:
@@ -273,9 +348,10 @@ paths:
         - name: q
           in: query
           required: false
-          description: Search terms. Empty lists every pack.
+          description: Search terms. Empty lists every pack. At most 256 bytes and 8 distinct terms.
           schema:
             type: string
+            maxLength: 256
         - name: limit
           in: query
           required: false
@@ -300,7 +376,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SearchResponse"
         "400":
-          description: "`limit` or `offset` is not a valid number."
+          description: "`limit` or `offset` is not a valid number, or `q` is over 256 bytes or 8 terms."
           content:
             application/json:
               schema:
@@ -356,23 +432,28 @@ paths:
       tags: [Operations]
       operationId: readyz
       summary: Readiness probe
-      description: 200 only while the storage directory is writable.
+      description: |
+        The status code says whether reads work: 200 while the storage
+        directory can be read, including while the volume is full or
+        read-only and publishes are refused (`"status": "degraded"`); 503
+        (`"status": "unavailable"`) when it can't be read. Whether publishes
+        are accepted is in the body. The storage is looked at at most once a
+        second.
       security:
         - {}
       responses:
         "200":
-          description: Storage is writable
-          content:
-            text/plain:
-              schema:
-                type: string
-                examples: ["ok\n"]
-        "503":
-          description: Storage is not writable
+          description: Reads work (`status` is `ready` or `degraded`)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/ReadyResponse"
+        "503":
+          description: The storage directory can't be read (`status` is `unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
 
   /metrics:
     get:
@@ -380,9 +461,10 @@ paths:
       operationId: metrics
       summary: Prometheus metrics
       description: |
-        Prometheus text exposition format. When `metrics_listen` is
-        configured, this is served on that address only and the main listener
-        answers 404.
+        Prometheus text exposition format. Served only where `metrics_listen`
+        says: nowhere by default (404), on the main listener with
+        `metrics_listen: main`, or on a listener of its own (`":9090"`), in
+        which case the main listener answers 404.
       security:
         - {}
       responses:
@@ -460,8 +542,79 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    MirrorThrottled:
+      description: |
+        Mirror only: too many lookups of pack names the mirror knows nothing
+        about (`upstream.max_lookups_per_second`, default 20).
+      headers:
+        Retry-After:
+          description: Seconds to wait
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MirrorCancelled:
+      description: |
+        Mirror only: the lookup or pull-through was cancelled (the server is
+        stopping, or the request went away). Try again.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MirrorNoRoom:
+      description: |
+        Mirror only: the version is not stored and can't be pulled through,
+        because the storage is full (below `min_free_bytes`) or not writable.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
 
   schemas:
+    ReadyResponse:
+      type: object
+      required: [status, storage]
+      properties:
+        status:
+          type: string
+          enum: [ready, degraded, unavailable]
+          description: |
+            `ready`: reads are served and publishes accepted. `degraded`:
+            reads are served, publishes are refused (the volume is full,
+            read-only or below `min_free_bytes`). `unavailable`: the storage
+            directory can't be read (the response is a 503).
+        storage:
+          type: object
+          required: [readable, writable, accepting_publishes, min_free_bytes]
+          properties:
+            readable:
+              type: boolean
+            writable:
+              type: boolean
+            accepting_publishes:
+              type: boolean
+              description: Readable, writable and at least `min_free_bytes` free.
+            free_bytes:
+              type: integer
+              description: Omitted where it can't be measured.
+            total_bytes:
+              type: integer
+              description: Omitted where it can't be measured.
+            min_free_bytes:
+              type: integer
+              description: The configured `min_free_bytes` (0 when the check is disabled).
+      example:
+        status: ready
+        storage:
+          readable: true
+          writable: true
+          accepting_publishes: true
+          free_bytes: 9663676416
+          total_bytes: 10464022528
+          min_free_bytes: 268435456
+
     Error:
       type: object
       required: [error]
@@ -579,6 +732,18 @@ components:
           description: gRPC methods served on the port
           items:
             type: string
+        passive_ports:
+          type: object
+          description: |
+            The pool of ports the server opens short-lived listeners in,
+            besides `port`: the FTP passive data-port range. Moved by
+            `port_offset` along with `port`. Absent when there is none.
+          required: [from, to]
+          properties:
+            from:
+              type: integer
+            to:
+              type: integer
 
     TarballInfo:
       type: object

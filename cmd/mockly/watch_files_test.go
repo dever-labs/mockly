@@ -44,6 +44,16 @@ type watchRun struct {
 	stop           func() // stops the watcher and waits until it has returned
 }
 
+// testReload is reloadConfig for a test: what it loads is closed when the
+// test ends, before its temporary directories are removed. A frozen load holds
+// a snapshot lock file open, and Windows can't delete an open file.
+func testReload(t *testing.T, path string, frozen bool) (*loadedConfig, error) {
+	t.Helper()
+	l, err := reloadConfig(path, frozen)
+	t.Cleanup(func() { l.Close() }) //nolint:errcheck,gosec // test; Close is safe on nil
+	return l, err
+}
+
 // startWatching starts watchConfig on path, as started from the config that
 // is there now, and returns once it is watching. Its output is captured
 // (os.Stdout and os.Stderr are redirected until stop) and can be read while

@@ -18,7 +18,7 @@ protocols:
         request: { method: GET, path: /m1 }
         response: { status: 200 }
 `)
-	cfg, err := reloadConfig(path, false)
+	cfg, err := testReload(t, path, false)
 	if err != nil {
 		t.Fatalf("reloadConfig: %v", err)
 	}
@@ -30,7 +30,7 @@ protocols:
 func TestReloadConfig_InvalidYAML_ReturnsError(t *testing.T) {
 	dir := t.TempDir()
 	path := writeFile(t, dir, "mockly.yaml", "this: [is not: valid yaml")
-	if _, err := reloadConfig(path, false); err == nil {
+	if _, err := testReload(t, path, false); err == nil {
 		t.Fatal("expected a parse error for invalid YAML, got nil")
 	}
 }
@@ -51,7 +51,7 @@ protocols:
         request: { method: GET, path: /b }
         response: { status: 200 }
 `)
-	if _, err := reloadConfig(path, false); err == nil {
+	if _, err := testReload(t, path, false); err == nil {
 		t.Fatal("expected a validation error for duplicate mock IDs, got nil")
 	}
 }

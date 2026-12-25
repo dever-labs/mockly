@@ -542,7 +542,7 @@ func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
 
 	// A --watch reload is offline + frozen: works with the registry gone.
 	srv.Close()
-	if _, err := reloadConfig(cfgPath, false); err != nil {
+	if _, err := testReload(t, cfgPath, false); err != nil {
 		t.Fatalf("offline reload: %v", err)
 	}
 }

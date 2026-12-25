@@ -35,7 +35,7 @@ func TestPacksInIncludedFileAreRefused(t *testing.T) {
 			for what, run := range map[string]func() error{
 				"start":                   func() error { _, err := f.start(pack.InstallOptions{}); return err },
 				"start --frozen-lockfile": func() error { _, err := f.start(pack.InstallOptions{Mode: pack.ModeFrozen}); return err },
-				"reload":                  func() error { _, err := reloadConfig(f.cfgPath, false); return err },
+				"reload":                  func() error { _, err := testReload(t, f.cfgPath, false); return err },
 				"fetch":                   func() error { return f.run(fetchCmd) },
 				"update":                  func() error { return f.run(updateCmd) },
 				"config validate":         func() error { return f.run(configValidateCmd, f.cfgPath) },

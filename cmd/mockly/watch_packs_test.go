@@ -113,14 +113,14 @@ func TestWatchReloadAfterFrozenStartStaysFrozen(t *testing.T) {
 	f.publish("team/api:1.0.0", "/x")
 	f.mustRun(fetchCmd)
 	f.mustStart(pack.InstallOptions{Mode: pack.ModeFrozen})
-	if _, err := reloadConfig(f.cfgPath, true); err != nil {
+	if _, err := testReload(t, f.cfgPath, true); err != nil {
 		t.Fatalf("frozen reload of an untouched project: %v", err)
 	}
 
 	entrypoint := cachedEntrypoint(t)
 	writeTestFile(t, entrypoint, strings.ReplaceAll(readFile(t, entrypoint), "team/api:1.0.0", "tampered"))
 	f.requests.Store(0)
-	_, err := reloadConfig(f.cfgPath, true)
+	_, err := testReload(t, f.cfgPath, true)
 	if err == nil || !strings.Contains(err.Error(), "is not what mockly.lock pins as") {
 		t.Fatalf("frozen reload of a tampered cache: err = %v, want the pack refused", err)
 	}
@@ -129,7 +129,7 @@ func TestWatchReloadAfterFrozenStartStaysFrozen(t *testing.T) {
 	}
 	// (A reload after a plain start does not re-verify: that is the
 	// difference being remembered.)
-	if cfg, err := reloadConfig(f.cfgPath, false); err != nil || cfg.Protocols.HTTP.Mocks[0].Response.Body.Literal != "tampered" {
+	if cfg, err := testReload(t, f.cfgPath, false); err != nil || cfg.Protocols.HTTP.Mocks[0].Response.Body.Literal != "tampered" {
 		t.Fatalf("non-frozen reload: %v", err)
 	}
 
@@ -183,7 +183,7 @@ func TestWatchDoesNotApplyAReloadThatChangesListeners(t *testing.T) {
 	}
 
 	// The comparison itself.
-	reloaded, err := reloadConfig(f.cfgPath, false)
+	reloaded, err := testReload(t, f.cfgPath, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestReloadRefusesAChangeOfAllow(t *testing.T) {
 	load := func(allow string) *loadedConfig {
 		t.Helper()
 		writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/api:1.0.0\n"+allow)
-		cfg, err := reloadConfig(f.cfgPath, true)
+		cfg, err := testReload(t, f.cfgPath, true)
 		if err != nil {
 			t.Fatalf("allow %q: a frozen load refused it: %v", allow, err)
 		}

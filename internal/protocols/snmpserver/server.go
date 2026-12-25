@@ -13,6 +13,7 @@ import (
 	"github.com/gosnmp/gosnmp"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
@@ -286,7 +287,7 @@ func (s *Server) buildOIDs(mocks []config.SNMPMock) []*pduItem {
 					time.Sleep(fault.Delay.Duration)
 				}
 				if mock.State != nil {
-					if val, _ := s.store.Get(mock.State.Key); val != mock.State.Value {
+					if !engine.MatchState(mock.State, s.store, mock.Source) {
 						return nil, fmt.Errorf("state condition not met")
 					}
 				}

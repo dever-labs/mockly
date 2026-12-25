@@ -85,6 +85,23 @@ func (s *Server) CallCount(mockID string) int64 {
 	return s.callCounts[mockID]
 }
 
+// CallCountOf is CallCount for the mock with the given id of one source (""
+// for the local config, else a pack; see config.HTTPMock.Source).
+func (s *Server) CallCountOf(source, mockID string) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.callCounts[callKey(source, mockID)]
+}
+
+// callKey is the key of anything kept per mock: the id alone for a local
+// mock, as before packs existed, and "<source>\x00<id>" for a pack's.
+func callKey(source, id string) string {
+	if source == "" {
+		return id
+	}
+	return source + "\x00" + id
+}
+
 // ResetCallCounts zeroes all call counters.
 func (s *Server) ResetCallCounts() {
 	s.mu.Lock()
@@ -352,21 +369,23 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 			Headers:    hdrs,
 			Body:       string(body),
 			PathParams: result.PathParams,
+			Namespace:  result.Source,
 		}
 
 		// Increment call counter and select sequence response if configured.
+		// Counters are kept per source and id: two sources may use the same
+		// id (ids are only unique within a source).
+		countKey := callKey(result.Source, matchedID)
 		s.mu.Lock()
-		s.callCounts[matchedID]++
-		callN := s.callCounts[matchedID] // 1-based
+		s.callCounts[countKey]++
+		callN := s.callCounts[countKey] // 1-based
 		s.mu.Unlock()
 
-		// Find the matched mock for sequence + per-mock fault.
+		// The matched mock, for sequence + per-mock fault: the very mock
+		// HTTPMatch matched, not the first one with its id.
 		var matchedMock *config.HTTPMock
-		for i := range mocks {
-			if mocks[i].ID == matchedID {
-				matchedMock = &mocks[i]
-				break
-			}
+		if result.Index >= 0 && result.Index < len(mocks) {
+			matchedMock = &mocks[result.Index]
 		}
 
 		// Fire any outbound webhooks configured on this mock. Dispatch is
@@ -451,7 +470,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Apply the first active scenario patch for this mock (if any).
-		if patch := s.scenarios.PatchFor(matchedID); patch != nil {
+		if patch := s.scenarios.PatchFor(result.Source, matchedID); patch != nil {
 			stream = nil
 			if patch.Disabled {
 				status = http.StatusNotFound
@@ -492,7 +511,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 			mf := matchedMock.Fault
 			delay += s.scenarios.ResolveDelay(mf.Delay.Duration, mf.DelayRange)
 			switch {
-			case mf.RateLimit != nil && s.scenarios.RateLimited("http:mock:"+matchedMock.ID, mf.RateLimit.RequestsPerSecond):
+			case mf.RateLimit != nil && s.scenarios.RateLimited("http:mock:"+callKey(matchedMock.Source, matchedMock.ID), mf.RateLimit.RequestsPerSecond):
 				stream = nil
 				status = mf.RateLimit.OverLimitStatus
 				if status == 0 {

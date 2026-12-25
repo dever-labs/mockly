@@ -276,7 +276,11 @@ type HTTPRecordConfig struct {
 }
 
 type HTTPMock struct {
-	ID       string          `yaml:"id" json:"id"`
+	ID string `yaml:"id" json:"id"`
+	// Source is the pack this entry came from (its "host/namespace/name"
+	// reference), or "" for the local config. It is set by the pack merge,
+	// never read from a config file; see SourceOf.
+	Source   string          `yaml:"-" json:"source,omitempty"`
 	Request  HTTPRequest     `yaml:"request" json:"request"`
 	Response HTTPResponse    `yaml:"response" json:"response"`
 	State    *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
@@ -373,6 +377,16 @@ type Webhook struct {
 	Retries int `yaml:"retries,omitempty" json:"retries,omitempty"`
 	// RetryDelay is the wait between retry attempts (default: 1s).
 	RetryDelay Duration `yaml:"retry_delay,omitempty" json:"retry_delay,omitempty"`
+
+	// Source and PublicOnly are set by the pack merge on the webhooks of a
+	// pack's mocks (never read from a config file or an API request).
+	// Source is the pack, as on the mock. PublicOnly confines the webhook
+	// to public addresses: the sender refuses to connect to a loopback,
+	// private, link-local or unspecified address, or to any address of
+	// this machine (see webhook.Sender). The pack merge sets it unless the
+	// pack's packs: entry allows "local-network".
+	Source     string `yaml:"-" json:"-"`
+	PublicOnly bool   `yaml:"-" json:"-"`
 }
 
 type HTTPRequest struct {
@@ -544,6 +558,7 @@ type WebSocketConfig struct {
 
 type WebSocketMock struct {
 	ID        string           `yaml:"id" json:"id"`
+	Source    string           `yaml:"-" json:"source,omitempty"`
 	Path      string           `yaml:"path" json:"path"`
 	OnConnect *WebSocketAction `yaml:"on_connect,omitempty" json:"on_connect,omitempty"`
 	OnMessage []WebSocketRule  `yaml:"on_message,omitempty" json:"on_message,omitempty"`
@@ -607,6 +622,7 @@ type GRPCService struct {
 
 type GRPCMock struct {
 	ID       string                 `yaml:"id" json:"id"`
+	Source   string                 `yaml:"-" json:"source,omitempty"`
 	Method   string                 `yaml:"method" json:"method"`
 	Response map[string]interface{} `yaml:"response" json:"response,omitempty"`
 	Error    *GRPCError             `yaml:"error,omitempty" json:"error,omitempty"`
@@ -674,6 +690,7 @@ type GraphQLConfig struct {
 // GraphQLMock matches an incoming GraphQL operation and returns a response.
 type GraphQLMock struct {
 	ID            string                 `yaml:"id" json:"id"`
+	Source        string                 `yaml:"-" json:"source,omitempty"`
 	OperationType string                 `yaml:"operation_type,omitempty" json:"operation_type,omitempty"` // query|mutation|subscription (empty = any)
 	OperationName string                 `yaml:"operation_name,omitempty" json:"operation_name,omitempty"` // exact or wildcard, empty = any
 	Response      map[string]interface{} `yaml:"response,omitempty" json:"response,omitempty"`             // data field
@@ -728,6 +745,7 @@ type TCPConfig struct {
 // Response can be a plain string or "hex:…" hex bytes.
 type TCPMock struct {
 	ID       string          `yaml:"id" json:"id"`
+	Source   string          `yaml:"-" json:"source,omitempty"`
 	Match    string          `yaml:"match" json:"match"`
 	Response string          `yaml:"response" json:"response"`
 	Close    bool            `yaml:"close,omitempty" json:"close,omitempty"`
@@ -759,6 +777,7 @@ type RedisConfig struct {
 // Key supports exact, "re:…" regex, and "*" wildcards.
 type RedisMock struct {
 	ID       string          `yaml:"id" json:"id"`
+	Source   string          `yaml:"-" json:"source,omitempty"`
 	Command  string          `yaml:"command" json:"command"` // e.g. GET, SET, HGET
 	Key      string          `yaml:"key,omitempty" json:"key,omitempty"`
 	Response RedisResponse   `yaml:"response" json:"response"`
@@ -791,6 +810,7 @@ type SMTPConfig struct {
 // Action is "accept" (default) or "reject".
 type SMTPRule struct {
 	ID      string `yaml:"id" json:"id"`
+	Source  string `yaml:"-" json:"source,omitempty"`
 	From    string `yaml:"from,omitempty" json:"from,omitempty"`
 	To      string `yaml:"to,omitempty" json:"to,omitempty"`
 	Subject string `yaml:"subject,omitempty" json:"subject,omitempty"`
@@ -836,6 +856,7 @@ type MQTTConfig struct {
 // Topic supports MQTT wildcards: + (single level) and # (multi-level).
 type MQTTMock struct {
 	ID       string          `yaml:"id" json:"id"`
+	Source   string          `yaml:"-" json:"source,omitempty"`
 	Topic    string          `yaml:"topic" json:"topic"`
 	Response *MQTTResponse   `yaml:"response,omitempty" json:"response,omitempty"`
 	State    *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
@@ -912,6 +933,7 @@ type NATSKVBucketConfig struct {
 // group so only one member of the group receives each matching message.
 type NATSMock struct {
 	ID         string          `yaml:"id" json:"id"`
+	Source     string          `yaml:"-" json:"source,omitempty"`
 	Subject    string          `yaml:"subject" json:"subject"`
 	QueueGroup string          `yaml:"queue_group,omitempty" json:"queue_group,omitempty"`
 	Response   *NATSResponse   `yaml:"response,omitempty" json:"response,omitempty"`
@@ -958,11 +980,12 @@ type SNMPConfig struct {
 // Type is one of: string, integer, gauge32, counter32, counter64, timeticks, ipaddress, objectidentifier.
 // Value is the raw value (string is marshalled from YAML; numeric types accepted as int or string).
 type SNMPMock struct {
-	ID    string          `yaml:"id" json:"id"`
-	OID   string          `yaml:"oid" json:"oid"`
-	Type  string          `yaml:"type" json:"type"`
-	Value interface{}     `yaml:"value" json:"value"`
-	State *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
+	ID     string          `yaml:"id" json:"id"`
+	Source string          `yaml:"-" json:"source,omitempty"`
+	OID    string          `yaml:"oid" json:"oid"`
+	Type   string          `yaml:"type" json:"type"`
+	Value  interface{}     `yaml:"value" json:"value"`
+	State  *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
 }
 
 // SNMPUser defines a SNMPv3 USM user credential set.
@@ -977,6 +1000,7 @@ type SNMPUser struct {
 // SNMPTrap is an outbound TRAP definition that can be triggered via the management API.
 type SNMPTrap struct {
 	ID        string            `yaml:"id" json:"id"`
+	Source    string            `yaml:"-" json:"source,omitempty"`
 	Target    string            `yaml:"target" json:"target"`                       // host:port
 	Version   string            `yaml:"version,omitempty" json:"version,omitempty"` // "1"|"2c"|"3"
 	Community string            `yaml:"community,omitempty" json:"community,omitempty"`
@@ -1021,6 +1045,7 @@ type DNSConfig struct {
 
 type DNSMock struct {
 	ID      string          `yaml:"id" json:"id"`
+	Source  string          `yaml:"-" json:"source,omitempty"`
 	Name    string          `yaml:"name" json:"name"`
 	Type    string          `yaml:"type" json:"type"`
 	Records []string        `yaml:"records" json:"records"`
@@ -1093,6 +1118,7 @@ type AMQPBinding struct {
 
 type AMQPMock struct {
 	ID         string `yaml:"id" json:"id"`
+	Source     string `yaml:"-" json:"source,omitempty"`
 	Exchange   string `yaml:"exchange,omitempty" json:"exchange,omitempty"`
 	RoutingKey string `yaml:"routing_key,omitempty" json:"routing_key,omitempty"`
 	// Queue matches a mock against a queue routed to by AMQPConfig.Bindings
@@ -1138,6 +1164,7 @@ type KafkaConfig struct {
 
 type KafkaMock struct {
 	ID      string          `yaml:"id" json:"id"`
+	Source  string          `yaml:"-" json:"source,omitempty"`
 	Topic   string          `yaml:"topic" json:"topic"`
 	Records []KafkaRecord   `yaml:"records" json:"records"`
 	Delay   Duration        `yaml:"delay,omitempty" json:"delay,omitempty"`
@@ -1194,6 +1221,7 @@ type LDAPUser struct {
 
 type LDAPMock struct {
 	ID         string              `yaml:"id" json:"id"`
+	Source     string              `yaml:"-" json:"source,omitempty"`
 	BaseDN     string              `yaml:"base_dn" json:"base_dn"`
 	Filter     string              `yaml:"filter,omitempty" json:"filter,omitempty"`
 	Attributes map[string][]string `yaml:"attributes" json:"attributes"`
@@ -1219,6 +1247,7 @@ type IMAPUser struct {
 
 type IMAPMailbox struct {
 	ID       string        `yaml:"id" json:"id"`
+	Source   string        `yaml:"-" json:"source,omitempty"`
 	Name     string        `yaml:"name" json:"name"`
 	Messages []IMAPMessage `yaml:"messages" json:"messages"`
 }
@@ -1265,6 +1294,7 @@ type FTPUser struct {
 
 type FTPFile struct {
 	ID          string `yaml:"id" json:"id"`
+	Source      string `yaml:"-" json:"source,omitempty"`
 	Path        string `yaml:"path" json:"path"`
 	Content     string `yaml:"content" json:"content"`
 	Permissions string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
@@ -1283,6 +1313,7 @@ type MemcachedConfig struct {
 
 type MemcachedMock struct {
 	ID       string            `yaml:"id" json:"id"`
+	Source   string            `yaml:"-" json:"source,omitempty"`
 	Command  string            `yaml:"command" json:"command"`
 	Key      string            `yaml:"key,omitempty" json:"key,omitempty"`
 	Response MemcachedResponse `yaml:"response" json:"response"`
@@ -1308,6 +1339,7 @@ type STOMPConfig struct {
 
 type STOMPMock struct {
 	ID          string          `yaml:"id" json:"id"`
+	Source      string          `yaml:"-" json:"source,omitempty"`
 	Destination string          `yaml:"destination" json:"destination"`
 	Response    *STOMPResponse  `yaml:"response,omitempty" json:"response,omitempty"`
 	Delay       Duration        `yaml:"delay,omitempty" json:"delay,omitempty"`
@@ -1341,6 +1373,7 @@ type CoAPConfig struct {
 
 type CoAPMock struct {
 	ID        string `yaml:"id" json:"id"`
+	Source    string `yaml:"-" json:"source,omitempty"`
 	Method    string `yaml:"method" json:"method"`
 	Path      string `yaml:"path" json:"path"`
 	PathRegex string `yaml:"path_regex,omitempty" json:"path_regex,omitempty"`
@@ -1369,6 +1402,7 @@ type SIPConfig struct {
 
 type SIPMock struct {
 	ID       string          `yaml:"id" json:"id"`
+	Source   string          `yaml:"-" json:"source,omitempty"`
 	Method   string          `yaml:"method" json:"method"`
 	URI      string          `yaml:"uri,omitempty" json:"uri,omitempty"`
 	URIRegex string          `yaml:"uri_regex,omitempty" json:"uri_regex,omitempty"`
@@ -1394,6 +1428,7 @@ type SIPResponse struct {
 // and other failure modes deterministically.
 type Scenario struct {
 	ID          string          `yaml:"id" json:"id"`
+	Source      string          `yaml:"-" json:"source,omitempty"`
 	Name        string          `yaml:"name" json:"name"`
 	Description string          `yaml:"description" json:"description"`
 	Patches     []MockPatch     `yaml:"patches" json:"patches"`

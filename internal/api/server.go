@@ -1923,13 +1923,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
-	s.store.Reset()
+	s.store.ResetAll()
 	s.log.Clear()
 	s.scenarios.ClearDirectFaults()
 	engine.ResetSequences()
-	for _, id := range s.scenarios.ActiveIDs() {
-		s.scenarios.Deactivate(id)
-	}
+	s.scenarios.DeactivateAll()
 
 	// Restore each protocol's mocks to the values from the original config.
 	if s.http != nil {

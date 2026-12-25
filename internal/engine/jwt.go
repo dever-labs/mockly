@@ -34,7 +34,7 @@ type signingKey struct {
 
 var (
 	keysMu sync.Mutex
-	keys   = map[string]*signingKey{}
+	keys   = map[nsKey]*signingKey{} // per source: a pack never signs with another source's key
 )
 
 // algInfo describes the hash and curve (if any) behind a supported JWS alg.
@@ -69,7 +69,7 @@ func supportedAlgNames() []string {
 // different alg for the same kid is a preset-authoring error and returns
 // one, surfacing the mismatch immediately rather than silently signing (or
 // serving) the wrong key type.
-func keyForKID(kid, alg string) (*signingKey, error) {
+func keyForKID(ns, kid, alg string) (*signingKey, error) {
 	if kid == "" {
 		return nil, fmt.Errorf("key id must not be empty")
 	}
@@ -83,7 +83,7 @@ func keyForKID(kid, alg string) (*signingKey, error) {
 
 	keysMu.Lock()
 	defer keysMu.Unlock()
-	if k, ok := keys[kid]; ok {
+	if k, ok := keys[nsKey{ns, kid}]; ok {
 		if k.alg != alg {
 			return nil, fmt.Errorf("key id %q is already registered for alg %q, got %q — use a different kid per alg", kid, k.alg, alg)
 		}
@@ -101,7 +101,7 @@ func keyForKID(kid, alg string) (*signingKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generating %s signing key %q: %w", alg, kid, err)
 	}
-	keys[kid] = k
+	keys[nsKey{ns, kid}] = k
 	return k, nil
 }
 
@@ -138,7 +138,7 @@ func fnDict(pairs ...interface{}) (map[string]interface{}, error) {
 // "iat" and "exp" are filled in with sane defaults (now / now+1h) whenever
 // the caller's claims map doesn't already set them, so a minimal
 // `dict "sub" "guest"` still produces a token most OIDC/JWT libraries accept.
-func fnJWTSign(claims map[string]interface{}, kid string, alg ...string) (string, error) {
+func fnJWTSign(ns string, claims map[string]interface{}, kid string, alg ...string) (string, error) {
 	if len(alg) > 1 {
 		return "", fmt.Errorf("jwt_sign: at most one alg argument is accepted, got %d", len(alg))
 	}
@@ -146,7 +146,7 @@ func fnJWTSign(claims map[string]interface{}, kid string, alg ...string) (string
 	if len(alg) == 1 {
 		a = alg[0]
 	}
-	key, err := keyForKID(kid, a)
+	key, err := keyForKID(ns, kid, a)
 	if err != nil {
 		return "", fmt.Errorf("jwt_sign: %w", err)
 	}
@@ -242,7 +242,7 @@ type jwkKey struct {
 // Each argument is either a bare key id (defaulting to alg "RS256") or
 // "kid:ALG" to request a specific algorithm's key pair, e.g.
 // jwks_json "mockly-key-1" "mockly-ec-key-1:ES256".
-func fnJWKSJSON(kids ...string) (string, error) {
+func fnJWKSJSON(ns string, kids ...string) (string, error) {
 	if len(kids) == 0 {
 		return "", fmt.Errorf("jwks_json: at least one key id is required")
 	}
@@ -252,7 +252,7 @@ func fnJWKSJSON(kids ...string) (string, error) {
 		if idx := strings.LastIndex(spec, ":"); idx >= 0 {
 			kid, alg = spec[:idx], spec[idx+1:]
 		}
-		key, err := keyForKID(kid, alg)
+		key, err := keyForKID(ns, kid, alg)
 		if err != nil {
 			return "", fmt.Errorf("jwks_json: %w", err)
 		}

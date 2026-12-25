@@ -329,7 +329,7 @@ func (s *Server) matchPlainMock(subject string) (config.NATSMock, bool, map[stri
 			continue
 		}
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}
@@ -434,6 +434,7 @@ func (s *Server) handleMessage(msg *nats.Msg, mock config.NATSMock, params map[s
 		Path:       msg.Subject,
 		Body:       payload,
 		PathParams: params,
+		Namespace:  mock.Source,
 	}
 
 	go func() {

@@ -174,7 +174,7 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 	delay := mock.Delay.Duration
 	httpStatus := http.StatusOK
 
-	if patch := s.scenarios.PatchFor(mock.ID); patch != nil {
+	if patch := s.scenarios.PatchFor(mock.Source, mock.ID); patch != nil {
 		if patch.Disabled {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -394,7 +394,7 @@ func (s *Server) runSubscription(ctx context.Context, conn *websocket.Conn, writ
 		return
 	}
 
-	reqCtx := engine.RequestContext{Path: httpReq.URL.Path, Body: req.Query}
+	reqCtx := engine.RequestContext{Path: httpReq.URL.Path, Body: req.Query, Namespace: mock.Source}
 
 	connID := fmt.Sprintf("graphql-%p-%s", conn, id)
 	pushCh := make(chan string, 16)
@@ -493,7 +493,7 @@ func (s *Server) matchMock(opType, opName string) (config.GraphQLMock, bool) {
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

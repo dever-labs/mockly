@@ -140,7 +140,7 @@ func (s *Server) handleConn(w http.ResponseWriter, r *http.Request, mock *config
 				_ = conn.WriteMessage(websocket.BinaryMessage, data)
 			}
 		} else if mock.OnConnect.Send != "" {
-			connCtx := engine.RequestContext{Path: r.URL.Path}
+			connCtx := engine.RequestContext{Path: r.URL.Path, Namespace: mock.Source}
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(engine.Render(mock.OnConnect.Send, connCtx)))
 		}
 	}
@@ -198,7 +198,7 @@ func (s *Server) handleConn(w http.ResponseWriter, r *http.Request, mock *config
 				_ = conn.WriteMessage(websocket.BinaryMessage, data)
 			}
 		} else if rule.Respond != "" {
-			msgCtx := engine.RequestContext{Path: r.URL.Path, Body: text}
+			msgCtx := engine.RequestContext{Path: r.URL.Path, Body: text, Namespace: mock.Source}
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(engine.Render(rule.Respond, msgCtx)))
 		}
 

@@ -125,6 +125,7 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 				Body:       body,
 				Headers:    headers,
 				PathParams: uriParams,
+				Namespace:  mock.Source,
 			}
 			resp.Body = engine.Render(resp.Body, reqCtx)
 		}
@@ -191,7 +192,7 @@ func (s *Server) matchMock(method, uri string) (config.SIPMock, bool, map[string
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

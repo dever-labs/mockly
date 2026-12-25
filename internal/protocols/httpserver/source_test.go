@@ -1,0 +1,98 @@
+package httpserver_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/scenarios"
+	"github.com/dever-labs/mockly/internal/webhook"
+)
+
+func body(t *testing.T, method, url string) string {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+// Ids are only unique within a source. Two mocks with the same id from
+// different sources — or with no id at all — keep their own sequence, call
+// counter, webhooks and scenario patches: what is kept per mock is keyed by
+// source and id, and the matched mock is the one that matched, not the
+// first with its id.
+func TestHTTPServer_PerMockStateIsKeyedBySourceAndID(t *testing.T) {
+	hooks := make(chan string, 8)
+	callback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hooks <- r.URL.Path
+	}))
+	defer callback.Close()
+
+	lit := config.NewHTTPBodyLiteral
+	seq := func(a, b string) []config.HTTPResponse {
+		return []config.HTTPResponse{{Status: 200, Body: lit(a)}, {Status: 200, Body: lit(b)}}
+	}
+	for _, id := range []string{"", "same"} {
+		t.Run("id="+id, func(t *testing.T) {
+			mocks := []config.HTTPMock{
+				{ID: id, Source: "reg/acme/p1", Request: config.HTTPRequest{Method: "POST", Path: "/p1"},
+					Sequence: seq("p1-first", "p1-second"), Webhooks: []config.Webhook{{URL: callback.URL + "/hook-p1"}}},
+				{ID: id, Source: "reg/acme/p2", Request: config.HTTPRequest{Method: "POST", Path: "/p2"},
+					Sequence: seq("p2-first", "p2-second")},
+				{ID: id, Request: config.HTTPRequest{Method: "POST", Path: "/local"},
+					Sequence: seq("local-first", "local-second")},
+			}
+			sc := scenarios.New([]config.Scenario{{ID: "s", Source: "reg/acme/p2", Patches: []config.MockPatch{{MockID: id, Body: "patched"}}}})
+			wh := webhook.New(10)
+			base := startTestServerWithWebhooksAndScenarios(t, mocks, wh, sc)
+
+			if got := body(t, "POST", base+"/p2"); got != "p2-first" {
+				t.Fatalf("/p2 answered %q, want its own sequence (p2-first)", got)
+			}
+			select {
+			case path := <-hooks:
+				t.Fatalf("a request to /p2 fired another mock's webhook (%s)", path)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if got := body(t, "POST", base+"/p1"); got != "p1-first" {
+				t.Fatalf("/p1 answered %q, want p1-first: the call counter is shared", got)
+			}
+			select {
+			case path := <-hooks:
+				if path != "/hook-p1" {
+					t.Fatalf("webhook path %q", path)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("/p1's webhook did not fire")
+			}
+			if got := body(t, "POST", base+"/local"); got != "local-first" {
+				t.Fatalf("/local answered %q, want local-first", got)
+			}
+			if got := body(t, "POST", base+"/p2"); got != "p2-second" {
+				t.Fatalf("/p2 second call answered %q", got)
+			}
+
+			// A pack's scenario patches that pack's mock only.
+			sc.ActivateFrom("reg/acme/p2", "s")
+			if id != "" {
+				if got := body(t, "POST", base+"/p1"); got != "p1-second" {
+					t.Fatalf("/p1 answered %q: patched by another pack's scenario", got)
+				}
+				if got := body(t, "POST", base+"/local"); got != "local-second" {
+					t.Fatalf("/local answered %q: patched by a pack's scenario", got)
+				}
+				if got := body(t, "POST", base+"/p2"); got != "patched" {
+					t.Fatalf("/p2 answered %q, want its own scenario's patch", got)
+				}
+			}
+		})
+	}
+}

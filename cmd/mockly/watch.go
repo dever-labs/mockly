@@ -103,6 +103,10 @@ func (l *loadedConfig) Close() error {
 // match, before any delay). A variable so tests can shorten it.
 var reloadGrace = time.Minute
 
+// retiredCloseHook, if set, is called by a grace timer that has taken a
+// replaced config and is about to close it. Tests use it to hold the close.
+var retiredCloseHook func()
+
 // servedConfigs owns the configs an instance serves: the current one, and
 // those a reload replaced, each until reloadGrace after it was replaced.
 type servedConfigs struct {
@@ -110,6 +114,9 @@ type servedConfigs struct {
 	current  *loadedConfig
 	retiring map[*loadedConfig]*time.Timer
 	closed   bool
+	// closing counts the replaced configs a grace timer has taken out of
+	// retiring and is closing: closeAll waits for them.
+	closing sync.WaitGroup
 }
 
 func newServedConfigs(current *loadedConfig) *servedConfigs {
@@ -134,8 +141,15 @@ func (s *servedConfigs) swap(next *loadedConfig) {
 		s.mu.Lock()
 		_, still := s.retiring[old]
 		delete(s.retiring, old)
+		if still {
+			s.closing.Add(1)
+		}
 		s.mu.Unlock()
 		if still {
+			defer s.closing.Done()
+			if retiredCloseHook != nil {
+				retiredCloseHook()
+			}
 			if err := old.Close(); err != nil {
 				fmt.Fprintf(os.Stderr, "warn: removing the pack snapshots of a replaced config: %v\n", err)
 			}
@@ -143,9 +157,11 @@ func (s *servedConfigs) swap(next *loadedConfig) {
 	})
 }
 
-// closeAll closes every config, the current one included. For when the
+// closeAll closes every config, the current one included, and returns once
+// a close a grace timer had already started is over too. For when the
 // servers have stopped; later swaps close what they are given.
 func (s *servedConfigs) closeAll() error {
+	defer s.closing.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true

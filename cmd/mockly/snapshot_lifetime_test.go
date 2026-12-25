@@ -454,3 +454,48 @@ func TestFrozenReloadWithACacheRootNeedingJSONEscapes(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", moved)
 	frozenReloadNeedsNoRestart(t, f)
 }
+
+// TestServedConfigsCloseAllWaitsForAGraceCloseInFlight: once the grace
+// timer of a replaced config has fired, closeAll no longer sees that config
+// — and used to return (and the process exit) while the timer was still
+// removing its snapshot.
+func TestServedConfigsCloseAllWaitsForAGraceCloseInFlight(t *testing.T) {
+	f := bodyPackFixture(t, "packs:\n  - ref: HOST/team/bodies:1.0.0\n", 8080)
+	first, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldGrace, oldHook := reloadGrace, retiredCloseHook
+	defer func() { reloadGrace, retiredCloseHook = oldGrace, oldHook }()
+	reloadGrace = 0
+	entered, release := make(chan struct{}), make(chan struct{})
+	retiredCloseHook = func() {
+		close(entered)
+		<-release
+	}
+	served := newServedConfigs(first)
+	served.swap(second)
+	<-entered // the grace timer has taken first and is about to close it
+
+	done := make(chan error, 1)
+	go func() { done <- served.closeAll() }()
+	select {
+	case err := <-done:
+		t.Fatalf("closeAll returned (%v) while the replaced config was still being closed", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("closeAll did not return once the close in flight finished")
+	}
+	waitSnapshotSets(t, 0, "after closeAll")
+}

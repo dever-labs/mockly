@@ -13,11 +13,12 @@ import (
 	"github.com/dever-labs/mockly/internal/pack"
 )
 
-// TestImportNeverReplacesAStoredTarball: importing a version whose directory
-// already holds other tarball bytes is refused — also when the metadata
-// served for it is, byte for byte, what is stored (which is the case that
-// would otherwise look like "nothing to do" and leave an index and a
-// manifest vouching for bytes that are not there).
+// TestImportNeverReplacesAStoredTarball: importing or publishing a version
+// whose directory holds other tarball bytes is refused — unless the stored
+// tarball is the damaged one (the index records other bytes as published)
+// and the bytes offered are exactly the published ones: those put the
+// version back. Neither the damaged bytes (which the stored manifest and
+// index don't vouch for) nor any third tarball gets in.
 func TestImportNeverReplacesAStoredTarball(t *testing.T) {
 	ref := mustRef(t, "reg.example/team/api:1.0.0")
 	manifest, info, tb := importFiles(t, ref, "one")
@@ -28,20 +29,61 @@ func TestImportNeverReplacesAStoredTarball(t *testing.T) {
 	// The stored tarball is replaced behind the layout's back, by a valid
 	// pack of the same name.
 	stored := l.VersionFile(ref, ref.Tag, pack.TarballName)
-	_, _, other := importFiles(t, ref, "two")
+	otherManifest, otherInfo, other := importFiles(t, ref, "two")
 	if err := os.WriteFile(stored, other, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := importBytes(t, l, ref, manifest, info, tb, time.Now())
-	if !errors.Is(err, pack.ErrVersionExists) {
-		t.Fatalf("re-import over a stored tarball with other bytes: err = %v, want ErrVersionExists", err)
+	_, _, third := importFiles(t, ref, "three")
+	for name, try := range map[string]func() error{
+		"import of a third tarball": func() error {
+			m, i, _ := importFiles(t, ref, "three")
+			return importBytes(t, l, ref, m, i, third, time.Now())
+		},
+		"publish of a third tarball": func() error {
+			_, err := l.PublishFile(ref, stage(t, l, third), "", time.Now())
+			return err
+		},
+		"import of the damaged bytes": func() error {
+			return importBytes(t, l, ref, otherManifest, otherInfo, other, time.Now())
+		},
+		"publish of the damaged bytes": func() error {
+			_, err := l.PublishFile(ref, stage(t, l, other), "", time.Now())
+			return err
+		},
+	} {
+		if err := try(); !errors.Is(err, pack.ErrVersionExists) {
+			t.Fatalf("%s over a damaged version: err = %v, want ErrVersionExists", name, err)
+		}
+		if got := mustRead(t, stored); got != string(other) {
+			t.Fatalf("%s rewrote the stored tarball", name)
+		}
 	}
-	if got := mustRead(t, stored); got != string(other) {
-		t.Fatal("the stored tarball was rewritten by an import")
+	manifestBefore := mustRead(t, l.VersionFile(ref, ref.Tag, "manifest.json"))
+	indexBefore := mustRead(t, l.VersionFile(ref, "", ""))
+
+	// The published bytes repair it, by import and by publish alike.
+	if err := importBytes(t, l, ref, manifest, info, tb, time.Now()); err != nil {
+		t.Fatalf("re-import of the published bytes over a damaged version: %v", err)
 	}
-	// The same for a publish.
-	if _, err := l.PublishFile(ref, stage(t, l, tb), "", time.Now()); !errors.Is(err, pack.ErrVersionExists) {
-		t.Fatalf("re-publish over a stored tarball with other bytes: err = %v, want ErrVersionExists", err)
+	if got := mustRead(t, stored); got != string(tb) {
+		t.Fatal("re-importing the published bytes did not restore the tarball")
+	}
+	if err := os.WriteFile(stored, other, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.PublishFile(ref, stage(t, l, tb), "", time.Now()); err != nil {
+		t.Fatalf("re-publish of the published bytes over a damaged version: %v", err)
+	}
+	if got := mustRead(t, stored); got != string(tb) {
+		t.Fatal("re-publishing the published bytes did not restore the tarball")
+	}
+	// What clients pinned is untouched.
+	if mustRead(t, l.VersionFile(ref, ref.Tag, "manifest.json")) != manifestBefore || mustRead(t, l.VersionFile(ref, "", "")) != indexBefore {
+		t.Fatal("the repair changed the served manifest.json or index.json")
+	}
+	report, err := l.Reconcile(ref.Namespace, ref.Name)
+	if err != nil || len(report.Damaged) != 0 {
+		t.Fatalf("after the repair: reconcile = %+v, %v; want nothing damaged", report, err)
 	}
 }
 

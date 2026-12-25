@@ -187,7 +187,8 @@ paths:
             The stored tarball is damaged: it is not the one (size and
             digest) the version's manifest names. The registry found it at
             startup and logged it; it serves none of those bytes until the
-            file is restored and the server restarted.
+            version is repaired: by publishing the published tarball again,
+            or by restoring the file and restarting the server.
           content:
             application/json:
               schema:
@@ -211,7 +212,10 @@ paths:
         The request body is the `pack.tar.gz` built by `mockly pack` for
         exactly this name and tag. Versions are immutable: publishing the
         identical tarball again answers 200, different bytes for an existing
-        tag answer 409.
+        tag answer 409. For a version whose stored tarball is damaged (see
+        the 500 of the tarball download), publishing the published tarball
+        (the sha256 `index.json` lists) repairs it and answers 200; other
+        bytes still answer 409.
 
         Everything that can refuse the publish without the upload is checked
         before the body is read: the token (401), the reference (400), the
@@ -253,7 +257,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Manifest"
         "200":
-          description: The identical tarball was already published; nothing changed.
+          description: |
+            The identical tarball was already published; nothing changed. Or
+            the version's stored tarball was damaged and these, its published
+            bytes, replaced it (the served manifest and index are unchanged).
           headers:
             Location:
               description: Path of the version's manifest.json

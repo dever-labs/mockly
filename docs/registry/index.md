@@ -221,10 +221,28 @@ the tarball is exactly the one (size and digest) its own `manifest.json`
 names (the index now lists the tarball's; clients that locked the old digest
 get a mismatch), `damaged` ones have a tarball that is not the one their
 `manifest.json` names (the index keeps the published digest, and downloading
-the tarball answers `500` until the file is restored and the server
-restarted), and `incomplete` ones were half-written. The line is at `ERROR`
+the tarball answers `500` until it is repaired — see below), and
+`incomplete` ones were half-written. The line is at `ERROR`
 level when anything is `missing`, `corrected` or `damaged` — the storage was
 changed behind the registry's back — and at `WARN` otherwise.
+
+**Repairing a damaged version.** Either of these puts the published tarball
+back:
+
+- **Re-publish the original tarball** — the exact `pack.tar.gz` that was
+  published (its sha256 is the one `index.json` lists for the version), for
+  example from the CI artifact of the release or a client's pack cache:
+  `mockly publish ./pack.tar.gz -t <host>/<namespace>/<name>:<tag>` (which
+  reports it as already published) or a plain `PUT`. The registry replaces
+  the stored file under the pack's lock and answers `200`; the version is
+  served again at once, with no restart, and
+  the log has `repaired damaged version` at `WARN` (the `publishes_total`
+  result is `repaired`). `index.json` and `manifest.json` are not touched.
+  Any other bytes for the version — including the damaged file itself —
+  are still refused with `409`.
+- **Restore the file and restart** — put the original `pack.tar.gz` back in
+  the version's directory (from a backup) and restart the registry; the
+  startup reconcile finds the version intact and serves it again.
 
 ### One registry per storage directory
 
@@ -423,7 +441,7 @@ exposes the registry publicly, or to `main` to serve it on `listen`.
 |---|---|---|---|
 | `mockly_registry_http_requests_total` | counter | `method`, `route`, `status` | Requests served on `listen`. `route` is the route pattern (e.g. `/v1/packs/{namespace}/{name}/index.json`), `unmatched`, or `too_long` (a request target over 8 KiB). |
 | `mockly_registry_http_request_duration_seconds` | histogram | `method`, `route`, `status` | Time to serve a request. Buckets from 5 ms to 300 s. |
-| `mockly_registry_publishes_total` | counter | `result` | Publish requests by outcome: `created`, `unchanged`, `unauthorized`, `forbidden`, `invalid`, `too_large`, `conflict`, `upstream_conflict`, `upstream_unavailable`, `throttled` (429), `timeout` (408), `insufficient_storage` (507: below `min_free_bytes` or out of space), `quota` (507, or 400 for `max_versions_per_pack`: a configured cap), `storage_unavailable` (503: storage can't be written), `shutdown` (503), `error`. |
+| `mockly_registry_publishes_total` | counter | `result` | Publish requests by outcome: `created`, `unchanged`, `repaired` (200: the published bytes put a [damaged version](#storage) back), `unauthorized`, `forbidden`, `invalid`, `too_large`, `conflict`, `upstream_conflict`, `upstream_unavailable`, `throttled` (429), `timeout` (408), `insufficient_storage` (507: below `min_free_bytes` or out of space), `quota` (507, or 400 for `max_versions_per_pack`: a configured cap), `storage_unavailable` (503: storage can't be written), `shutdown` (503), `error`. |
 | `mockly_registry_uploads_throttled_total` | counter | `limit` | Publishes answered `429`, by the limit hit: `server` (`max_concurrent_uploads`) or `token` (`max_concurrent_uploads_per_token`). |
 | `mockly_registry_transfers_aborted_total` | counter | `direction`, `reason` | Transfers the server cut off: `direction` `upload` or `download`; `reason` `idle` (no byte for 60s), `slow` (below `min_transfer_rate`), `duration` (over `max_upload_duration`) or `shutdown`. |
 | `mockly_registry_connections_rejected_total` | counter | — | Connections closed on arrival because `max_connections` were already open on `listen`. |

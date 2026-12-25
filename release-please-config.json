@@ -3,6 +3,7 @@
   "packages": {
     ".": {
       "release-type": "go",
+      "bump-minor-pre-major": true,
       "extra-files": [
         {"type": "toml", "path": "clients/rust/Cargo.toml",                       "jsonpath": "$.package.version"},
         {"type": "toml", "path": "clients/rust-testcontainers/Cargo.toml",        "jsonpath": "$.package.version"},

@@ -245,3 +245,27 @@ func TestWatchReloadReportsNewPackNeedsRestart(t *testing.T) {
 		t.Fatalf("a reload rewrote mockly.lock:\n%s", got)
 	}
 }
+
+// TestStartFailsOnPackMissingItsEntrypoint is the regression test for a
+// damaged cache entry (entrypoint gone) being served as an empty pack.
+func TestStartFailsOnPackMissingItsEntrypoint(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustStart(pack.InstallOptions{})
+
+	root, err := pack.PacksRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "mockly.yaml"))
+	if len(entrypoints) != 1 {
+		t.Fatalf("cached entrypoints = %v", entrypoints)
+	}
+	if err := os.Remove(entrypoints[0]); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.start(pack.InstallOptions{})
+	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
+		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	}
+}

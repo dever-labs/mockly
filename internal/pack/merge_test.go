@@ -303,3 +303,36 @@ func TestLoadPackConfigRebasesBundledTLSAndDropsDiskWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoadPackConfigRequiresEntrypoint(t *testing.T) {
+	p := cachedPack(t, map[string]string{"other.yaml": httpCfg("8080", httpMock("m", "/x", "x"))})
+	_, _, err := pack.LoadPackConfig(p, "reg.example/team/a:1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "reg.example/team/a:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
+		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	}
+}
+
+// TestLoadPackConfigRejectsDefectivePack: a pack's own defects are reported
+// against the pack, not left to surface as errors in the merged config.
+func TestLoadPackConfigRejectsDefectivePack(t *testing.T) {
+	onListener := "      - id: m\n        listener: admin\n        request: {method: GET, path: /x}\n        response: {status: 200}\n"
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"undeclared listener": {httpCfg("8080", onListener), `listener "admin"`},
+		"listener of another name": {
+			"protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: other, port: 8081}\n    mocks:\n" + onListener,
+			`listener "admin"`,
+		},
+		"duplicate mock id": {httpCfg("8080", httpMock("dup", "/a", "a"), httpMock("dup", "/b", "b")), "dup"},
+		"invalid regex": {
+			httpCfg("8080", "      - id: rx\n        request: {method: GET, path_regex: \"([\"}\n        response: {status: 200}\n"),
+			"validation error",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := pack.LoadPackConfig(cachedPack(t, map[string]string{"mockly.yaml": tc.yaml}), "reg.example/team/a:1.0.0")
+			if err == nil || !strings.Contains(err.Error(), "reg.example/team/a:1.0.0") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one naming the pack and %q", err, tc.want)
+			}
+		})
+	}
+}

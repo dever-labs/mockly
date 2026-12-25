@@ -184,6 +184,14 @@
     "podSecurityContext": { "type": "object" },
     "containerSecurityContext": { "type": "object" },
     "resources": { "type": "object" },
+    "goMemLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "percent": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
     "probes": {
       "type": "object",
       "additionalProperties": false,
@@ -210,8 +218,13 @@
         "enabled": { "type": "boolean" },
         "schedule": { "type": "string", "minLength": 1 },
         "timeZone": { "type": "string" },
+        "startingDeadlineSeconds": { "type": "integer", "minimum": 10 },
+        "activeDeadlineSeconds": { "type": "integer", "minimum": 60 },
         "existingSecret": { "type": "string" },
         "host": { "type": "string" },
+        "extraExcludes": { "type": "array", "items": { "type": "string", "pattern": "^[^'\\n\\r]+$" } },
+        "failOnUnreadableFiles": { "type": "boolean" },
+        "cacheSizeLimit": { "type": "string" },
         "image": { "$ref": "#/definitions/helperImage" },
         "resources": { "type": "object" },
         "podSecurityContext": { "type": "object" },

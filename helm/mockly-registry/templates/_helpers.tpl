@@ -16,7 +16,7 @@ resources (PodMonitor, Gateway listener) refer to that name.
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 app.kubernetes.io/name: {{ include "mockly-registry.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
+app.kubernetes.io/version: {{ include "mockly-registry.imageTag" . | default .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: mockly
 {{- end -}}
@@ -36,13 +36,51 @@ app.kubernetes.io/component: registry
 {{- end -}}
 {{- end -}}
 
-{{/* repository:tag[@digest]. The tag stays in the reference when a digest is set. */}}
+{{/*
+The Mockly version the chart runs: image.tag, otherwise the chart's appVersion.
+Empty when neither says anything: in a git checkout appVersion is the
+placeholder 0.0.0, which is not an image that exists.
+*/}}
+{{- define "mockly-registry.imageTag" -}}
+{{- if .Values.image.tag -}}
+{{- .Values.image.tag -}}
+{{- else if ne .Chart.AppVersion "0.0.0" -}}
+{{- .Chart.AppVersion -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+repository:tag[@digest]. The tag stays in the reference when a digest is set;
+with a digest and no tag it is repository@digest. With neither, a chart from a
+git checkout has nothing to run and refuses to render.
+*/}}
 {{- define "mockly-registry.image" -}}
-{{- $ref := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) -}}
-{{- if .Values.image.digest -}}
-{{- printf "%s@%s" $ref .Values.image.digest -}}
+{{- $tag := include "mockly-registry.imageTag" . -}}
+{{- if and $tag .Values.image.digest -}}
+{{- printf "%s:%s@%s" .Values.image.repository $tag .Values.image.digest -}}
+{{- else if $tag -}}
+{{- printf "%s:%s" .Values.image.repository $tag -}}
+{{- else if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
 {{- else -}}
-{{- $ref -}}
+{{- fail (printf "no image version: this chart was not packaged by a release (appVersion is the placeholder %s), so set image.tag to a released Mockly version (for example --set image.tag=0.18.0) or image.digest; or install a released chart from oci://ghcr.io/dever-labs/charts/mockly-registry, which runs the image of its own version" .Chart.AppVersion) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+GOMEMLIMIT for the registry: goMemLimit.percent of the container's memory
+limit, in bytes. Empty when there is no limit, or when the limit is written in a
+form this does not read (an exponent, say); the Deployment then passes the limit
+itself through the downward API.
+*/}}
+{{- define "mockly-registry.goMemLimitBytes" -}}
+{{- $limit := "" -}}
+{{- with .Values.resources -}}{{- with .limits -}}{{- with .memory -}}{{- $limit = toString . -}}{{- end -}}{{- end -}}{{- end -}}
+{{- $units := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
+{{- if regexMatch "^[0-9]+(\\.[0-9]+)?(k|M|G|T|Ki|Mi|Gi|Ti)?$" $limit -}}
+{{- $number := regexFind "^[0-9]+(\\.[0-9]+)?" $limit -}}
+{{- $unit := trimPrefix $number $limit -}}
+{{- mulf (float64 $number) (get $units $unit) (divf (float64 .Values.goMemLimit.percent) 100.0) | floor | int64 -}}
 {{- end -}}
 {{- end -}}
 

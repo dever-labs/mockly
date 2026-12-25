@@ -6,8 +6,11 @@
 #      Kubernetes and Gateway API schemas
 #   3. the guards: values the chart must refuse to render
 #   4. the chart contract of the release flow (deploy.yml): the chart is named
-#      mockly-registry and, with image.tag unset, runs
-#      ghcr.io/dever-labs/mockly:<appVersion>
+#      mockly-registry; packaged with an app version and image.tag unset it runs
+#      ghcr.io/dever-labs/mockly:<appVersion>; and as it is in git (appVersion
+#      0.0.0) it refuses to render without image.tag or image.digest
+#
+# The values files in ci/ therefore all name an image.tag.
 #
 # Needs helm. kubeconform is used when it is on PATH (or KUBECONFORM points at
 # it); set REQUIRE_KUBECONFORM=1 to fail without it, as CI does.
@@ -55,13 +58,25 @@ done
 
 echo "── guards"
 # Each of these must be refused; "$1" says why, the rest are helm arguments.
+# They are added to values that render (checked first), so a refusal is caused
+# by the argument and not by the missing image version.
+ok=(--set-string image.tag=9.9.9)
+helm template mockly "${CHART}" "${ok[@]}" >/dev/null \
+  || fail "the chart does not render with only image.tag set"
 refuses() {
   local why="$1"; shift
-  if helm template mockly "${CHART}" "$@" >/dev/null 2>&1; then
+  if helm template mockly "${CHART}" "${ok[@]}" "$@" >/dev/null 2>&1; then
     fail "the chart rendered although ${why}"
   fi
   echo "refused: ${why}"
 }
+# The one guard that is about the image version itself: no "${ok[@]}".
+if out=$(helm template mockly "${CHART}" 2>&1); then
+  fail "the chart rendered from git without image.tag or image.digest (it would run the placeholder appVersion)"
+fi
+grep -q "image.tag" <<<"${out}" \
+  || fail "without an image version the chart failed for another reason: ${out}"
+echo "refused: no image.tag or image.digest and the placeholder appVersion"
 refuses "replicaCount is 2" --set replicaCount=2
 refuses "a token has neither sha256 nor env" --set 'registry.tokens[0].name=t'
 refuses "a token is read from the environment and no Secret is given" \
@@ -73,6 +88,9 @@ refuses "the backup has no volume to copy" \
 refuses "the termination grace period is not above the shutdown grace" \
   --set terminationGracePeriodSeconds=20
 refuses "a value is misspelled" --set registry.logformat=json
+refuses "a backup exclude pattern holds a quote" \
+  --set backup.enabled=true --set backup.existingSecret=s --set "backup.extraExcludes[0]=it's"
+refuses "goMemLimit.percent is above 100" --set goMemLimit.percent=120
 
 echo "── chart contract"
 name=$(sed -nE 's/^name:[[:space:]]*//p' "${CHART}/Chart.yaml" | tr -d "\"' ")
@@ -84,5 +102,10 @@ images=$(helm template contract "${tmp}"/*.tgz | sed -nE 's/^[[:space:]-]*image:
 echo "${images}"
 grep -qxF "${IMAGE}:9.9.9-contract" <<<"${images}" \
   || fail "with image.tag unset the chart must run ${IMAGE}:<appVersion>; it renders the images above"
+# A digest without a tag is a complete reference too.
+digest="sha256:$(printf '0%.0s' {1..64})"
+images=$(helm template contract "${CHART}" --set-string "image.digest=${digest}" | sed -nE 's/^[[:space:]-]*image:[[:space:]]*//p' | tr -d "\"' " | sort -u)
+grep -qxF "${IMAGE}@${digest}" <<<"${images}" \
+  || fail "with only image.digest set the chart must run ${IMAGE}@<digest>; it renders: ${images//$'\n'/, }"
 
 echo "Chart OK."

@@ -45,8 +45,10 @@ kubectl -n mockly-registry port-forward svc/packs 5000:5000
 curl http://localhost:5000/readyz
 ```
 
-From a git checkout the chart's `appVersion` is a placeholder, so name a
-released image: `helm install packs helm/mockly-registry --set image.tag=0.18.0`.
+From a git checkout the chart's `appVersion` is a placeholder (`0.0.0`), not a
+released image, and the chart refuses to render until you name one:
+`helm install packs helm/mockly-registry --set image.tag=0.18.0` (or
+`image.digest`).
 
 ### Let someone publish
 
@@ -159,7 +161,12 @@ keeps the volume, for a restore.
 the same release name picks it up again. Delete it yourself when you mean it.
 
 **Memory.** An upload is read into memory and checked before it is stored. The
-default limit (512Mi) covers a couple of 64 MiB publishes at once.
+default limit (512Mi) covers a couple of 64 MiB publishes at once. The chart
+also sets `GOMEMLIMIT` to 90% of the memory limit (`goMemLimit`): a soft limit
+that makes Go's garbage collector work harder as the heap nears it, before the
+kernel OOM-kills the container. It does not cap memory — a burst of large
+uploads can still exceed the limit — so raise `resources.limits.memory` if the
+pod is OOM-killed.
 
 **Metrics.** Prometheus metrics are served on a second port (`metrics`, 9090)
 that the Service does not expose, so a route never serves them. Scrape the pod,
@@ -177,24 +184,86 @@ with `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` (plus whatever the repository's
 backend needs).
 
 - It runs on the same node as the registry pod and mounts the volume read-only,
-  because a `ReadWriteOnce` volume can't be mounted from two nodes. While the
-  registry is scaled to zero the job stays pending.
+  because a `ReadWriteOnce` volume can't be mounted from two nodes.
+- A run that cannot start does not block the next one. While the registry is
+  scaled to zero, or until the Secret exists, the job's pod is Pending; the job
+  is ended after `backup.activeDeadlineSeconds` (default one hour) and counted
+  as failed, and a run that could not be created within
+  `backup.startingDeadlineSeconds` of its time is skipped.
 - Snapshots are tagged `mockly-registry`, with `backup.host` as the host
   (default: the release name).
 - It only adds snapshots. It never runs `restic forget` or `prune`, so it works
   against an append-only store; expire old snapshots where the store lives.
+- The repository is created on the first run, and only when restic reports that
+  there is none (`restic cat config` exits 10). Any other error — a wrong
+  password, an unreachable store — fails the run with restic's own message.
+- restic's cache is an `emptyDir` (`/cache`), gone with the pod.
 
-Restore, with the same repository and password:
+**What is left out.** The copy is taken while the registry runs, so the server's
+working files are excluded. None of them is part of a pack:
+
+| Excluded | What it is |
+| --- | --- |
+| `<storage>/_staging` | Uploads in flight. Entries are renamed away while restic reads them. |
+| `<storage>/.registry.lock` | The server's lock on the directory. |
+| `.*.tmp-*`, `.tmp-*` (any depth) | A version or index being written (`.2.0.0.tmp-123`, `.index.json.tmp-123`), renamed into place when complete. |
+| `.write-probe-*` (any depth) | The readiness check's probe file. |
+
+`backup.extraExcludes` adds patterns of your own.
+
+**Unreadable files.** restic exits 3 when it saved a snapshot but could not read
+some files. By default that fails the run (`backup.failOnUnreadableFiles: true`),
+so it is retried and noticed. Set it to `false` to accept such a snapshot with a
+warning in the job's log.
+
+### Restore
+
+A restore has to leave the directory holding **exactly** what the snapshot
+holds. Files that are newer than the snapshot — a pack published after it, a
+half-written upload — must not survive next to the restored index, so either
+restore into an empty directory or let restic delete what the snapshot doesn't
+have.
+
+Stop the registry, then work in a pod that mounts the claim `<release>-data` at
+`/var/lib/mockly-registry`, runs as user `65532`, and has `RESTIC_REPOSITORY` and
+`RESTIC_PASSWORD` set (the restic image the backup uses will do). `<host>` is
+`backup.host`, by default the release name.
 
 ```bash
 helm upgrade <release> ... --set replicaCount=0        # stop the registry
-# in a pod that mounts the claim <release>-data at /var/lib/mockly-registry:
-restic restore latest --tag mockly-registry --target /
+
+# Which snapshot? `latest` below can be replaced by a snapshot id from this list.
+restic snapshots --tag mockly-registry --host <host>
+```
+
+Either into an emptied directory:
+
+```bash
+find /var/lib/mockly-registry/data -mindepth 1 -delete
+restic restore latest --tag mockly-registry --host <host> --target /
+```
+
+or in place, deleting whatever the snapshot does not contain (look first):
+
+```bash
+restic restore latest:/var/lib/mockly-registry/data --tag mockly-registry --host <host> \
+  --target /var/lib/mockly-registry/data --delete --dry-run -vv
+restic restore latest:/var/lib/mockly-registry/data --tag mockly-registry --host <host> \
+  --target /var/lib/mockly-registry/data --delete
+```
+
+Then start it again:
+
+```bash
 helm upgrade <release> ... --set replicaCount=1
 ```
 
-restic restores the files to the path they were backed up from
-(`/var/lib/mockly-registry/data`).
+The first form restores the files to the path they were backed up from
+(`/var/lib/mockly-registry/data`, or `persistence.mountPath`/`subDirectory` if
+you changed them). In the second form `--delete` is only safe because both the
+snapshot path and the target name the storage directory: with `--target /` it
+would apply to the whole filesystem. The server recreates `_staging` and its
+lock when it starts.
 
 ## Values
 
@@ -205,8 +274,8 @@ restic restores the files to the path they were backed up from
 | `nameOverride` | `""` | Overrides the chart name in the `app.kubernetes.io/name` label. |
 | `fullnameOverride` | `""` | Name of every resource. Default: the release name. |
 | `image.repository` | `ghcr.io/dever-labs/mockly` | The Mockly image. |
-| `image.tag` | `""` | Plain semver without `v`. Empty: the chart's `appVersion`. |
-| `image.digest` | `""` | Optional `sha256:...`; the image is then `repository:tag@digest`. |
+| `image.tag` | `""` | Plain semver without `v`. Empty: the chart's `appVersion`. A chart from a git checkout (appVersion `0.0.0`) needs this or `image.digest`. |
+| `image.digest` | `""` | Optional `sha256:...`; the image is then `repository:tag@digest` (`repository@digest` when there is no tag). |
 | `image.pullPolicy` | `IfNotPresent` | |
 | `imagePullSecrets` | `[]` | Pull secrets for the registry, backup and test pods. |
 | `replicaCount` | `1` | `0` or `1`. More is refused. |
@@ -270,6 +339,8 @@ restic restores the files to the path they were backed up from
 | `podSecurityContext` | restricted, user/group/fsGroup `65532` | Pod security context. |
 | `containerSecurityContext` | no privilege escalation, read-only root, all capabilities dropped | Container security context. |
 | `resources` | requests `50m` / `128Mi`, limit `512Mi` memory | No CPU limit. |
+| `goMemLimit.enabled` | `true` | Set `GOMEMLIMIT` on the registry from `resources.limits.memory`. Nothing is set without a memory limit, or when `extraEnv` sets `GOMEMLIMIT`. |
+| `goMemLimit.percent` | `90` | Share of the memory limit, 1-100. Computed in bytes for limits written as a plain number or with `k`, `M`, `G`, `T`, `Ki`, `Mi`, `Gi`, `Ti`; for any other notation the limit itself is passed through the downward API (100%). |
 | `probes.startup` | `/healthz`, every 2s, 30 failures | `path`, `periodSeconds`, `timeoutSeconds`, `failureThreshold`. |
 | `probes.liveness` | `/healthz`, every 10s, 6 failures | Same fields. |
 | `probes.readiness` | `/readyz`, every 5s, 3 failures | Same fields. Also what `helm test` requests. |
@@ -291,8 +362,13 @@ restic restores the files to the path they were backed up from
 | `backup.enabled` | `false` | Create the restic CronJob. Needs `persistence.enabled`. |
 | `backup.schedule` | `17 3 * * *` | Cron schedule. |
 | `backup.timeZone` | `""` | IANA time zone of the schedule. Empty: the cluster's. |
+| `backup.startingDeadlineSeconds` | `3600` | A run not started within this of its scheduled time is skipped. |
+| `backup.activeDeadlineSeconds` | `3600` | A run is ended and counted as failed after this long, Pending or running, so it can't block later runs. |
 | `backup.existingSecret` | `""` | Secret with `RESTIC_REPOSITORY` and `RESTIC_PASSWORD`. Required when enabled. |
 | `backup.host` | `""` | restic `--host`. Default: the release name. |
+| `backup.extraExcludes` | `[]` | Extra restic `--exclude` patterns, after the built-in ones. No single quotes or line breaks. |
+| `backup.failOnUnreadableFiles` | `true` | Fail the run when restic exits 3 (snapshot saved, some files unreadable). `false`: succeed with a warning. |
+| `backup.cacheSizeLimit` | `""` | Size limit of the cache `emptyDir`. Empty: none. |
 | `backup.image.repository` | `docker.io/restic/restic` | |
 | `backup.image.tag` | `0.20.0` | |
 | `backup.image.digest` | `sha256:93999df8…` | Pins the image. |
@@ -322,9 +398,12 @@ make helm-check        # scripts/helm-check.sh
 
 lints the chart with every file in `ci/`, validates the rendered manifests with
 [kubeconform](https://github.com/yannh/kubeconform) when it is installed, checks
-that the guards refuse what they should, and checks the release contract (with
-`image.tag` unset the chart runs `ghcr.io/dever-labs/mockly:<appVersion>`). CI
-runs the same script on every pull request.
+that the guards refuse what they should, and checks the release contract (a
+packaged chart with `image.tag` unset runs `ghcr.io/dever-labs/mockly:<appVersion>`,
+and the chart as it is in git refuses to render without an image version). CI
+runs the same script on every pull request and before a release is published.
+The values files in `ci/` name an `image.tag` for that reason.
 
-`version` in `Chart.yaml` is bumped by release-please; `appVersion` is a
+`version` in `Chart.yaml` is bumped by release-please (the line marked
+`# x-release-please-version`; keep the marker on it); `appVersion` is a
 placeholder that the release pipeline overrides when it packages the chart.

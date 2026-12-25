@@ -246,7 +246,8 @@ The values that matter most:
 | `httpRoute.enabled`, `.host`, `.gateway.name` | `false` | Expose the registry through an existing Gateway, with TLS terminated there. |
 | `httpRoute.requestTimeout` | `300s` | Request timeout on the route, sized for 64 MiB uploads. |
 | `backup.enabled`, `.existingSecret` | `false` | The backup CronJob (below). |
-| `image.tag` | chart `appVersion` | Run a different Mockly version than the chart's. |
+| `image.tag` | chart `appVersion` | Run a different Mockly version than the chart's. Required (or `image.digest`) when installing the chart from a git checkout. |
+| `goMemLimit.enabled`, `.percent` | `true`, `90` | Sets `GOMEMLIMIT` to that share of `resources.limits.memory`, so Go's garbage collector works harder before the container is OOM-killed. |
 | `registry.extraConfig` | `{}` | Extra `registry.yaml` keys merged over the generated file. |
 
 The complete list, with every default, is in the
@@ -289,19 +290,29 @@ repository's backend needs).
 
 - It runs daily (`backup.schedule`, default `17 3 * * *`), on the same node as
   the registry pod, mounting the volume read-only — a `ReadWriteOnce` volume
-  cannot be mounted from two nodes. While the registry is scaled to zero the
-  job stays pending.
+  cannot be mounted from two nodes.
+- While the registry is scaled to zero, or until the Secret exists, a run's pod
+  is Pending. The run is ended after `backup.activeDeadlineSeconds` (default
+  one hour) and counted as failed, so it never blocks the next one.
+- The server's working files are left out: the `_staging` directory of uploads
+  in flight, `.registry.lock`, and the temporary entries `.*.tmp-*`, `.tmp-*`
+  and `.write-probe-*`. `backup.extraExcludes` adds patterns.
 - Snapshots are tagged `mockly-registry`, with `backup.host` as the restic
   host (default: the release name).
 - It only adds snapshots; it never runs `restic forget` or `prune`. Expire old
   snapshots where the repository lives.
+- The repository is created on the first run only when restic reports there is
+  none; any other error (wrong password, unreachable store) fails the run.
 
-Restore, with the same repository and password:
+Restore, with the same repository and password. The directory must end up
+holding exactly what the snapshot holds, so restore into an emptied directory
+(or use the in-place `--delete` form in the chart README):
 
 ```sh
 helm upgrade <release> ... --set replicaCount=0        # stop the registry
 # in a pod that mounts the claim <release>-data at /var/lib/mockly-registry:
-restic restore latest --tag mockly-registry --target /
+find /var/lib/mockly-registry/data -mindepth 1 -delete
+restic restore latest --tag mockly-registry --host <backup.host> --target /
 helm upgrade <release> ... --set replicaCount=1
 ```
 

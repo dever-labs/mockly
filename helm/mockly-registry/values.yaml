@@ -14,8 +14,9 @@ image:
   # The one Mockly image; the chart runs it with `registry serve` as arguments.
   repository: ghcr.io/dever-labs/mockly
   # Plain semver, without "v" (0.18.0). Empty: the chart's appVersion, which is
-  # the release the chart was published with.
-  tag: ""
+  # the release the chart was published with. A chart taken from a git checkout
+  # has no such release (appVersion 0.0.0) and refuses to render until this or
+  # `digest` is set.
   # Optional sha256:... digest. The image is then referenced as
   # repository:tag@digest, so the tag stays readable and the digest decides.
   digest: ""
@@ -184,6 +185,21 @@ resources:
   limits:
     memory: 512Mi
 
+# GOMEMLIMIT for the registry, set from resources.limits.memory. It is a soft
+# limit for the Go runtime: as the heap nears it the garbage collector works
+# harder, which is cheaper than the kernel OOM-killing the container when a few
+# large uploads are validated at once. It does not cap memory; the container
+# limit still does.
+#   percent: share of the memory limit, 1-100. 90 leaves room for what the Go
+#            heap doesn't count (stacks, the runtime, kernel accounting).
+# For limits written as a plain number or with k, M, G, T, Ki, Mi, Gi or Ti the
+# chart computes the value in bytes. For any other notation it passes the limit
+# itself through the downward API (so 100%, whatever percent says). Nothing is
+# set without a memory limit, or when extraEnv sets GOMEMLIMIT.
+goMemLimit:
+  enabled: true
+  percent: 90
+
 # Paths and timing of the probes, all on the API port.
 # /healthz: the process is up. /readyz: the storage directory is writable.
 probes:
@@ -233,11 +249,34 @@ backup:
   schedule: "17 3 * * *"
   # IANA time zone for the schedule. Empty: the cluster's (usually UTC).
   timeZone: ""
+  # A run that could not be started within this many seconds of its scheduled
+  # time is skipped rather than started late.
+  startingDeadlineSeconds: 3600
+  # A run is ended, and counted as failed, this many seconds after it was
+  # created, whether its pod runs or is still Pending. The job can only be
+  # scheduled next to the registry pod and needs existingSecret, so without this
+  # a run created while the registry is scaled to zero, or before the Secret
+  # exists, would wait forever and (concurrencyPolicy: Forbid) block every later
+  # run. Raise it if a first backup of a large store needs longer.
+  activeDeadlineSeconds: 3600
   # Existing Secret with RESTIC_REPOSITORY and RESTIC_PASSWORD (and whatever else
   # the repository's backend needs, e.g. AWS_ACCESS_KEY_ID). Required when enabled.
   existingSecret: ""
   # restic's --host for the snapshots. Default: the release name.
   host: ""
+  # The server's working files are never backed up (templates/backup-cronjob.yaml):
+  # the _staging directory of uploads in flight, .registry.lock, and the temporary
+  # entries .*.tmp-*, .tmp-* and .write-probe-*. They change or vanish while
+  # restic reads them, and a restore must not bring them back. Extra restic
+  # --exclude patterns go here (no single quotes or line breaks in a pattern).
+  extraExcludes: []
+  # restic exits 3 when it could not read some files and saved the rest. On a
+  # tree that is being written that can happen now and then.
+  #   true:  the run fails (and is retried, then reported by whatever watches the job)
+  #   false: the snapshot is kept and the run succeeds with a warning in its log
+  failOnUnreadableFiles: true
+  # Size limit of the emptyDir that holds restic's cache. Empty: none.
+  cacheSizeLimit: ""
   image:
     repository: docker.io/restic/restic
     tag: "0.20.0"

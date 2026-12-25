@@ -1,0 +1,22 @@
+# ZAP baseline rules (zap-baseline.py -c). Tab-separated: id, action, name.
+# Unlisted rules are WARN: reported, not blocking. FAIL is meant only for checks
+# the site passes today, so that a failure is a regression. IGNORE needs a reason.
+# The scan is anonymous.
+#
+# This is dever-labs/devhub's list, not yet tuned to the pack registry
+# (https://mockly-packs.dever.dk): run Actions -> DAST against prod once it is
+# deployed, and for every FAIL-NEW either fix the server (usually a missing
+# header) or set that rule to WARN here. Until then the post-release scan in
+# deploy.yml is non-blocking.
+# Rule ids: https://www.zaproxy.org/docs/alerts/
+10010	FAIL	Cookie No HttpOnly Flag
+10011	FAIL	Cookie Without Secure Flag
+10054	FAIL	Cookie without SameSite Attribute
+10017	FAIL	Cross-Domain JavaScript Source File Inclusion
+10020	FAIL	Missing Anti-clickjacking Header
+10021	FAIL	X-Content-Type-Options Header Missing
+10035	FAIL	Strict-Transport-Security Header Not Set
+10036	FAIL	Server Leaks Version Information via "Server" HTTP Response Header Field
+10037	FAIL	Server Leaks Information via "X-Powered-By" HTTP Response Header Field(s)
+10038	FAIL	Content Security Policy (CSP) Header Not Set
+10098	FAIL	Cross-Domain Misconfiguration

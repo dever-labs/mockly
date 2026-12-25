@@ -1,0 +1,162 @@
+name: DAST
+
+# OWASP ZAP baseline scan: spiders the running site for a couple of minutes and
+# checks the responses passively (headers, cookies, CORS, information leaks).
+# It sends no attack traffic, so it is safe against prod.
+#
+# Rules are in .zap/rules.tsv. FAIL rules fail the job; everything else is
+# reported as a warning in the job summary and the uploaded report.
+#
+# The target is in .zap/targets.json: the pack registry's prod URL. Mockly has no
+# staging environment, so unlike dever-labs/devhub's dast.yml (which this is a
+# copy of) there is no staging scan, no weekly schedule and no pull-request run.
+#
+# Runs:
+#   - from deploy.yml after a release, against prod, with non-blocking set: the
+#     result is reported but never fails the release run
+#   - by hand (Actions -> DAST -> Run workflow) against prod or any https URL
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: URL to scan (https). Default prod from .zap/targets.json
+        required: false
+        type: string
+      non-blocking:
+        description: Report FAIL rules and scan errors without failing the job
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      target:
+        description: URL to scan (https). Empty for prod from .zap/targets.json
+        required: false
+        type: string
+      non-blocking:
+        description: Report FAIL rules and scan errors without failing the job
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # The given target, otherwise prod.
+  targets:
+    name: Targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .zap/targets.json
+          sparse-checkout-cone-mode: false
+
+      - name: Pick targets
+        id: targets
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TARGET}" ]; then
+            matrix=$(jq -cn --arg t "${TARGET}" '[$t]')
+          else
+            matrix=$(jq -c '[.prod]' .zap/targets.json)
+          fi
+          # Fail closed: every target must be an https URL, none may be missing.
+          jq -e 'length > 0 and all(type == "string" and test("^https://[^/\\s]+(/\\S*)?\\z"))' \
+            <<<"${matrix}" >/dev/null \
+            || { echo "::error::targets must be https URLs (.zap/targets.json: prod); got ${matrix}"; exit 1; }
+          echo "Targets: ${matrix}"
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+  baseline:
+    name: ZAP baseline
+    needs: [targets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    env:
+      # ghcr.io/zaproxy/zaproxy:stable, pinned. Bump with the digest of a newer stable.
+      ZAP_IMAGE: ghcr.io/zaproxy/zaproxy@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan
+        id: scan
+        shell: bash
+        # Non-blocking runs still show the failure on this step and in the summary.
+        continue-on-error: ${{ inputs.non-blocking }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "${TARGET}" in
+            https://*) ;;
+            *) echo "::error::target must be an https URL"; exit 1 ;;
+          esac
+          mkdir -p zap-out
+          cp .zap/rules.tsv zap-out/rules.tsv
+          chmod -R a+w zap-out
+          # -I: warnings don't fail the scan, FAIL rules still do (exit 1).
+          # Exit 3 means ZAP itself failed (target unreachable and the like):
+          # retry once, so a blip doesn't fail the scan.
+          set +e
+          for attempt in 1 2; do
+            docker run --rm -v "${PWD}/zap-out:/zap/wrk:rw" "${ZAP_IMAGE}" \
+              zap-baseline.py -t "${TARGET}" -c rules.tsv -m 2 -I \
+                -J report.json -w report.md -r report.html 2>&1 | tee zap-out/console.txt
+            code=${PIPESTATUS[0]}
+            [ "${code}" -le 2 ] && break
+            [ "${attempt}" = 1 ] && echo "ZAP exited ${code}; retrying in 60s" && sleep 60
+          done
+          set -e
+          host=${TARGET#https://}; host=${host%%/*}
+          echo "artifact=zap-${host//[^A-Za-z0-9.-]/_}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          {
+            echo "## ZAP baseline: ${TARGET}"
+            echo
+            # Per-rule lines look like "WARN-NEW: <name> [10063] x 3"; the last
+            # line is the totals ("FAIL-NEW: 0 FAIL-INPROG: 0 WARN-NEW: 4 ...").
+            if grep -qE '^FAIL-(NEW|INPROG): .*\[[0-9]+\]' zap-out/console.txt; then
+              echo "### Failures"; echo; echo '```'
+              grep -E '^FAIL-(NEW|INPROG): .*\[[0-9]+\]' zap-out/console.txt
+              echo '```'
+            fi
+            echo "### Warnings"; echo; echo '```'
+            grep -E '^WARN-(NEW|INPROG): .*\[[0-9]+\]' zap-out/console.txt || echo "none"
+            echo '```'
+            echo
+            grep -E '^FAIL-NEW: [0-9]+' zap-out/console.txt | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "${code}" in
+            0) echo "No FAIL rules triggered." ;;
+            1) echo "::error::ZAP FAIL rules triggered on ${TARGET}; see the job summary."; exit 1 ;;
+            *) echo "::error::ZAP did not complete (exit ${code})."; exit 1 ;;
+          esac
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.scan.outputs.artifact || format('zap-{0}', strategy.job-index) }}
+          path: |
+            zap-out/report.*
+            zap-out/console.txt
+          if-no-files-found: ignore
+          retention-days: 30

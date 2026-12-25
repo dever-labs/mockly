@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -258,6 +257,19 @@ func writeFileSync(path string, data []byte) error {
 	return f.Close()
 }
 
+// syncFile fsyncs an existing file.
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // callers pass their own files
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil && !errors.Is(err, errors.ErrUnsupported) && !errors.Is(err, syscall.EINVAL) {
+		f.Close() //nolint:errcheck,gosec // already failing
+		return err
+	}
+	return f.Close()
+}
+
 // syncDir fsyncs a directory, making the creations and renames inside it
 // durable. Platforms and filesystems that can't fsync a directory are not an
 // error: there is nothing more to be done there.
@@ -288,7 +300,7 @@ func removeStaleTemps(dir string) {
 		return
 	}
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), ".") || !strings.Contains(e.Name(), tempMarker) {
+		if !isTempName(e.Name()) {
 			continue
 		}
 		fi, err := e.Info()

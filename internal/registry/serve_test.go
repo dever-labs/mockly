@@ -103,14 +103,6 @@ func (s *served) get(path string) (*http.Response, []byte) {
 	return resp, body
 }
 
-// metric returns the value of the metrics line starting with series, or -1
-// if there is none.
-func (s *served) metric(series string) float64 {
-	s.t.Helper()
-	_, body := s.get("/metrics")
-	return metricValue(string(body), series)
-}
-
 // metricValue finds "series value" in a Prometheus text exposition.
 func metricValue(exposition, series string) float64 {
 	for _, line := range strings.Split(exposition, "\n") {
@@ -131,18 +123,6 @@ func (s *served) ref(str string) pack.Reference {
 		s.t.Fatal(err)
 	}
 	return r
-}
-
-// publish publishes a freshly built pack as ref with the admin token.
-func (s *served) publish(refStr, body string) pack.Reference {
-	s.t.Helper()
-	ref := s.ref(refStr)
-	c := pack.NewClient()
-	c.Token = func(context.Context, string) (string, error) { return adminToken, nil }
-	if _, _, err := c.Publish(context.Background(), ref, buildPack(s.t, ref, body, "d")); err != nil {
-		s.t.Fatalf("publish %s: %v", refStr, err)
-	}
-	return ref
 }
 
 // wait returns Serve's result (once: later calls get nil at cleanup).

@@ -185,7 +185,7 @@ registry.yaml, so the config never holds a usable credential.`,
 			}
 			tok := "mkr_" + hex.EncodeToString(raw)
 			sum := sha256.Sum256([]byte(tok))
-			fmt.Fprintf(cmd.OutOrStdout(), "token:  %s\nsha256: %s\n", tok, hex.EncodeToString(sum[:]))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "token:  %s\nsha256: %s\n", tok, hex.EncodeToString(sum[:]))
 			return nil
 		},
 	}

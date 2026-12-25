@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -236,7 +237,7 @@ func (l *mockList[T]) decode(r *http.Request) (T, readOnlyInput, error) {
 // validate applies the rules on an entry received from a client.
 func (l *mockList[T]) validate(m *T, ro readOnlyInput) error {
 	if l.sourceOf(m) != "" {
-		return fmt.Errorf(sourceNotSettable)
+		return errors.New(sourceNotSettable)
 	}
 	if l.check != nil {
 		if err := l.check(m); err != nil {

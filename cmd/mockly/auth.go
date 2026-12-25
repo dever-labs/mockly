@@ -124,7 +124,7 @@ Examples:
 			var status *pack.StatusError
 			switch {
 			case errors.Is(err, pack.ErrNoWhoAmI):
-				fmt.Fprintf(out, "Note: %s can't verify tokens; storing it unchecked.\n", host)
+				_, _ = fmt.Fprintf(out, "Note: %s can't verify tokens; storing it unchecked.\n", host)
 			case errors.As(err, &status) && status.Status == http.StatusUnauthorized:
 				return fmt.Errorf("not logged in: %s rejected by %s (%s)", what, host, status.Detail)
 			case err != nil:
@@ -138,15 +138,15 @@ Examples:
 				return sessionStoreError(err)
 			}
 			if id != nil {
-				fmt.Fprintf(out, "Logged in to %s as %s\n", host, id.Name)
+				_, _ = fmt.Fprintf(out, "Logged in to %s as %s\n", host, id.Name)
 				if len(id.Publish) > 0 {
-					fmt.Fprintf(out, "  may publish to: %s\n", strings.Join(id.Publish, ", "))
+					_, _ = fmt.Fprintf(out, "  may publish to: %s\n", strings.Join(id.Publish, ", "))
 				}
 			} else {
-				fmt.Fprintf(out, "Stored credential for %s\n", host)
+				_, _ = fmt.Fprintf(out, "Stored credential for %s\n", host)
 			}
 			if pack.TokenFromEnv(host) != "" {
-				fmt.Fprintf(out, "Note: %s is set and takes precedence over this session.\n", pack.TokenEnvVar(host))
+				_, _ = fmt.Fprintf(out, "Note: %s is set and takes precedence over this session.\n", pack.TokenEnvVar(host))
 			}
 			return nil
 		},
@@ -178,9 +178,9 @@ func authLogoutCmd() *cobra.Command {
 			if !had {
 				return fmt.Errorf("not logged in to %s", host)
 			}
-			fmt.Fprintf(out, "Logged out of %s\n", host)
+			_, _ = fmt.Fprintf(out, "Logged out of %s\n", host)
 			if pack.TokenFromEnv(host) != "" {
-				fmt.Fprintf(out, "Note: %s is still set and will keep being used.\n", pack.TokenEnvVar(host))
+				_, _ = fmt.Fprintf(out, "Note: %s is still set and will keep being used.\n", pack.TokenEnvVar(host))
 			}
 			return nil
 		},
@@ -278,34 +278,34 @@ Exit status:
 			creds, strays := credentials(sessions, os.Environ())
 			for _, name := range strays {
 				if host, envVar, ok := pack.GuessTokenEnvHost(name); ok {
-					fmt.Fprintf(out, "%s is set but does not name a registry host, so mockly ignores it; the variable for host %s is %s\n", name, host, envVar)
+					_, _ = fmt.Fprintf(out, "%s is set but does not name a registry host, so mockly ignores it; the variable for host %s is %s\n", name, host, envVar)
 					continue
 				}
-				fmt.Fprintf(out, "%s is set but does not name a registry host, so mockly ignores it\n  (the variable for a host is %s<HOST> with \".\" as \"_\", \"-\" as \"__\" and \":\" as \"___\")\n", name, "MOCKLY_REGISTRY_TOKEN_")
+				_, _ = fmt.Fprintf(out, "%s is set but does not name a registry host, so mockly ignores it\n  (the variable for a host is %s<HOST> with \".\" as \"_\", \"-\" as \"__\" and \":\" as \"___\")\n", name, "MOCKLY_REGISTRY_TOKEN_")
 			}
 			if len(creds) == 0 {
-				fmt.Fprintln(out, "Not logged in to any registry.")
+				_, _ = fmt.Fprintln(out, "Not logged in to any registry.")
 				return nil
 			}
 			client := pack.NewClient()
 			rejected, unchecked := 0, 0
 			for _, c := range creds {
-				fmt.Fprintln(out, c.host)
+				_, _ = fmt.Fprintln(out, c.host)
 				kind := ""
 				if c.session != nil {
 					kind = "token"
 					if c.session.CredentialHelper != "" {
 						kind = "credential helper " + c.session.CredentialHelper
 					}
-					fmt.Fprintf(out, "  %s, stored %s\n", kind, c.session.CreatedAt.Format(time.DateOnly))
+					_, _ = fmt.Fprintf(out, "  %s, stored %s\n", kind, c.session.CreatedAt.Format(time.DateOnly))
 				}
 				checked := "stored " + kind
 				if c.envVar != "" {
 					checked = c.envVar
 					if c.session != nil {
-						fmt.Fprintf(out, "  overridden by %s — that is the credential mockly uses and the one checked here\n", c.envVar)
+						_, _ = fmt.Fprintf(out, "  overridden by %s — that is the credential mockly uses and the one checked here\n", c.envVar)
 					} else {
-						fmt.Fprintf(out, "  token from the environment (%s)\n", c.envVar)
+						_, _ = fmt.Fprintf(out, "  token from the environment (%s)\n", c.envVar)
 					}
 				}
 				if offline {
@@ -329,15 +329,15 @@ Exit status:
 				var status *pack.StatusError
 				switch {
 				case errors.Is(err, pack.ErrNoWhoAmI):
-					fmt.Fprintln(out, "  can't be checked (registry has no whoami endpoint)")
+					_, _ = fmt.Fprintln(out, "  can't be checked (registry has no whoami endpoint)")
 				case errors.As(err, &status) && status.Status == http.StatusUnauthorized:
 					rejected++
-					fmt.Fprintf(out, "  ✗ %s rejected by %s (%s)\n", checked, c.host, status.Detail)
+					_, _ = fmt.Fprintf(out, "  ✗ %s rejected by %s (%s)\n", checked, c.host, status.Detail)
 				case err != nil:
 					unchecked++
-					fmt.Fprintf(out, "  ? %s could not be checked: %v\n", checked, err)
+					_, _ = fmt.Fprintf(out, "  ? %s could not be checked: %v\n", checked, err)
 				default:
-					fmt.Fprintf(out, "  ✓ %s is valid, as %s\n", checked, id.Name)
+					_, _ = fmt.Fprintf(out, "  ✓ %s is valid, as %s\n", checked, id.Name)
 				}
 			}
 			switch {

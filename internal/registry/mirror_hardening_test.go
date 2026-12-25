@@ -569,7 +569,7 @@ func TestMirrorRejectsInconsistentUpstreams(t *testing.T) {
 			case "/v1/packs/team/api/1.0.0/pack.tar.gz":
 				w.Write(other) //nolint:errcheck,gosec
 			case "/v1/packs/team/api/index.json":
-				fmt.Fprintf(w, `{"schema_version":1,"name":"team/api","latest":"1.0.0","versions":[{"tag":"1.0.0","published_at":"2026-01-01T00:00:00Z","sha256":%q}]}`, hexSHA256(string(other)))
+				_, _ = fmt.Fprintf(w, `{"schema_version":1,"name":"team/api","latest":"1.0.0","versions":[{"tag":"1.0.0","published_at":"2026-01-01T00:00:00Z","sha256":%q}]}`, hexSHA256(string(other)))
 			default:
 				return false
 			}

@@ -104,8 +104,8 @@ func removeDeadSnapshots(root string) {
 		if err != nil {
 			continue // in use, or already being cleared away
 		}
-		os.RemoveAll(filepath.Join(root, id)) //nolint:errcheck,gosec // best-effort
-		releaseSnapshotLock(lock, lockPath)
+		os.RemoveAll(filepath.Join(root, id))   //nolint:errcheck,gosec // best-effort
+		_ = releaseSnapshotLock(lock, lockPath) // best-effort, like the removal
 	}
 }
 

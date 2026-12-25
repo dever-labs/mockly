@@ -471,7 +471,7 @@ func printPackSummary(w io.Writer, merged *pack.MergeResult) {
 		return
 	}
 	for _, p := range merged.Packs {
-		fmt.Fprintf(w, "→ Pack              %s\n", p)
+		_, _ = fmt.Fprintf(w, "→ Pack              %s\n", p)
 	}
 }
 

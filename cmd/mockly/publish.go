@@ -84,15 +84,15 @@ Examples:
 				return err
 			}
 			if created {
-				fmt.Fprintf(out, "Published %s\n", ref)
+				_, _ = fmt.Fprintf(out, "Published %s\n", ref)
 			} else {
-				fmt.Fprintf(out, "%s was already published with identical content — nothing to do\n", ref)
+				_, _ = fmt.Fprintf(out, "%s was already published with identical content — nothing to do\n", ref)
 			}
 			if m.Tarball != nil {
-				fmt.Fprintf(out, "  digest: sha256:%s\n", m.Tarball.SHA256)
-				fmt.Fprintf(out, "  size:   %d bytes\n", m.Tarball.SizeBytes)
+				_, _ = fmt.Fprintf(out, "  digest: sha256:%s\n", m.Tarball.SHA256)
+				_, _ = fmt.Fprintf(out, "  size:   %d bytes\n", m.Tarball.SizeBytes)
 			}
-			fmt.Fprintf(out, "\nUse it from mockly.yaml:\n\npacks:\n  - ref: %s\n", ref)
+			_, _ = fmt.Fprintf(out, "\nUse it from mockly.yaml:\n\npacks:\n  - ref: %s\n", ref)
 			return nil
 		},
 	}
@@ -189,7 +189,7 @@ func publishInput(arg, tag string, out io.Writer) (pack.Reference, string, func(
 		cleanup()
 		return fail(err)
 	}
-	fmt.Fprintf(out, "Built %s (%d file(s))\n", ref, len(res.Files))
+	_, _ = fmt.Fprintf(out, "Built %s (%d file(s))\n", ref, len(res.Files))
 	return ref, res.TarballPath, cleanup, nil
 }
 

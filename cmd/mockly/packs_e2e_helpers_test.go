@@ -95,13 +95,6 @@ func listenUnreserved(t *testing.T) net.Listener {
 	}
 }
 
-// e2eFixture is newPackFixture for a config written with fmt verbs
-// ("%[1]d" for a port).
-func e2eFixture(t *testing.T, format string, args ...any) *packFixture {
-	t.Helper()
-	return newPackFixture(t, fmt.Sprintf(format, args...))
-}
-
 // build runs `mockly pack`'s build on a pack source whose entrypoint is the
 // given mockly.yaml, and returns its error.
 func (f *packFixture) build(nameTag, mocklyYAML string) error {

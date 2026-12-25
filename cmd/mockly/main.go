@@ -62,13 +62,13 @@ func run(args []string, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(stderr, "Error:", err)
+	_, _ = fmt.Fprintln(stderr, "Error:", err)
 	var usage *usageError
 	if errors.As(err, &usage) {
-		fmt.Fprintf(stderr, "\n%s", usage.cmd.UsageString())
+		_, _ = fmt.Fprintf(stderr, "\n%s", usage.cmd.UsageString())
 	} else if _, _, findErr := root.Find(args); findErr != nil {
 		// No command was run: args name one that does not exist.
-		fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", root.CommandPath())
+		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", root.CommandPath())
 	}
 	var coded *exitCodeError
 	if errors.As(err, &coded) {

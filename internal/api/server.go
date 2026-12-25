@@ -3,6 +3,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -632,7 +633,7 @@ func decodeScenario(r *http.Request) (config.Scenario, error) {
 		return sc, err
 	}
 	if sc.Source != "" {
-		return sc, fmt.Errorf(sourceNotSettable)
+		return sc, errors.New(sourceNotSettable)
 	}
 	return sc, nil
 }

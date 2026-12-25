@@ -253,7 +253,8 @@ err = server.DeleteState("retry-count")
 A mock from a [mock pack](../packs/using-packs.md) is addressed by its id together with the pack's `host/namespace/name` (without a version), which the client sends as the [management API](../reference/management-api.md#call-verification-http)'s `?pack=`. Leave the pack out and the call addresses the local config's mock, as before; log entries carry `matched_source`, the pack the matched mock came from.
 
 ```go
-calls, err := server.GetCalls("get-orders", mocklydriver.InPack("registry.example.com/acme/payments"))
+const pack = "registry.example.com/acme/payments"
+calls, err := server.GetCalls("get-orders", mocklydriver.InPack(pack))
 _, err = server.WaitForCalls("get-orders", 1, 5*time.Second, mocklydriver.InPack(pack))
 err = server.ClearCalls("get-orders", mocklydriver.InPack(pack))
 logs, err := server.GetLogs("get-orders", mocklydriver.InPack(pack)) // logs[0].MatchedSource == pack

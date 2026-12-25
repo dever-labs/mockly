@@ -385,3 +385,72 @@ func reloadedWithOtherCert(t *testing.T, cfg *loadedConfig) *config.Config {
 	c.Protocols.HTTP = &h
 	return &c
 }
+
+// tlsOwnServerFixture is a project with a local GraphQL server and a pack
+// whose GraphQL block, on a port of its own, serves over TLS from a cert
+// and key bundled in the pack: the pack's own server (Config.PackServers).
+func tlsOwnServerFixture(t *testing.T) *packFixture {
+	t.Helper()
+	f := newPackFixture(t, "protocols:\n  graphql:\n    enabled: true\n    port: 4000\n    mocks:\n      - id: local\n        operation_name: Local\n        response: {data: {ok: true}}\npacks:\n  - ref: HOST/team/gqltls:1.0.0\n")
+	f.publishFiles("team/gqltls:1.0.0", map[string]string{
+		"mockly.yaml": "protocols:\n  graphql:\n    enabled: true\n    port: 4443\n    tls: {enabled: true, cert_file: certs/c.pem, key_file: certs/k.pem}\n    mocks:\n      - id: p\n        operation_name: P\n        response: {data: {ok: true}}\n",
+		"certs/c.pem": "cert",
+		"certs/k.pem": "key",
+	})
+	f.mustRun(fetchCmd)
+	return f
+}
+
+// frozenReloadNeedsNoRestart loads f twice, frozen (two snapshots), and
+// requires the second load to be applicable to an instance serving the
+// first.
+func frozenReloadNeedsNoRestart(t *testing.T, f *packFixture) {
+	t.Helper()
+	running, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer running.Close() //nolint:errcheck // test
+	reloaded, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close() //nolint:errcheck // test
+	if len(running.PackServers) != 1 || running.PackServers[0].Protocols.GraphQL == nil {
+		t.Fatalf("fixture: the pack's GraphQL is not its own server: %+v", running.PackServers)
+	}
+	a, b := running.PackServers[0].Protocols.GraphQL.TLS.CertFile, reloaded.PackServers[0].Protocols.GraphQL.TLS.CertFile
+	if a == b {
+		t.Fatalf("fixture: both loads serve the cert from %s; the test needs two snapshots", a)
+	}
+	if why := restartNeeded(running.Config, reloaded.Config); why != "" {
+		t.Fatalf("a frozen reload of a pack's own TLS server needs a restart: %s", why)
+	}
+}
+
+// TestFrozenReloadOfAPackOwnTLSServerIsNotARestart: the settings of a
+// pack's own server are recorded as one value holding JSON-encoded
+// settings, so a snapshot path in its TLS cert/key was encoded twice and
+// escaped past the snapshot pattern: every frozen reload of such a config
+// was refused as a restart.
+func TestFrozenReloadOfAPackOwnTLSServerIsNotARestart(t *testing.T) {
+	frozenReloadNeedsNoRestart(t, tlsOwnServerFixture(t))
+}
+
+// TestFrozenReloadWithACacheRootNeedingJSONEscapes: a cache root with a
+// character JSON escapes ("&" is written &) still has its snapshot
+// paths recognised, for the pack's own server and for a protocol block the
+// pack shares.
+func TestFrozenReloadWithACacheRootNeedingJSONEscapes(t *testing.T) {
+	f := tlsOwnServerFixture(t)
+	root, err := pack.CacheRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "a&b <c>")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MOCKLY_CACHE_DIR", moved)
+	frozenReloadNeedsNoRestart(t, f)
+}

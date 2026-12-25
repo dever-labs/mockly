@@ -210,16 +210,9 @@ func appliedByReload(path string) bool {
 // A path into a pack's private snapshot (--frozen-lockfile: a TLS cert/key
 // rewritten to its absolute path in the pack) is recorded by the pack
 // content it names rather than by where that copy happens to be, since
-// every load makes a new copy: see snapshotPath.
+// every load makes a new copy: see settingValue.
 func serverSettings(cfg *config.Config) map[string]string {
 	out := map[string]string{}
-	defer func() {
-		if re := snapshotPath(); re != nil {
-			for k, v := range out {
-				out[k] = re.ReplaceAllString(v, "<pack snapshot sha256:$1>")
-			}
-		}
-	}()
 	flattenSettings(out, "mockly", reflect.ValueOf(cfg.Mockly))
 	if len(cfg.Scenarios) > 0 {
 		out["scenarios"] = settingValue(reflect.ValueOf(cfg.Scenarios))
@@ -326,18 +319,31 @@ var jsonMarshaler = reflect.TypeFor[json.Marshaler]()
 // snapshotPath matches, in a JSON-encoded setting, the directory of a
 // pack's private snapshot (<snapshots>/<id>/<n>-<sha256>/content, see
 // pack.SnapshotsRoot), capturing the sha256 of the pack's tarball. nil if
-// the cache root can't be found.
+// the cache root can't be found. Compiled once per cache root.
 func snapshotPath() *regexp.Regexp {
 	root, err := pack.SnapshotsRoot()
 	if err != nil {
 		return nil
+	}
+	snapshotPathCache.mu.Lock()
+	defer snapshotPathCache.mu.Unlock()
+	if snapshotPathCache.root == root && snapshotPathCache.re != nil {
+		return snapshotPathCache.re
 	}
 	quoted, err := json.Marshal(filepath.Clean(root))
 	if err != nil {
 		return nil
 	}
 	sep := regexp.QuoteMeta(strings.Trim(string(mustJSON(string(filepath.Separator))), `"`))
-	return regexp.MustCompile(regexp.QuoteMeta(strings.Trim(string(quoted), `"`)) + sep + `[0-9a-f]+` + sep + `[0-9]+-([0-9a-f]{64})` + sep + `content`)
+	re := regexp.MustCompile(regexp.QuoteMeta(strings.Trim(string(quoted), `"`)) + sep + `[0-9a-f]+` + sep + `[0-9]+-([0-9a-f]{64})` + sep + `content`)
+	snapshotPathCache.root, snapshotPathCache.re = root, re
+	return re
+}
+
+var snapshotPathCache struct {
+	mu   sync.Mutex
+	root string
+	re   *regexp.Regexp
 }
 
 func mustJSON(v any) []byte {
@@ -345,11 +351,22 @@ func mustJSON(v any) []byte {
 	return data
 }
 
+// settingValue is v JSON-encoded, with every path into a pack's private
+// snapshot replaced by the pack content it names (see snapshotPath). The
+// replacement is made here, on the one encoding of the value itself, and
+// never on a value that holds other settings already encoded (the settings
+// of a pack's own server are one value: see packServerSettings): there a
+// path is encoded twice — its escapes escaped again — and no longer
+// matches.
 func settingValue(v reflect.Value) string {
-	if data, err := json.Marshal(v.Interface()); err == nil {
-		return string(data)
+	data, err := json.Marshal(v.Interface())
+	if err != nil {
+		return fmt.Sprintf("%#v", v.Interface())
 	}
-	return fmt.Sprintf("%#v", v.Interface())
+	if re := snapshotPath(); re != nil {
+		return re.ReplaceAllString(string(data), "<pack snapshot sha256:$1>")
+	}
+	return string(data)
 }
 
 // startedWith is what a running instance was started with, as far as a

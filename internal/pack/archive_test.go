@@ -323,7 +323,7 @@ func TestBuildAppliesReaderNameRules(t *testing.T) {
 				writeFile(t, filepath.Join(dir, f), "x")
 			}
 			if entries, _ := os.ReadDir(filepath.Join(dir, filepath.Dir(tc.files[0]))); name == "case-fold duplicate" && len(entries) < 2 {
-				t.Skip("case-insensitive filesystem")
+				t.Skip("SKIPPED: the two fixture files differ only in letter case and this filesystem made them one file; the same rule is covered without the filesystem by TestInspectArchiveNameHygiene")
 			}
 			for mode, opts := range map[string]pack.BuildOptions{
 				"build":   {OutputPath: filepath.Join(t.TempDir(), "out.tar.gz")},

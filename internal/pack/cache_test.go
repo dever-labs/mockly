@@ -172,6 +172,10 @@ func cacheDamages() map[string]damage {
 		"corrupt manifest.json": {apply: func(t *testing.T, entry string) {
 			writeFile(t, content(entry, "manifest.json"), "{not json")
 		}},
+		"manifest.json padded over its size cap": {apply: func(t *testing.T, entry string) {
+			// Still valid JSON saying the right things — and 300 KiB of it.
+			writeFile(t, content(entry, "manifest.json"), mustRead(t, content(entry, "manifest.json"))+strings.Repeat(" ", pack.MaxManifestBytes))
+		}},
 		"content is a file": {apply: func(t *testing.T, entry string) {
 			if err := os.RemoveAll(content(entry)); err != nil {
 				t.Fatal(err)
@@ -369,18 +373,19 @@ func TestStoreCachedRemovesStaleTempDirs(t *testing.T) {
 	stale := filepath.Join(root, "."+strings.Repeat("d", 64)+".tmp-123")
 	staleOld := filepath.Join(root, "."+strings.Repeat("e", 64)+".tmp-123.old") // a replaced entry, moved aside
 	fresh := filepath.Join(root, "."+strings.Repeat("c", 64)+".tmp-456")
-	foreign := filepath.Join(root, ".deadbeef.tmp-123") // not named after a digest: not this cache's
+	foreign := filepath.Join(root, ".deadbeef.tmp-123")                      // not named after a digest: not this cache's
+	foreign64 := filepath.Join(root, "."+strings.Repeat("z", 64)+".tmp-123") // nor is this: 64 characters, but no digest
 	other := filepath.Join(root, "not-a-temp")
 	// Old dot-entries that are not this package's temp files must survive.
 	dotDir := filepath.Join(root, ".unrelated")
 	dotFile := filepath.Join(root, ".DS_Store")
 	almost := filepath.Join(root, ".tmp") // no "-<random>" marker
-	for _, d := range []string{stale, staleOld, fresh, foreign, other, dotDir, almost} {
+	for _, d := range []string{stale, staleOld, fresh, foreign, foreign64, other, dotDir, almost} {
 		writeFile(t, filepath.Join(d, "f"), "x")
 	}
 	writeFile(t, dotFile, "x")
 	old := time.Now().Add(-48 * time.Hour)
-	for _, d := range []string{stale, staleOld, foreign, other, dotDir, dotFile, almost} {
+	for _, d := range []string{stale, staleOld, foreign, foreign64, other, dotDir, dotFile, almost} {
 		if err := os.Chtimes(d, old, old); err != nil {
 			t.Fatal(err)
 		}
@@ -394,7 +399,7 @@ func TestStoreCachedRemovesStaleTempDirs(t *testing.T) {
 			t.Errorf("stale temp dir %s still there (stat err = %v)", filepath.Base(d), err)
 		}
 	}
-	for _, d := range []string{fresh, foreign, other, dotDir, dotFile, almost} {
+	for _, d := range []string{fresh, foreign, foreign64, other, dotDir, dotFile, almost} {
 		if _, err := os.Stat(d); err != nil {
 			t.Errorf("%s should have been left alone: %v", filepath.Base(d), err)
 		}

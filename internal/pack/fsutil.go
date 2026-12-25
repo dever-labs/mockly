@@ -418,6 +418,31 @@ func writeInPlace(target string, data []byte, perm os.FileMode, forcePerm bool) 
 	return f.Close()
 }
 
+// errFileTooLarge is matched by readCapped's error for a file over its limit.
+var errFileTooLarge = errors.New("file is larger than it may be")
+
+// readCapped reads the file at path, which may hold at most limit bytes: a
+// longer one is an error matching errFileTooLarge, and no more than limit+1
+// bytes of it are ever read. It is for the small documents this package
+// keeps on disk — a manifest, an index — each of which has a size cap that
+// the copy in memory must not be allowed to exceed just because the file
+// (in a cache or a storage directory somebody else can write to) does.
+func readCapped(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // callers pass their own files
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s: %w (over %d bytes)", path, errFileTooLarge, limit)
+	}
+	return data, nil
+}
+
 // writeFileSync creates (or truncates) path with data and fsyncs it. It is
 // for files inside a directory that is itself renamed into place afterwards.
 func writeFileSync(path string, data []byte) error {

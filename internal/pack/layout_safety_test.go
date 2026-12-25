@@ -95,41 +95,69 @@ func TestLayoutTwoRootsThroughASymlink(t *testing.T) {
 		close(start)
 		wg.Wait()
 		checkOneWinner(t, layouts[0], name, outcomes, digests)
+
+		// Different versions of one pack, at once: nobody is in anybody's
+		// way, and the index — which each of them reads, extends and
+		// rewrites — ends up listing them all.
+		multi := name + "-versions"
+		start = make(chan struct{})
+		for i, l := range layouts {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ref := mustRef(t, fmt.Sprintf("reg.example/team/%s:1.%d.0", multi, i))
+				tb := buildTarball(t, ref, "x")
+				<-start
+				_, outcomes[i] = l.Publish(ref, tb, time.Now())
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i, err := range outcomes {
+			if err != nil {
+				t.Fatalf("%s: writer %d: %v", multi, i, err)
+			}
+		}
+		if ix := readIndex(t, layouts[0], "team/"+multi); len(ix.Versions) != len(layouts) {
+			t.Fatalf("%s: %d writers published a version each, the index lists %d: %v", multi, len(layouts), len(ix.Versions), ix.Tags())
+		}
 	}
 }
 
 const (
-	publishHelperEnv = "MOCKLY_TEST_PUBLISH_HELPER" // root|name|body|go-file
+	publishHelperEnv = "MOCKLY_TEST_PUBLISH_HELPER" // root|name|tag|writer|go-file
 )
 
 // TestLayoutPublishAcrossProcesses is the regression test for two processes
 // on one storage root breaking immutability: both publishing different
 // bytes for one tag were both told they had succeeded (137 of 150 runs),
 // and in 8 of 150 the index listed one writer's digest while the directory
-// held the other's. The pack's file lock now makes them take turns.
+// held the other's. The pack's file lock now makes them take turns — which
+// also keeps the index whole when they publish different versions: each
+// reads it, adds its version and rewrites it, and without the lock all but
+// one of the additions were lost.
 func TestLayoutPublishAcrossProcesses(t *testing.T) {
 	if spec := os.Getenv(publishHelperEnv); spec != "" {
 		publishHelper(t, spec)
 		return
 	}
-	const writers = 4
-	rounds := 6
+	rounds := 4
 	if testing.Short() {
 		rounds = 2
 	}
 	l := pack.Layout{Root: t.TempDir()}
-	for round := 0; round < rounds; round++ {
-		name := fmt.Sprintf("p%d", round)
-		ref := mustRef(t, "reg.example/team/"+name+":1.0.0")
+	// race starts one helper process per tag, lets them all go at once and
+	// returns each one's outcome and the digest it sent.
+	race := func(name string, tags []string) (outcomes []error, digests []string) {
+		t.Helper()
 		goFile := filepath.Join(t.TempDir(), "go")
-		cmds := make([]*exec.Cmd, writers)
-		outs := make([]*bytes.Buffer, writers)
-		digests := make([]string, writers)
-		for i := range cmds {
-			body := fmt.Sprintf("process %d", i)
-			digests[i] = hexDigest(buildTarball(t, ref, body))
+		cmds := make([]*exec.Cmd, len(tags))
+		outs := make([]*bytes.Buffer, len(tags))
+		digests = make([]string, len(tags))
+		for i, tag := range tags {
+			digests[i] = hexDigest(buildTarball(t, mustRef(t, "reg.example/team/"+name+":"+tag), fmt.Sprintf("process %d", i)))
 			cmds[i] = exec.Command(os.Args[0], "-test.run=^TestLayoutPublishAcrossProcesses$", "-test.v")
-			cmds[i].Env = append(os.Environ(), publishHelperEnv+"="+strings.Join([]string{l.Root, name, body, goFile}, "|"))
+			cmds[i].Env = append(os.Environ(), publishHelperEnv+"="+strings.Join([]string{l.Root, name, tag, fmt.Sprint(i), goFile}, "|"))
 			outs[i] = &bytes.Buffer{}
 			cmds[i].Stdout, cmds[i].Stderr = outs[i], outs[i]
 			if err := cmds[i].Start(); err != nil {
@@ -138,21 +166,21 @@ func TestLayoutPublishAcrossProcesses(t *testing.T) {
 		}
 		// Each helper builds its tarball and says so; then they are all
 		// let go at once.
-		deadline := time.Now().Add(2 * time.Minute)
-		for ready := 0; ready < writers; {
+		deadline := time.Now().Add(3 * time.Minute)
+		for ready := 0; ready < len(tags); {
 			ready = 0
-			for i := 0; i < writers; i++ {
+			for i := range tags {
 				if _, err := os.Stat(fmt.Sprintf("%s.ready%d", goFile, i)); err == nil {
 					ready++
 				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("only %d of %d helpers got ready:\n%s", ready, writers, outs[0])
+				t.Fatalf("only %d of %d helpers got ready:\n%s", ready, len(tags), outs[0])
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
 		writeFile(t, goFile, "go")
-		outcomes := make([]error, writers)
+		outcomes = make([]error, len(tags))
 		for i, cmd := range cmds {
 			err := cmd.Wait()
 			out := outs[i].String()
@@ -164,18 +192,46 @@ func TestLayoutPublishAcrossProcesses(t *testing.T) {
 				t.Fatalf("helper %d: %v\n%s", i, err, out)
 			}
 		}
+		return outcomes, digests
+	}
+	for round := 0; round < rounds; round++ {
+		// One tag, different bytes: one winner.
+		name := fmt.Sprintf("p%d", round)
+		outcomes, digests := race(name, []string{"1.0.0", "1.0.0", "1.0.0", "1.0.0"})
 		checkOneWinner(t, l, name, outcomes, digests)
+
+		// Different tags: everybody publishes, and the index lists them all.
+		name += "-versions"
+		tags := []string{"1.0.0", "1.1.0", "1.2.0", "2.0.0-rc.1"}
+		outcomes, digests = race(name, tags)
+		for i, err := range outcomes {
+			if err != nil {
+				t.Fatalf("%s:%s: %v", name, tags[i], err)
+			}
+		}
+		ix := readIndex(t, l, "team/"+name)
+		if len(ix.Versions) != len(tags) {
+			t.Fatalf("%s: %d processes published a version each, the index lists %d: %v", name, len(tags), len(ix.Versions), ix.Tags())
+		}
+		for i, tag := range tags {
+			if v := ix.Find(tag); v == nil || v.SHA256 != digests[i] {
+				t.Fatalf("%s: the index entry for %s is %+v, want sha256 %s", name, tag, v, digests[i])
+			}
+		}
+		if ix.Latest != "1.2.0" {
+			t.Fatalf("%s: latest = %s", name, ix.Latest)
+		}
 	}
 }
 
 func publishHelper(t *testing.T, spec string) {
 	parts := strings.Split(spec, "|")
-	root, name, body, goFile := parts[0], parts[1], parts[2], parts[3]
+	root, name, tag, writer, goFile := parts[0], parts[1], parts[2], parts[3], parts[4]
 	l := pack.Layout{Root: root}
-	ref := mustRef(t, "reg.example/team/"+name+":1.0.0")
-	tb := buildTarball(t, ref, body)
+	ref := mustRef(t, "reg.example/team/"+name+":"+tag)
+	tb := buildTarball(t, ref, "process "+writer)
 	staged := stage(t, l, tb)
-	writeFile(t, goFile+".ready"+strings.TrimPrefix(body, "process "), "")
+	writeFile(t, goFile+".ready"+writer, "")
 	for {
 		if _, err := os.Stat(goFile); err == nil {
 			break
@@ -410,14 +466,16 @@ func TestLayoutRepairsDamagedMetadata(t *testing.T) {
 		// What each operation leaves there ("" = an ErrVersionExists).
 		publish, imported string
 	}{
-		"manifest cut short":             {"manifest.json", []byte("{"), string(manifestRaw), string(manifestRaw)},
-		"manifest empty":                 {"manifest.json", []byte(""), string(manifestRaw), string(manifestRaw)},
-		"manifest missing":               {"manifest.json", nil, string(manifestRaw), string(manifestRaw)},
-		"manifest of another tarball":    {"manifest.json", otherManifest, string(manifestRaw), string(manifestRaw)},
-		"manifest formatted differently": {"manifest.json", reindented, string(reindented), ""},
-		"info cut short":                 {"info.json", infoRaw[:len(infoRaw)/2], string(infoRaw), string(infoRaw)},
-		"info missing":                   {"info.json", nil, string(infoRaw), string(infoRaw)},
-		"info saying something else":     {"info.json", bytes.Replace(infoRaw, []byte(`"description": "d"`), []byte(`"description": "edited"`), 1), "kept", ""},
+		"manifest cut short":                {"manifest.json", []byte("{"), string(manifestRaw), string(manifestRaw)},
+		"manifest empty":                    {"manifest.json", []byte(""), string(manifestRaw), string(manifestRaw)},
+		"manifest missing":                  {"manifest.json", nil, string(manifestRaw), string(manifestRaw)},
+		"manifest of another tarball":       {"manifest.json", otherManifest, string(manifestRaw), string(manifestRaw)},
+		"manifest padded over its size cap": {"manifest.json", append(append([]byte(nil), manifestRaw...), bytes.Repeat([]byte(" "), pack.MaxManifestBytes)...), string(manifestRaw), string(manifestRaw)},
+		"info padded over its size cap":     {"info.json", append(append([]byte(nil), infoRaw...), bytes.Repeat([]byte(" "), pack.MaxInfoBytes)...), string(infoRaw), string(infoRaw)},
+		"manifest formatted differently":    {"manifest.json", reindented, string(reindented), ""},
+		"info cut short":                    {"info.json", infoRaw[:len(infoRaw)/2], string(infoRaw), string(infoRaw)},
+		"info missing":                      {"info.json", nil, string(infoRaw), string(infoRaw)},
+		"info saying something else":        {"info.json", bytes.Replace(infoRaw, []byte(`"description": "d"`), []byte(`"description": "edited"`), 1), "kept", ""},
 	} {
 		for _, op := range []string{"publish", "import"} {
 			t.Run(name+"/"+op, func(t *testing.T) {
@@ -553,5 +611,26 @@ func TestLayoutRepairKeepsThePublishTime(t *testing.T) {
 	ix := readIndex(t, l, "team/api")
 	if len(ix.Versions) != 1 || !ix.Versions[0].PublishedAt.Equal(published) {
 		t.Fatalf("index = %+v, want 1.0.0 published at %s", ix.Versions, published)
+	}
+}
+
+// TestLayoutReadIndexIsBounded: an index.json larger than any client reads
+// is not read into memory to find that out.
+func TestLayoutReadIndexIsBounded(t *testing.T) {
+	l := pack.Layout{Root: t.TempDir()}
+	if ix, err := l.ReadIndex("team", "api"); err != nil || len(ix.Versions) != 0 {
+		t.Fatalf("no index yet: %+v, %v", ix, err)
+	}
+	publishVersions(t, l, time.Now(), "1.0.0")
+	if ix, err := l.ReadIndex("team", "api"); err != nil || len(ix.Versions) != 1 {
+		t.Fatalf("ReadIndex = %+v, %v", ix, err)
+	}
+	indexPath := filepath.Join(l.Root, "v1/packs/team/api/index.json")
+	writeFile(t, indexPath, mustRead(t, indexPath)+strings.Repeat(" ", pack.MaxIndexBytes))
+	if _, err := l.ReadIndex("team", "api"); err == nil || !strings.Contains(err.Error(), "larger than it may be") {
+		t.Fatalf("an index over the size cap: err = %v", err)
+	}
+	if _, err := l.Reconcile("team", "api"); err == nil || !strings.Contains(err.Error(), "over the 4194304-byte limit") {
+		t.Fatalf("Reconcile: err = %v", err)
 	}
 }

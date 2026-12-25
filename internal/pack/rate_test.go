@@ -82,7 +82,7 @@ func (l *simLink) run(t *testing.T, c *pack.Client) (err error, at time.Duration
 			return err, l.elapsed(), ctx.Err() != nil
 		}
 		if l.elapsed() > 100*time.Hour {
-			t.Fatal("the simulated transfer never ended")
+			return errors.New("the simulated transfer never ended"), l.elapsed(), false
 		}
 	}
 }
@@ -232,6 +232,9 @@ func (l *fastThenSlow) run(t *testing.T, c *pack.Client) (error, time.Duration, 
 	for {
 		if _, err := body.Read(buf); err != nil {
 			return err, l.elapsed(), ctx.Err() != nil
+		}
+		if l.elapsed() > 100*time.Hour {
+			return errors.New("the simulated transfer never ended"), l.elapsed(), false
 		}
 	}
 }

@@ -188,7 +188,7 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 	link := filepath.Join(dir, "mockly.lock")
 	hop := filepath.Join(dir, "hop")
 	if err := os.Symlink("hop", link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
+		t.Skipf("SKIPPED: this test needs symbolic links, which can't be created here (%v); writing through links is not covered on this platform", err)
 	}
 	if err := os.Symlink(filepath.Join("real", "target.lock"), hop); err != nil {
 		t.Fatal(err)
@@ -327,7 +327,7 @@ func TestWriteFileAtomicHardLinks(t *testing.T) {
 	other := filepath.Join(dir, "other-link")
 	writeFile(t, path, "same")
 	if err := os.Link(path, other); err != nil {
-		t.Skipf("hard links unavailable: %v", err)
+		t.Skipf("SKIPPED: this test needs hard links, which can't be created here (%v); what a write does to a hard-linked file is not covered on this filesystem", err)
 	}
 	sameFile := func() bool {
 		a, err := os.Stat(path)

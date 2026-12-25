@@ -112,9 +112,9 @@ func LoadCached(integrity string) (*CachedPack, error) {
 	if fi, err := os.Lstat(filepath.Join(content, manifestFileName)); err != nil || !fi.Mode().IsRegular() {
 		return nil, nil //nolint:nilerr // likewise
 	}
-	data, err := os.ReadFile(filepath.Join(content, manifestFileName))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil, nil
+	data, err := readCapped(filepath.Join(content, manifestFileName), maxManifestBytes)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, errFileTooLarge) {
+		return nil, nil // (a manifest over its size cap is not one this cache extracted)
 	}
 	if err != nil {
 		return nil, err

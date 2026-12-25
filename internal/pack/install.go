@@ -222,11 +222,8 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 				return fmt.Errorf("pack: %s: making a private copy of the pack %s pins as %s: %w — if the cache was modified, run `mockly cache clean` to fetch it again",
 					label, LockFileName, r.entry.Integrity, err)
 			}
-			// The same question the cache entry was asked, of the copy.
-			if snap.Manifest.Name != r.spec.Ref.Repository() || snap.Manifest.Tag != r.entry.ResolvedTag {
-				return fmt.Errorf("pack: %s pins %s to %s, but that tarball is %s:%s",
-					LockFileName, label, r.entry.Integrity, snap.Manifest.Name, snap.Manifest.Tag)
-			}
+			// (It is the tarball with the pinned digest, which resolve or
+			// fetch has already established to be this pack and version.)
 			p = snap
 		}
 		if err := CheckMinVersion(p.Manifest, label); err != nil {

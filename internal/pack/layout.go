@@ -388,7 +388,12 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 			if exactMetadata {
 				for name, want := range metadata {
 					path := filepath.Join(verDir, name)
-					got, err := os.ReadFile(path)
+					// (want is within the document's size cap; a stored
+					// file over it is not this document.)
+					got, err := readCapped(path, int64(len(want)))
+					if errors.Is(err, errFileTooLarge) {
+						got, err = nil, nil
+					}
 					if err != nil && !errors.Is(err, os.ErrNotExist) {
 						return err
 					}
@@ -497,13 +502,17 @@ func storedTag(dir string, ix *Index, tag string) (string, error) {
 // is already a usable document for the version whose tarball has the given
 // digest.
 func storedMetadataOK(path, digest string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
 	if filepath.Base(path) == manifestFileName {
+		data, err := readCapped(path, maxManifestBytes)
+		if err != nil {
+			return false
+		}
 		m, err := parseManifest(data)
 		return err == nil && m.Tarball != nil && m.Tarball.SHA256 == digest
+	}
+	data, err := readCapped(path, maxInfoBytes)
+	if err != nil {
+		return false
 	}
 	_, err = parseInfo(data)
 	return err == nil
@@ -658,7 +667,7 @@ func renameVersionDir(tmp, verDir string) error {
 // ReadIndex loads a pack's index.json, or an empty index if none exists yet.
 // An index that can't be parsed is an error here; Reconcile repairs one.
 func (l Layout) ReadIndex(namespace, name string) (*Index, error) {
-	data, err := os.ReadFile(filepath.Join(l.packDir(namespace, name), IndexFileName))
+	data, err := readCapped(filepath.Join(l.packDir(namespace, name), IndexFileName), maxIndexBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return &Index{SchemaVersion: SchemaVersion}, nil
 	}

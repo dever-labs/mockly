@@ -160,7 +160,12 @@ func (l Layout) ReconcileAll() ([]ReconcileReport, error) {
 func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *ReconcileReport, error) {
 	report := &ReconcileReport{Pack: repo}
 	indexPath := filepath.Join(dir, IndexFileName)
-	raw, err := os.ReadFile(indexPath)
+	raw, err := readCapped(indexPath, maxIndexBytes)
+	if errors.Is(err, errFileTooLarge) {
+		// Not damage to repair: rebuilding it from the version directories
+		// would give the same oversized list.
+		return nil, nil, fmt.Errorf("pack: %s: %w: it is over the %d-byte limit clients accept (the pack has too many versions)", indexPath, errIndexFull, maxIndexBytes)
+	}
 	exists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
@@ -255,9 +260,6 @@ func parseStoredIndex(raw []byte, repo string) (ix *Index, problem string, err e
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return empty, "empty", nil
 	}
-	if len(raw) > maxIndexBytes {
-		return nil, "", fmt.Errorf("%w: it is %d bytes, over the %d-byte limit clients accept (the pack has too many versions)", errIndexFull, len(raw), maxIndexBytes)
-	}
 	decoded, err := decodeIndex(raw)
 	if errors.Is(err, errTooManyEntries) {
 		// Not damage: rebuilding it from the version directories would give
@@ -310,8 +312,8 @@ func completeVersion(verDir, repo, tag string) (IndexVersion, bool) {
 	if !isSemver(tag) || !versionServable(verDir) {
 		return IndexVersion{}, false
 	}
-	raw, err := os.ReadFile(filepath.Join(verDir, manifestFileName))
-	if err != nil || len(raw) > maxManifestBytes {
+	raw, err := readCapped(filepath.Join(verDir, manifestFileName), maxManifestBytes)
+	if err != nil {
 		return IndexVersion{}, false
 	}
 	m, err := parseManifest(raw)

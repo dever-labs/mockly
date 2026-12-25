@@ -316,6 +316,71 @@ func TestWriteFileAtomicRefusesAPipe(t *testing.T) {
 	}
 }
 
+// TestWriteFileAtomicWaitsForTheFilesLock: both routes take the same lock —
+// the file's own — and so exclude each other (and any other process holding
+// it). A writer that waited for a lock on a file that has meanwhile been
+// replaced takes the new file's lock before it writes.
+func TestWriteFileAtomicWaitsForTheFilesLock(t *testing.T) {
+	for _, route := range []string{"rename", "in place"} {
+		t.Run(route, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mockly.lock")
+			writeFile(t, path, "old")
+			if route == "in place" {
+				forceInPlace(t)
+			}
+			unlock := pack.LockWriteTarget(path)
+			done := make(chan error, 1)
+			go func() { done <- pack.WriteFileAtomic(path, []byte("new")) }()
+			select {
+			case err := <-done:
+				unlock()
+				t.Fatalf("the write went ahead (err = %v) while the file's lock was held", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if got := mustRead(t, path); got != "old" {
+				t.Fatalf("content = %q while the lock is held", got)
+			}
+
+			// While it waits, the file is replaced (what a rename-route
+			// writer does) and the replacement is locked too.
+			replacement := path + ".replacement"
+			writeFile(t, replacement, "replaced")
+			if err := os.Rename(replacement, path); err != nil {
+				t.Fatal(err)
+			}
+			unlockNew := pack.LockWriteTarget(path)
+			unlock()
+			select {
+			case err := <-done:
+				unlockNew()
+				t.Fatalf("the write went ahead (err = %v) holding only the lock of the file that was replaced", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if got := mustRead(t, path); got != "replaced" {
+				t.Fatalf("content = %q while the new file's lock is held", got)
+			}
+			unlockNew()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the write never went ahead after the locks were released")
+			}
+			if got := mustRead(t, path); got != "new" {
+				t.Fatalf("content = %q", got)
+			}
+		})
+	}
+	// A file that does not exist has no lock to wait for.
+	path := filepath.Join(t.TempDir(), "new.lock")
+	pack.LockWriteTarget(path)()
+	if err := pack.WriteFileAtomic(path, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 const lockHolderEnv = "MOCKLY_TEST_HOLD_WRITE_LOCK"
 
 // TestWriteFileAtomicWaitsForAnotherProcess: the write lock is the file's

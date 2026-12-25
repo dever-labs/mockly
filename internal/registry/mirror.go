@@ -505,10 +505,14 @@ func (m *mirror) serveIndex(w http.ResponseWriter, r *http.Request, ref pack.Ref
 	// Mirrored versions stay listed whatever the upstream says now: what was
 	// pulled is served from here on.
 	m.merges.Add(1)
-	merged, err := pack.MergeIndex(local, e.ix)
+	merged, dropped, err := pack.MergeIndex(local, e.ix)
 	if err != nil {
 		s.internalError(w, "merging index", err)
 		return
+	}
+	if dropped > 0 {
+		m.s.log.Warn("the merged index would list more versions than clients accept; leaving out the oldest upstream-only versions (they can still be pulled by exact tag)",
+			"pack", ref.Repository(), "upstream", m.cfg.URL, "left_out", dropped, "listed", len(merged.Versions))
 	}
 	if len(merged.Versions) == 0 {
 		if e.state == upUnavailable {

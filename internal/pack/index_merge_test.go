@@ -23,7 +23,7 @@ func TestMergeIndex(t *testing.T) {
 		{Tag: "1.1.0", PublishedAt: at(25), SHA256: "up-1.1.0"},
 		{Tag: "1.2.0", PublishedAt: at(30), SHA256: "up-1.2.0"},
 	}}
-	merged, err := pack.MergeIndex(local, upstream)
+	merged, _, err := pack.MergeIndex(local, upstream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +41,12 @@ func TestMergeIndex(t *testing.T) {
 		t.Fatal("MergeIndex modified its arguments")
 	}
 	for _, tc := range [][2]*pack.Index{{nil, upstream}, {local, nil}, {nil, nil}} {
-		m, err := pack.MergeIndex(tc[0], tc[1])
+		m, _, err := pack.MergeIndex(tc[0], tc[1])
 		if err != nil || m == nil {
 			t.Fatalf("MergeIndex with a nil side: %v, %v", m, err)
 		}
 	}
-	if m, _ := pack.MergeIndex(nil, nil); len(m.Versions) != 0 || m.Latest != "" {
+	if m, _, _ := pack.MergeIndex(nil, nil); len(m.Versions) != 0 || m.Latest != "" {
 		t.Fatalf("MergeIndex(nil, nil) = %+v", m)
 	}
 }
@@ -73,16 +73,62 @@ func TestMergeIndexScales(t *testing.T) {
 	done := make(chan result, 1)
 	start := time.Now()
 	go func() {
-		ix, err := pack.MergeIndex(local, upstream)
+		ix, _, err := pack.MergeIndex(local, upstream)
 		done <- result{ix, err}
 	}()
 	select {
 	case r := <-done:
-		if r.err != nil || len(r.ix.Versions) != 2*n || r.ix.Latest != fmt.Sprintf("2.%d.0", n-1) {
+		// Capped (see TestMergeIndexCap): over the limit on the local side
+		// alone, the newest local versions are kept.
+		if r.err != nil || len(r.ix.Versions) != pack.MaxIndexVersions || r.ix.Latest != fmt.Sprintf("1.%d.0", pack.MaxIndexVersions-1) {
 			t.Fatalf("merged %d versions, latest %q, err %v", len(r.ix.Versions), r.ix.Latest, r.err)
 		}
 		t.Logf("merged 2 x %d versions in %s", n, time.Since(start).Round(time.Millisecond))
 	case <-time.After(20 * time.Second):
 		t.Fatalf("merging 2 x %d versions took more than 20s: it is quadratic again", n)
+	}
+}
+
+// TestMergeIndexCap: a merge never lists more versions than a client reads
+// in an index. The oldest upstream-only versions are left out; every local
+// (mirrored) version stays, however old, and "latest" is still the newest.
+func TestMergeIndexCap(t *testing.T) {
+	max := pack.MaxIndexVersions
+	at := func(sec int) time.Time { return time.Unix(int64(sec), 0).UTC() }
+	local := &pack.Index{SchemaVersion: pack.SchemaVersion, Name: "team/api", Versions: []pack.IndexVersion{
+		{Tag: "0.0.1", PublishedAt: at(0), SHA256: "local-oldest"}, // older than anything upstream
+		{Tag: "1.0.5", PublishedAt: at(6), SHA256: "local-collides"},
+	}}
+	upstream := &pack.Index{SchemaVersion: pack.SchemaVersion, Name: "team/api"}
+	for i := range max {
+		upstream.Versions = append(upstream.Versions, pack.IndexVersion{Tag: fmt.Sprintf("1.0.%d", i), PublishedAt: at(i + 1)})
+	}
+	merged, dropped, err := pack.MergeIndex(local, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// max upstream + 1 local-only (1.0.5 collides) = max+1: one left out.
+	if len(merged.Versions) != max || dropped != 1 {
+		t.Fatalf("merged %d versions, dropped %d; want %d and 1", len(merged.Versions), dropped, max)
+	}
+	if merged.Find("0.0.1") == nil || merged.Find("1.0.5").SHA256 != "local-collides" {
+		t.Fatal("a local version was left out of the merged index")
+	}
+	if merged.Find("1.0.0") != nil {
+		t.Fatal("the oldest upstream-only version (1.0.0) is still listed")
+	}
+	if want := fmt.Sprintf("1.0.%d", max-1); merged.Latest != want {
+		t.Fatalf("latest = %q, want %q", merged.Latest, want)
+	}
+	if len(upstream.Versions) != max || upstream.Versions[0].Tag != "1.0.0" {
+		t.Fatal("MergeIndex modified its arguments")
+	}
+	// The result is one a client accepts.
+	data, err := pack.MarshalIndex(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pack.ParseIndex(data); err != nil {
+		t.Fatalf("a client refuses the merged index: %v", err)
 	}
 }

@@ -49,6 +49,17 @@ already stored. The upstream's answer — including "no such pack" — is reused
 for [`index_ttl`](configuration.md#upstream) (default one minute) before the
 upstream is asked again.
 
+A client accepts an `index.json` of at most 10,000 versions. If the merged
+list would be longer — a mirror keeps every version it has stored, even ones
+the upstream no longer lists — the mirror leaves out the **oldest versions
+only the upstream has** until it fits, and logs `the merged index would list
+more versions than clients accept` at `warn` with how many it left out.
+Every version stored on the mirror stays listed. A version left out is still
+served: a lockfile pins an exact tag, and fetching an exact tag through the
+mirror checks the upstream's own index, not the merged one. Only a range
+such as `^1` resolves without it. (Refusing the merge instead would make the
+whole pack unusable through the mirror.)
+
 **A version's files.** If the version is stored, it is served from disk; the
 upstream is not contacted. If not, the mirror pulls it: it downloads the
 manifest, `info.json` and the tarball, checks that the manifest's digest is

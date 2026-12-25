@@ -82,17 +82,21 @@ func (ix *Index) normalize() error {
 // its "latest" resolved once, at the end, so merging costs O(n log n) in the
 // number of versions (an upstream pack with thousands of versions is merged
 // in milliseconds, not seconds).
-func MergeIndex(local, upstream *Index) (*Index, error) {
+//
+// The result never lists more versions than a client accepts in an index
+// (maxIndexVersions): clients refuse a longer one, which would make the
+// whole pack unusable through the mirror. Over the limit, the oldest
+// upstream-only versions are left out first, so every version stored here
+// (everything ever pulled through) stays listed; dropped reports how many
+// were left out. Only if the local versions alone were over the limit —
+// which a registry's own index can't be — would the oldest of them go too.
+// A version left out is still served: pulling an exact tag through the
+// mirror asks the upstream's own index, and a lockfile pins exact tags.
+func MergeIndex(local, upstream *Index) (merged *Index, dropped int, err error) {
 	out := &Index{SchemaVersion: SchemaVersion}
-	n := 0
-	for _, ix := range []*Index{local, upstream} {
-		if ix != nil {
-			n += len(ix.Versions)
-		}
-	}
-	out.Versions = make([]IndexVersion, 0, n)
-	seen := make(map[string]struct{}, n)
-	for _, ix := range []*Index{local, upstream} {
+	var own, theirs []IndexVersion
+	seen := make(map[string]struct{})
+	for side, ix := range []*Index{local, upstream} {
 		if ix == nil {
 			continue
 		}
@@ -104,13 +108,43 @@ func MergeIndex(local, upstream *Index) (*Index, error) {
 				continue
 			}
 			seen[v.Tag] = struct{}{}
-			out.Versions = append(out.Versions, v)
+			if side == 0 {
+				own = append(own, v)
+			} else {
+				theirs = append(theirs, v)
+			}
 		}
 	}
-	if err := out.normalize(); err != nil {
-		return nil, err
+	if excess := len(own) + len(theirs) - maxIndexVersions; excess > 0 {
+		theirs, dropped = dropOldest(theirs, excess)
+		if excess -= dropped; excess > 0 {
+			var n int
+			own, n = dropOldest(own, excess)
+			dropped += n
+		}
 	}
-	return out, nil
+	out.Versions = make([]IndexVersion, 0, len(own)+len(theirs))
+	out.Versions = append(append(out.Versions, own...), theirs...)
+	if err := out.normalize(); err != nil {
+		return nil, 0, err
+	}
+	return out, dropped, nil
+}
+
+// dropOldest returns vs without its n oldest versions (by publish time, then
+// tag), and how many it dropped. vs is reordered.
+func dropOldest(vs []IndexVersion, n int) ([]IndexVersion, int) {
+	if n >= len(vs) {
+		return nil, len(vs)
+	}
+	sort.SliceStable(vs, func(i, j int) bool {
+		a, b := vs[i], vs[j]
+		if !a.PublishedAt.Equal(b.PublishedAt) {
+			return a.PublishedAt.Before(b.PublishedAt)
+		}
+		return a.Tag < b.Tag
+	})
+	return vs[n:], n
 }
 
 // MarshalIndex renders an index exactly as a registry serves it.

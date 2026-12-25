@@ -109,7 +109,7 @@ func newCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "new <dir>",
-		Short: "Scaffold a new mock pack source directory",
+		Short: "Scaffold a new mock pack source directory, or turn an existing config into one",
 		Long: `Create a starter pack source directory: a pack.yaml (metadata + include
 allow-list) plus an entrypoint mockly.yaml.
 
@@ -117,35 +117,28 @@ With --from-preset, the entrypoint is seeded from a bundled preset and pack.yaml
 is pre-filled from the preset's metadata — a one-command migration from a preset
 to a pack.
 
-Nothing is overwritten: if the directory already has a pack.yaml or a
-mockly.yaml, the command stops and names them. Pass --force to replace them.
+If <dir> already has a mockly.yaml and no pack.yaml, the existing config is
+turned into a pack: only pack.yaml is written, next to it, and mockly.yaml is
+left exactly as it is. (Not with --from-preset, which has an entrypoint of its
+own to write.)
+
+Nothing is overwritten: if the directory already has a pack.yaml — or a
+mockly.yaml that this command would have to write — it stops and names them.
+Pass --force to replace both files with a fresh scaffold; a symlink with
+one of those names is then replaced itself, never written through. If the
+command fails, it removes what it created.
 
 Examples:
   mockly new ./payments-api
-  mockly new ./keycloak-pack --from-preset keycloak`,
+  mockly new ./keycloak-pack --from-preset keycloak
+  mockly new .                 # in a directory with a mockly.yaml: add pack.yaml`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := args[0]
 			packPath := filepath.Join(dir, pack.PackFileName)
 			entrypointPath := filepath.Join(dir, pack.DefaultEntrypoint)
-			// Everything this command writes, checked before anything is
-			// written (or created): an existing mockly.yaml is as much
-			// somebody's work as an existing pack.yaml.
-			var existing []string
-			for _, p := range []string{packPath, entrypointPath} {
-				if _, err := os.Lstat(p); err == nil {
-					existing = append(existing, p)
-				} else if !os.IsNotExist(err) {
-					return fmt.Errorf("checking %q: %w", p, err)
-				}
-			}
-			if len(existing) > 0 && !force {
-				return fmt.Errorf("refusing to overwrite existing file(s): %s (pass --force to replace them, or scaffold into an empty directory)", strings.Join(existing, ", "))
-			}
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return fmt.Errorf("creating %q: %w", dir, err)
-			}
 
+			// Everything that can be refused is, before anything is created.
 			entrypoint := []byte(stubEntrypoint)
 			packYAML := scaffoldPackYAML("", "", nil)
 			if fromPreset != "" {
@@ -160,14 +153,63 @@ Examples:
 				entrypoint = data
 				packYAML = scaffoldPackYAML(p.Description, "", []string{p.Name})
 			}
-
-			if err := os.WriteFile(packPath, []byte(packYAML), 0o644); err != nil {
-				return fmt.Errorf("writing %s: %w", pack.PackFileName, err)
+			packInfo, err := lstatIfExists(packPath)
+			if err != nil {
+				return err
 			}
-			if err := os.WriteFile(entrypointPath, entrypoint, 0o644); err != nil {
-				return fmt.Errorf("writing %s: %w", pack.DefaultEntrypoint, err)
+			entrypointInfo, err := lstatIfExists(entrypointPath)
+			if err != nil {
+				return err
+			}
+			// An existing config with no pack.yaml around it yet is wrapped:
+			// it becomes the pack's entrypoint as it is. (It has to be a
+			// regular file — a directory or a symlink of that name is not a
+			// config this command can vouch for.)
+			wrap := !force && fromPreset == "" && packInfo == nil &&
+				entrypointInfo != nil && entrypointInfo.Mode().IsRegular()
+			if !force && !wrap {
+				// An existing mockly.yaml is as much somebody's work as an
+				// existing pack.yaml.
+				var existing []string
+				if packInfo != nil {
+					existing = append(existing, packPath)
+				}
+				if entrypointInfo != nil {
+					existing = append(existing, entrypointPath)
+				}
+				if len(existing) > 0 {
+					return fmt.Errorf("refusing to overwrite existing file(s): %s (pass --force to replace them, or scaffold into an empty directory)", strings.Join(existing, ", "))
+				}
 			}
 
+			s := &scaffolder{force: force}
+			err = s.mkdirAll(dir)
+			if err != nil {
+				err = fmt.Errorf("creating %q: %w", dir, err)
+			}
+			if err == nil {
+				if err = s.write(packPath, []byte(packYAML)); err != nil {
+					err = fmt.Errorf("writing %s: %w", pack.PackFileName, err)
+				}
+			}
+			if err == nil && !wrap {
+				if err = s.write(entrypointPath, entrypoint); err != nil {
+					err = fmt.Errorf("writing %s: %w", pack.DefaultEntrypoint, err)
+				}
+			}
+			if err != nil {
+				s.undo()
+				return err
+			}
+
+			if wrap {
+				fmt.Printf("Turned the existing %s in %s into a mock pack\n", pack.DefaultEntrypoint, dir)
+				fmt.Printf("  %s (new)\n", pack.PackFileName)
+				fmt.Printf("  %s (existing, left unchanged)\n", pack.DefaultEntrypoint)
+				fmt.Printf("\nNext: list the files %s refers to (body files, certificates, schemas) under include: in %s, then build with\n  mockly pack %s -t <host/namespace/name:tag>\n",
+					pack.DefaultEntrypoint, pack.PackFileName, dir)
+				return nil
+			}
 			fmt.Printf("Scaffolded mock pack in %s\n", dir)
 			fmt.Printf("  %s\n", pack.PackFileName)
 			fmt.Printf("  %s\n", pack.DefaultEntrypoint)
@@ -176,7 +218,7 @@ Examples:
 		},
 	}
 	cmd.Flags().StringVar(&fromPreset, "from-preset", "", "Seed the entrypoint and metadata from a bundled preset (see 'mockly preset list')")
-	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing pack.yaml / mockly.yaml in <dir>")
+	cmd.Flags().BoolVar(&force, "force", false, "Replace an existing pack.yaml / mockly.yaml in <dir> with a fresh scaffold")
 	return cmd
 }
 

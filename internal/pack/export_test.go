@@ -172,3 +172,20 @@ func SetChecksumsHook(hook func()) (restore func()) {
 	checksumsHook = hook
 	return func() { checksumsHook = nil }
 }
+
+// SetLayoutHook installs a function a Layout store calls at named points
+// (see layoutHook) and returns a function removing it.
+func SetLayoutHook(hook func(point, path string)) (restore func()) {
+	layoutHook = hook
+	return func() { layoutHook = nil }
+}
+
+// StubLayoutRename replaces the rename that moves a staged tarball into a
+// layout and returns a function restoring it.
+func StubLayoutRename(rename func(oldpath, newpath string) error) (restore func()) {
+	layoutRename = rename
+	return func() { layoutRename = os.Rename }
+}
+
+// PackLockName is the name of the lock file in a pack directory.
+const PackLockName = packLockName

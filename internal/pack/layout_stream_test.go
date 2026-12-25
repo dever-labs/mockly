@@ -89,7 +89,7 @@ func TestLayoutPublishFileMovesTheStagedTarballIntoPlace(t *testing.T) {
 	if ix := readIndex(t, l, "team/api"); len(ix.Versions) != 1 || ix.Versions[0].SHA256 != hexDigest(tb) || ix.Latest != "1.0.0" {
 		t.Fatalf("index = %+v", ix)
 	}
-	want := []string{"_staging", "v1", "v1/packs", "v1/packs/team", "v1/packs/team/api", "v1/packs/team/api/1.0.0",
+	want := []string{"_staging", "v1", "v1/packs", "v1/packs/team", "v1/packs/team/api", "v1/packs/team/api/.publish.lock", "v1/packs/team/api/1.0.0",
 		"v1/packs/team/api/1.0.0/info.json", "v1/packs/team/api/1.0.0/manifest.json", "v1/packs/team/api/1.0.0/pack.tar.gz",
 		"v1/packs/team/api/index.json"}
 	if got := treeListing(t, l.Root); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -162,7 +162,7 @@ func TestLayoutPublishFileLeavesNothingBehindOnRejection(t *testing.T) {
 func TestLayoutPublishFileAcrossFilesystems(t *testing.T) {
 	other, err := os.MkdirTemp("/dev/shm", "mockly-test-")
 	if err != nil {
-		t.Skipf("no second filesystem to stage on: %v", err)
+		t.Skipf("SKIPPED: this test needs a second filesystem to stage on and /dev/shm is not usable here (%v); the failing rename is injected instead by TestLayoutPublishFileCopiesWhenItCannotRename", err)
 	}
 	defer os.RemoveAll(other) //nolint:errcheck
 	l := pack.Layout{Root: t.TempDir()}
@@ -170,7 +170,7 @@ func TestLayoutPublishFileAcrossFilesystems(t *testing.T) {
 	writeFile(t, probe, "x")
 	if err := os.Rename(probe, filepath.Join(l.Root, "probe")); err == nil {
 		os.Remove(filepath.Join(l.Root, "probe")) //nolint:errcheck
-		t.Skip("/dev/shm and the temp dir are one filesystem")
+		t.Skip("SKIPPED: this test needs a second filesystem to stage on, and /dev/shm and the temp dir are one filesystem here; the failing rename is injected instead by TestLayoutPublishFileCopiesWhenItCannotRename")
 	}
 
 	ref := mustRef(t, "reg.example/team/api:1.0.0")

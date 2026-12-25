@@ -271,12 +271,31 @@ func TestWriteFileAtomicRefusesPlantedSymlinksAsRoot(t *testing.T) {
 }
 
 // TestWriteFileAtomicRefusesAPipe: opening a named pipe for writing waits
-// for a reader, for ever.
+// for a reader, for ever. The pipe is refused on sight — it is not even
+// opened, which would itself be an effect: it would wake a writer waiting
+// on the other end.
 func TestWriteFileAtomicRefusesAPipe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mockly.lock")
 	if err := syscall.Mkfifo(path, 0o644); err != nil {
 		t.Skipf("SKIPPED: this test needs a named pipe and mkfifo failed here (%v); the refusal of non-regular files is covered for directories and devices by TestWriteFileAtomicRefusesNonRegularTargets", err)
 	}
+	// Somebody else waiting to write to the pipe: their open returns as
+	// soon as anybody opens it for reading.
+	woken := make(chan struct{})
+	go func() {
+		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			f.Close() //nolint:errcheck,gosec
+		}
+		close(woken)
+	}()
+	defer func() { // let that goroutine go at the end
+		if f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			<-woken
+			f.Close() //nolint:errcheck,gosec
+		}
+	}()
+	time.Sleep(100 * time.Millisecond) // let it get into its open
+
 	done := make(chan error, 1)
 	go func() { done <- pack.WriteFileAtomic(path, []byte("content")) }()
 	select {
@@ -285,11 +304,12 @@ func TestWriteFileAtomicRefusesAPipe(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	case <-time.After(20 * time.Second):
-		// Unblock the stuck writer so the test binary can exit.
-		if f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-			defer f.Close() //nolint:errcheck
-		}
 		t.Fatal("writing to a named pipe blocks")
+	}
+	select {
+	case <-woken:
+		t.Fatal("the pipe was opened: a writer waiting on it was woken")
+	case <-time.After(300 * time.Millisecond):
 	}
 	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
 		t.Fatal("the pipe was replaced")

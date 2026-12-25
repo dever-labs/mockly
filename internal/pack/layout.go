@@ -2,6 +2,7 @@ package pack
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,24 +42,56 @@ func (l Layout) packDir(namespace, name string) string {
 	return filepath.Join(l.Root, "v1", "packs", namespace, name)
 }
 
-// packLocks serialises writers per pack directory within this process (a
-// Layout is a plain value, so the locks live here, keyed by absolute path).
-// Two processes writing the same Root are not coordinated: the version
-// directory rename keeps each version's files consistent, but concurrent
-// index.json rewrites can drop an entry until that version is published again.
-var packLocks sync.Map // absolute pack dir -> *sync.Mutex
+// packLockName is the lock file in a pack's directory that every writer of
+// the pack holds (flock / LockFileEx) while it works: publish, import and
+// reconcile, in this process or any other using the same storage. It is
+// never deleted. (A static file server pointed at the layout would serve it
+// as an empty, owner-readable dot-file; it is not part of the read path.)
+const packLockName = ".publish.lock"
 
-// lockPack takes the write lock for one pack's directory and returns its
-// unlock function.
-func lockPack(dir string) func() {
+// packLocks serialises writers per pack directory within this process (a
+// Layout is a plain value, so the locks live here). They are keyed by the
+// directory's real path, so two Layouts whose Roots are different spellings
+// of one directory — one through a symlink — share them. The file lock
+// taken after it is what coordinates separate processes; this mutex only
+// spares goroutines of one process from polling for it.
+var packLocks sync.Map // real pack dir -> *sync.Mutex
+
+// lockPack takes the write lock of the pack directory dir, which must
+// exist, and returns the function releasing it: first the in-process mutex,
+// then the cross-process file lock. Holding it, a writer may assume nothing
+// else changes the pack: what it read stays true until it is done.
+func lockPack(dir string) (unlock func(), err error) {
 	key := filepath.Clean(dir)
 	if abs, err := filepath.Abs(dir); err == nil {
 		key = abs
 	}
+	if real, err := filepath.EvalSymlinks(key); err == nil {
+		key = real
+	}
 	mu, _ := packLocks.LoadOrStore(key, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
-	return mu.(*sync.Mutex).Unlock
+	lock, err := AcquireFileLock(context.Background(), filepath.Join(key, packLockName))
+	if err != nil {
+		mu.(*sync.Mutex).Unlock()
+		return nil, fmt.Errorf("pack: locking %s: %w", dir, err)
+	}
+	return func() {
+		lock.Unlock() //nolint:errcheck,gosec // nothing to do about a failed unlock
+		mu.(*sync.Mutex).Unlock()
+	}, nil
 }
+
+// layoutHook, if set, is called at named points of a store ("place": the
+// tarball is about to be put into the staging directory; "rename": the
+// staging directory is about to become the version directory at path).
+// Tests use it to do what another, uncoordinated writer or a failing disk
+// would do at that moment.
+var layoutHook func(point, path string)
+
+// layoutRename moves a staged tarball into the layout; a variable so a test
+// can make it fail the way a staging area on another filesystem does.
+var layoutRename = os.Rename
 
 // validatePublishRef checks ref the way ParseReference would have, so a
 // hand-built Reference can't name a path outside the pack's directory.
@@ -97,7 +130,10 @@ func fileSource(path string) (*tarballSource, error) {
 		return nil, err
 	}
 	return &tarballSource{info: info, place: func(dst string) error {
-		if err := os.Rename(path, dst); err != nil {
+		if layoutHook != nil {
+			layoutHook("place", path)
+		}
+		if err := layoutRename(path, dst); err != nil {
 			if err := copyFile(path, dst); err != nil {
 				return err
 			}
@@ -285,16 +321,40 @@ func (l Layout) ImportFile(ref Reference, manifestRaw, infoRaw []byte, tarballPa
 	return l.store(ref, src, manifestRaw, infoRaw, publishedAt, true)
 }
 
+// errVersionOccupied reports that a version directory with a tarball in it
+// appeared where one was about to be put.
+var errVersionOccupied = errors.New("version directory is occupied")
+
 // store writes a validated version — its tarball and the manifest.json and
 // info.json to serve for it — and lists it in the index, under the pack's
 // write lock. exactMetadata says the served metadata is part of the
 // version's identity (an import: its bytes are what locks pin), so stored
 // metadata that differs is a conflict rather than something to rewrite.
 func (l Layout) store(ref Reference, src *tarballSource, manifestJSON, infoJSON []byte, publishedAt time.Time, exactMetadata bool) error {
-	digest := src.info.Tarball.SHA256
 	dir := l.packDir(ref.Namespace, ref.Name)
-	defer lockPack(dir)()
+	if err := l.ensurePackDir(dir); err != nil {
+		return err
+	}
+	unlock, err := lockPack(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// The lock makes one pass enough between writers that take it. A
+	// version directory that shows up anyway (a writer that does not, or an
+	// operator's cp) sends the store back to the top, where it is compared
+	// like any stored version: the same bytes are a no-op, others a
+	// conflict. It is never removed to make room.
+	for attempt := 0; ; attempt++ {
+		err := l.storeLocked(dir, ref, src, manifestJSON, infoJSON, publishedAt, exactMetadata)
+		if !errors.Is(err, errVersionOccupied) || attempt > 0 {
+			return err
+		}
+	}
+}
 
+func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manifestJSON, infoJSON []byte, publishedAt time.Time, exactMetadata bool) error {
+	digest := src.info.Tarball.SHA256
 	ix, _, err := l.reconcileLocked(dir, ref.Repository(), true)
 	if errors.Is(err, errIndexFull) {
 		return fmt.Errorf("%w: %w", ErrInvalidPack, err)
@@ -314,7 +374,8 @@ func (l Layout) store(ref Reference, src *tarballSource, manifestJSON, infoJSON 
 	metadata := map[string][]byte{manifestFileName: manifestJSON, infoFileName: infoJSON}
 	version := IndexVersion{Tag: ref.Tag, PublishedAt: publishedAt.UTC(), SHA256: digest}
 	// repair: the directory already holds exactly this tarball, and only
-	// whatever a crash left unwritten around it needs completing.
+	// whatever a crash left unwritten (or damaged) around it needs
+	// completing.
 	repair := false
 	if stored != "" {
 		have, _, err := hashFile(filepath.Join(verDir, TarballName))
@@ -326,17 +387,28 @@ func (l Layout) store(ref Reference, src *tarballSource, manifestJSON, infoJSON 
 			}
 			if exactMetadata {
 				for name, want := range metadata {
-					got, err := os.ReadFile(filepath.Join(verDir, name))
+					path := filepath.Join(verDir, name)
+					got, err := os.ReadFile(path)
 					if err != nil && !errors.Is(err, os.ErrNotExist) {
 						return err
 					}
-					if err == nil && !bytes.Equal(got, want) {
+					// A stored document that says something else is a
+					// conflict. One that is missing or is not a usable
+					// document at all (a write cut short) is damage, and
+					// is repaired exactly as PublishFile repairs it.
+					if err == nil && !bytes.Equal(got, want) && storedMetadataOK(path, digest) {
 						return fmt.Errorf("%w: %s (stored %s differs)", ErrVersionExists, ref, name)
 					}
 				}
 			}
 			repair = true
 			version.PublishedAt = fileModTime(filepath.Join(verDir, TarballName), publishedAt)
+			if listed != nil && listed.SHA256 != digest {
+				// The directory is the truth (it is what gets served, and
+				// what was just compared); an index that says otherwise is
+				// corrected.
+				listed.SHA256 = digest
+			}
 		case !errors.Is(err, os.ErrNotExist):
 			return err
 		case listed != nil && listed.SHA256 != digest:
@@ -372,6 +444,26 @@ func (l Layout) store(ref Reference, src *tarballSource, manifestJSON, infoJSON 
 		return err
 	}
 	return WriteFileAtomic(filepath.Join(dir, IndexFileName), indexJSON)
+}
+
+// ensurePackDir creates the pack directory dir if need be, making the new
+// directories themselves durable, up to Root.
+func (l Layout) ensurePackDir(dir string) error {
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	root := filepath.Clean(l.Root)
+	for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
+		if err := syncDir(d); err != nil {
+			return err
+		}
+		if d == root || d == filepath.Dir(d) {
+			return nil
+		}
+	}
 }
 
 // storedTag returns the spelling under which tag is already stored for the
@@ -460,53 +552,38 @@ func marshalMetadata(manifest *Manifest, info *Info) (manifestJSON, infoJSON []b
 }
 
 // indexWith returns index.json with v added to ix (ix itself is updated too).
-// An index that would outgrow what clients read is refused with
+// An index that would list more versions than clients read is refused with
 // ErrInvalidPack: the pack has too many versions, and that is the
-// publisher's to fix, not a storage failure.
+// publisher's to fix, not a storage failure. (maxIndexVersions entries with
+// the longest tags are under 3 MiB, so the count is what bounds the size:
+// an index within it is always within maxIndexBytes.)
 func indexWith(ref Reference, ix *Index, v IndexVersion) ([]byte, error) {
 	if ix.Name == "" {
 		ix.Name = ref.Repository()
 	}
 	if ix.Find(v.Tag) == nil {
 		if len(ix.Versions) >= maxIndexVersions {
-			return nil, fmt.Errorf("%w: %s already has %d versions, the most an %s may list", ErrInvalidPack, ref.Repository(), maxIndexVersions, IndexFileName)
+			return nil, fmt.Errorf("%w: %s already has %d versions, the most an %s may list (the pack has too many versions)", ErrInvalidPack, ref.Repository(), maxIndexVersions, IndexFileName)
 		}
 		if err := ix.add(v); err != nil {
 			return nil, err
 		}
 	}
-	indexJSON, err := marshalJSON(ix)
-	if err != nil {
-		return nil, err
-	}
-	if len(indexJSON) > maxIndexBytes {
-		return nil, fmt.Errorf("%w: %s for %s would be %d bytes, over the %d-byte limit clients accept (the pack has too many versions)",
-			ErrInvalidPack, IndexFileName, ref.Repository(), len(indexJSON), maxIndexBytes)
-	}
-	return indexJSON, nil
+	return marshalJSON(ix)
 }
 
 // storeVersion writes a version's files into a temporary directory inside
 // the pack directory dir, fsyncs them, and renames the directory to tag — so
-// {tag}/ either doesn't exist or is complete, even across a crash. Whatever
-// was at {tag} before (the caller has established it holds no published
-// content) is replaced. The caller holds the pack lock.
+// {tag}/ either doesn't exist or is complete, even across a crash. The
+// caller holds the pack lock and has established that {tag} holds no
+// published content.
+//
+// Nothing that holds a tarball is ever removed to make room: if such a
+// directory is in the way at the moment of the rename, errVersionOccupied
+// is returned and the caller compares the version like any stored one. A
+// leftover without a tarball (an interrupted write of an older layout, an
+// empty directory) is moved aside first and deleted afterwards.
 func (l Layout) storeVersion(dir, tag string, src *tarballSource, metadata map[string][]byte) error {
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-		// Make the new directories themselves durable, up to Root.
-		root := filepath.Clean(l.Root)
-		for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
-			if err := syncDir(d); err != nil {
-				return err
-			}
-			if d == root || d == filepath.Dir(d) {
-				break
-			}
-		}
-	}
 	removeStaleTemps(dir)
 	tmp, err := os.MkdirTemp(dir, "."+tag+tempMarker+"*")
 	if err != nil {
@@ -539,13 +616,43 @@ func (l Layout) storeVersion(dir, tag string, src *tarballSource, metadata map[s
 		return err
 	}
 	verDir := filepath.Join(dir, tag)
-	if err := os.RemoveAll(verDir); err != nil {
-		return err
+	if layoutHook != nil {
+		layoutHook("rename", verDir)
 	}
-	if err := os.Rename(tmp, verDir); err != nil {
+	if err := renameVersionDir(tmp, verDir); err != nil {
 		return err
 	}
 	return syncDir(dir)
+}
+
+// renameVersionDir renames the complete staging directory tmp to verDir. A
+// rename onto an existing directory only succeeds, where it succeeds at
+// all, if that directory is empty; when something is in the way it is
+// either a directory holding a tarball (errVersionOccupied) or a leftover,
+// which is moved aside — never deleted in place — before one more try.
+func renameVersionDir(tmp, verDir string) error {
+	err := os.Rename(tmp, verDir)
+	if err == nil {
+		return nil
+	}
+	if _, serr := os.Lstat(verDir); serr != nil {
+		return err // nothing in the way: the rename failed for its own reasons
+	}
+	if _, serr := os.Lstat(filepath.Join(verDir, TarballName)); serr == nil {
+		return errVersionOccupied
+	}
+	aside := tmp + ".old"
+	if err := os.Rename(verDir, aside); err != nil {
+		return err
+	}
+	defer os.RemoveAll(aside) //nolint:errcheck // a leftover is a stale temp
+	if err := os.Rename(tmp, verDir); err != nil {
+		if _, serr := os.Lstat(filepath.Join(verDir, TarballName)); serr == nil {
+			return errVersionOccupied
+		}
+		return err
+	}
+	return nil
 }
 
 // ReadIndex loads a pack's index.json, or an empty index if none exists yet.

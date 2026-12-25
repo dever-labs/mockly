@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -30,9 +29,14 @@ type ReconcileReport struct {
 	// the same bytes again restores the files; until then the version
 	// resolves but can't be downloaded, which an operator needs to know.
 	Missing []string
+	// Corrected are the tags whose index entry stated another tarball digest
+	// than the pack.tar.gz in their directory has. The directory is what is
+	// served and what clients verify, so the index was changed to match it.
+	Corrected []string
 	// Incomplete are directories under the pack that are neither listed nor
-	// a complete version (leftovers of an interrupted write). They are left
-	// alone; a publish of that tag replaces them.
+	// a complete version (leftovers of an interrupted write, or a tarball
+	// that is not the one its manifest.json names). They are left alone; a
+	// publish of that tag completes or replaces them.
 	Incomplete []string
 	// Rewritten reports that index.json was written.
 	Rewritten bool
@@ -40,7 +44,7 @@ type ReconcileReport struct {
 
 // Notable reports whether there is anything in the report worth logging.
 func (r *ReconcileReport) Notable() bool {
-	return r.IndexProblem != "" || len(r.Added) > 0 || len(r.Missing) > 0 || len(r.Incomplete) > 0 || r.Rewritten
+	return r.IndexProblem != "" || len(r.Added) > 0 || len(r.Missing) > 0 || len(r.Corrected) > 0 || len(r.Incomplete) > 0 || r.Rewritten
 }
 
 // String renders the report on one line, for a log.
@@ -54,6 +58,9 @@ func (r *ReconcileReport) String() string {
 	}
 	if len(r.Missing) > 0 {
 		parts = append(parts, "listed but missing on disk: "+strings.Join(r.Missing, ", "))
+	}
+	if len(r.Corrected) > 0 {
+		parts = append(parts, "corrected the digest listed for "+strings.Join(r.Corrected, ", "))
 	}
 	if len(r.Incomplete) > 0 {
 		parts = append(parts, "incomplete directories left alone: "+strings.Join(r.Incomplete, ", "))
@@ -71,9 +78,14 @@ func (r *ReconcileReport) String() string {
 //     unparseable is rebuilt instead of failing every publish to the pack
 //     (and being served as it is) forever;
 //   - every complete version directory — manifest.json naming this pack and
-//     tag with a tarball digest, info.json, and a pack.tar.gz of the size the
-//     manifest states — that the index doesn't list is added, with the
+//     tag with a tarball digest, info.json, and a pack.tar.gz with exactly
+//     that size and digest — that the index doesn't list is added, with the
 //     tarball's modification time as its publish time;
+//   - an index entry stating another digest than its directory's tarball has
+//     is corrected to the tarball's (reported as Corrected): every listed
+//     version's tarball is hashed, which makes a reconcile proportional to
+//     what the pack stores — it runs at startup and on repair, not per
+//     request;
 //   - ordering and "latest" are recomputed.
 //
 // It never drops the entry of a version whose directory is complete, and it
@@ -89,7 +101,14 @@ func (l Layout) Reconcile(namespace, name string) (*ReconcileReport, error) {
 		return nil, fmt.Errorf("pack: invalid pack name %q", truncateForError(namespace+"/"+name))
 	}
 	dir := l.packDir(namespace, name)
-	defer lockPack(dir)()
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return &ReconcileReport{Pack: namespace + "/" + name}, nil // nothing was ever published here
+	}
+	unlock, err := lockPack(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	_, report, err := l.reconcileLocked(dir, namespace+"/"+name, false)
 	return report, err
 }
@@ -99,25 +118,36 @@ func (l Layout) Reconcile(namespace, name string) (*ReconcileReport, error) {
 // pack. A pack that can't be reconciled doesn't stop the others; the errors
 // are returned joined.
 func (l Layout) ReconcileAll() ([]ReconcileReport, error) {
-	dirs, err := filepath.Glob(filepath.Join(l.Root, "v1", "packs", "*", "*"))
-	if err != nil {
+	// Directory listings, not a glob: Root is a path, and a glob would take
+	// "[", "*" or "\\" in it for pattern syntax (and silently find nothing).
+	packsDir := filepath.Join(l.Root, "v1", "packs")
+	namespaces, err := os.ReadDir(packsDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	sort.Strings(dirs)
 	var reports []ReconcileReport
 	var errs []error
-	for _, dir := range dirs {
-		namespace, name := filepath.Base(filepath.Dir(dir)), filepath.Base(dir)
-		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || !segmentRe.MatchString(namespace) || !segmentRe.MatchString(name) {
-			continue // not a pack directory
+	for _, ns := range namespaces { // os.ReadDir sorts by name
+		if !ns.IsDir() || !segmentRe.MatchString(ns.Name()) {
+			continue // not a namespace directory
 		}
-		report, err := l.Reconcile(namespace, name)
+		names, err := os.ReadDir(filepath.Join(packsDir, ns.Name()))
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s/%s: %w", namespace, name, err))
+			errs = append(errs, fmt.Errorf("%s: %w", ns.Name(), err))
 			continue
 		}
-		if report.Notable() {
-			reports = append(reports, *report)
+		for _, name := range names {
+			if !name.IsDir() || !segmentRe.MatchString(name.Name()) {
+				continue // not a pack directory
+			}
+			report, err := l.Reconcile(ns.Name(), name.Name())
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s/%s: %w", ns.Name(), name.Name(), err))
+				continue
+			}
+			if report.Notable() {
+				reports = append(reports, *report)
+			}
 		}
 	}
 	return reports, errors.Join(errs...)
@@ -162,9 +192,20 @@ func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *Reconcil
 		return ix, report, nil
 	}
 
-	for _, v := range ix.Versions {
-		if !versionServable(filepath.Join(dir, v.Tag)) {
+	for i := range ix.Versions {
+		v := &ix.Versions[i]
+		verDir := filepath.Join(dir, v.Tag)
+		if !versionServable(verDir) {
 			report.Missing = append(report.Missing, v.Tag)
+			continue
+		}
+		have, _, err := hashFile(filepath.Join(verDir, TarballName))
+		if err != nil {
+			return nil, nil, err
+		}
+		if have != v.SHA256 {
+			v.SHA256 = have
+			report.Corrected = append(report.Corrected, v.Tag)
 		}
 	}
 	for _, tag := range unlisted {
@@ -189,11 +230,9 @@ func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *Reconcil
 	if bytes.Equal(indexJSON, raw) {
 		return ix, report, nil
 	}
+	// (The count bounds the size too: see indexWith.)
 	if len(ix.Versions) > maxIndexVersions {
 		return nil, nil, fmt.Errorf("pack: the reconciled %s for %s would list %d versions, over the limit of %d clients accept", IndexFileName, repo, len(ix.Versions), maxIndexVersions)
-	}
-	if len(indexJSON) > maxIndexBytes {
-		return nil, nil, fmt.Errorf("pack: the reconciled %s for %s would be %d bytes, over the %d-byte limit clients accept", IndexFileName, repo, len(indexJSON), maxIndexBytes)
 	}
 	if err := WriteFileAtomic(indexPath, indexJSON); err != nil {
 		return nil, nil, err
@@ -263,10 +302,10 @@ func versionServable(verDir string) bool {
 }
 
 // completeVersion reports whether verDir is a complete stored version of
-// repo:tag, and if so its index entry. The tarball is not re-hashed (that
-// would make starting a server proportional to everything it stores): it
-// was verified when the directory was written, and the directory was renamed
-// into place only once complete.
+// repo:tag, and if so its index entry: the three served files, a
+// manifest.json for this pack and tag, and a pack.tar.gz with the size and
+// the digest that manifest states. The tarball is hashed — an entry is
+// about to vouch for it.
 func completeVersion(verDir, repo, tag string) (IndexVersion, bool) {
 	if !isSemver(tag) || !versionServable(verDir) {
 		return IndexVersion{}, false
@@ -284,6 +323,9 @@ func completeVersion(verDir, repo, tag string) (IndexVersion, bool) {
 	}
 	fi, err := os.Stat(filepath.Join(verDir, TarballName))
 	if err != nil || fi.Size() != m.Tarball.SizeBytes {
+		return IndexVersion{}, false
+	}
+	if have, _, err := hashFile(filepath.Join(verDir, TarballName)); err != nil || have != m.Tarball.SHA256 {
 		return IndexVersion{}, false
 	}
 	return IndexVersion{Tag: tag, PublishedAt: fi.ModTime().UTC(), SHA256: m.Tarball.SHA256}, true

@@ -8,19 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
-
-// registryTokenEnvPrefix + the host in UPPER_SNAKE form names the env var
-// holding a bearer token for that registry, e.g. for
-// "mockly-registry.acme.internal:5000":
-//
-//	MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL_5000
-//
-// It lets ephemeral CI runners authenticate without any stored session.
-const registryTokenEnvPrefix = "MOCKLY_REGISTRY_TOKEN_"
 
 // Response size caps for the small JSON documents. The tarball cap is
 // MaxTarballBytes. Build and Layout.Publish refuse to produce a manifest.json
@@ -152,25 +142,6 @@ func isLoopbackHost(hostport string) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
-}
-
-// TokenEnvVar returns the env var name checked for host's bearer token.
-func TokenEnvVar(host string) string {
-	var b strings.Builder
-	b.WriteString(registryTokenEnvPrefix)
-	for _, r := range strings.ToUpper(host) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	return b.String()
-}
-
-// TokenFromEnv returns the token in TokenEnvVar(host), or "".
-func TokenFromEnv(host string) string {
-	return strings.TrimSpace(os.Getenv(TokenEnvVar(host)))
 }
 
 // packURL builds /v1/packs/{namespace}/{name}/<parts...> on ref's registry.

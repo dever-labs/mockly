@@ -406,7 +406,7 @@ func TestTokenFromEnvIsSentAsBearer(t *testing.T) {
 }
 
 func TestTokenEnvVarAndBaseURL(t *testing.T) {
-	if got := pack.TokenEnvVar("mockly-registry.acme.internal:5000"); got != "MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL_5000" {
+	if got := pack.TokenEnvVar("mockly-registry.acme.internal:5000"); got != "MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL___5000" {
 		t.Fatalf("TokenEnvVar = %s", got)
 	}
 	for host, want := range map[string]string{

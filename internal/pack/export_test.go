@@ -5,3 +5,6 @@ package pack
 func ReadArchiveWithLimits(tarball []byte, unpackedBytes int64, entries int) (*Archive, error) {
 	return readArchive(tarball, archiveLimits{unpackedBytes: unpackedBytes, entries: entries})
 }
+
+// CanonicalHost exposes the host normalisation credentials are keyed by.
+var CanonicalHost = canonicalHost

@@ -70,7 +70,7 @@
         "clients/rust-testcontainers/README.md",
         "clients/dotnet/README.md",
 
-        {"type": "yaml", "path": "helm/mockly-registry/Chart.yaml", "jsonpath": "$.version"}
+        "helm/mockly-registry/Chart.yaml"
       ]
     }
   }

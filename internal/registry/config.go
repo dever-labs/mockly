@@ -48,7 +48,7 @@ type TLSConfig struct {
 
 // UpstreamConfig is the registry a mirror pulls from on a cache miss.
 type UpstreamConfig struct {
-	// URL is the upstream's base URL, e.g. https://registry.mockly.dev.
+	// URL is the upstream's base URL, e.g. https://mockly-packs.dever.dk.
 	URL string `yaml:"url"`
 	// TokenEnv optionally names an env var holding a token for the upstream.
 	TokenEnv string `yaml:"token_env,omitempty"`

@@ -412,11 +412,11 @@ func TestTokenEnvVarAndBaseURL(t *testing.T) {
 		t.Fatalf("TokenEnvVar = %s", got)
 	}
 	for host, want := range map[string]string{
-		"registry.mockly.dev": "https://registry.mockly.dev",
-		"localhost:5000":      "http://localhost:5000",
-		"127.0.0.1:8080":      "http://127.0.0.1:8080",
-		"[::1]:5000":          "http://[::1]:5000",
-		"10.0.0.1:5000":       "https://10.0.0.1:5000",
+		"mockly-packs.dever.dk": "https://mockly-packs.dever.dk",
+		"localhost:5000":        "http://localhost:5000",
+		"127.0.0.1:8080":        "http://127.0.0.1:8080",
+		"[::1]:5000":            "http://[::1]:5000",
+		"10.0.0.1:5000":         "https://10.0.0.1:5000",
 	} {
 		if got := pack.DefaultBaseURL(host); got != want {
 			t.Errorf("DefaultBaseURL(%s) = %s, want %s", host, got, want)

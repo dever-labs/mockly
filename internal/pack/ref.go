@@ -16,7 +16,7 @@ import (
 // that omit a host segment, Docker-style. It can be overridden for a single
 // process via the MOCKLY_DEFAULT_REGISTRY_HOST environment variable (applied
 // only to host-less references; an explicit host in a reference always wins).
-const DefaultRegistryHost = "registry.mockly.dev"
+const DefaultRegistryHost = "mockly-packs.dever.dk"
 
 // defaultHostEnv overrides DefaultRegistryHost for host-less references.
 const defaultHostEnv = "MOCKLY_DEFAULT_REGISTRY_HOST"
@@ -29,7 +29,7 @@ const LatestTag = "latest"
 //
 //	mockly-registry.acme.internal/payments-team/payments-api:^2.3.0
 //	payments-team/payments-api            (host defaulted, latest)
-//	registry.mockly.dev/acme/legacy:1.0.2#get-order   (inline single-mock)
+//	mockly-packs.dever.dk/acme/legacy:1.0.2#get-order   (inline single-mock)
 //
 // The wire protocol underneath is Mockly's own index+tarball API; only the
 // naming convention is borrowed from Docker/OCI.

@@ -61,7 +61,7 @@ func TestLockCheckDrift(t *testing.T) {
 		return r
 	}
 	l := &pack.LockFile{Version: pack.LockVersion, Packs: []pack.LockEntry{
-		{Ref: "registry.mockly.dev/team/api", Tag: "^2.3.0", ResolvedTag: "2.4.1"},
+		{Ref: "mockly-packs.dever.dk/team/api", Tag: "^2.3.0", ResolvedTag: "2.4.1"},
 	}}
 
 	// In sync.

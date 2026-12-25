@@ -44,7 +44,7 @@ Configure with a registry.yaml (--config) and/or flags; flags win:
   storage: /var/lib/mockly-registry
   private: false              # true: reads and search need a token too
   upstream:                   # optional: pull-through mirror
-    url: https://registry.mockly.dev
+    url: https://mockly-packs.dever.dk
   tokens:
     - name: ci
       sha256: <hex>           # from "mockly registry token"
@@ -98,7 +98,7 @@ Examples:
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to a registry.yaml")
 	cmd.Flags().StringVar(&listen, "listen", registry.DefaultListen, "Address to listen on")
 	cmd.Flags().StringVar(&storage, "storage", "./mockly-registry", "Directory to store packs in")
-	cmd.Flags().StringVar(&upstream, "upstream", "", "Mirror this upstream registry (e.g. https://registry.mockly.dev)")
+	cmd.Flags().StringVar(&upstream, "upstream", "", "Mirror this upstream registry (e.g. https://mockly-packs.dever.dk)")
 	cmd.Flags().StringVar(&tokenEnv, "token-env", "", "Accept the token in this env var for publishing to every namespace")
 	cmd.Flags().BoolVar(&private, "private", false, "Require a token for reads and search too")
 	return cmd

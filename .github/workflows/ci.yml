@@ -438,6 +438,7 @@ jobs:
       contents: write # attach release assets
       packages: write # push the Docker image to ghcr.io
       id-token: write # OpenBao login, to mint the tap/scoop App token
+      actions: write # start deploy.yml (last step)
     env:
       GORELEASER_VERSION: "2.18.3"
     steps:
@@ -522,6 +523,29 @@ jobs:
           # Read by .goreleaser.yaml's homebrew_casks/scoops repository.token.
           TAP_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
         run: goreleaser release --clean
+
+      # The image is on GHCR now. deploy.yml signs it, publishes the
+      # mockly-registry Helm chart and opens the prod PR in dever-labs/homelab.
+      # It is started on the tag, not called from here, because the signatures
+      # must carry the identity .../.github/workflows/deploy.yml@refs/tags/vX.Y.Z:
+      # that is what homelab's signature policy and the OpenBao cd-mockly role
+      # trust. (A workflow_dispatch is one of the few events GITHUB_TOKEN may
+      # start.) A failure there never touches the assets published above.
+      - name: Start the registry deploy (deploy.yml on the tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Tags from before deploy.yml existed (re-published by workflow_dispatch)
+          # have no workflow to start.
+          if ! git cat-file -e "HEAD:.github/workflows/deploy.yml" 2>/dev/null; then
+            echo "::notice::${TAG} has no deploy.yml; the registry deploy is skipped"
+            exit 0
+          fi
+          gh workflow run deploy.yml --ref "${TAG}" -f dry_run=false -f build_run_id="${GITHUB_RUN_ID}"
+          echo "Started deploy.yml on ${TAG}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml" >> "$GITHUB_STEP_SUMMARY"
 
   # ─── Publish NuGet package ──────────────────────────────────────────────────
   nuget-publish:

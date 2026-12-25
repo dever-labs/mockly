@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -26,9 +25,55 @@ any registry; these commands are for operating one.`,
 	return cmd
 }
 
+// registryServeFlags are the `registry serve` flags that override or extend
+// a registry.yaml.
+type registryServeFlags struct {
+	configPath, listen, storage, upstream, tokenEnv, logFormat, logLevel string
+	private                                                              bool
+}
+
+// config builds the server configuration: the --config file if given, with
+// every flag the user actually set applied on top. changed reports whether
+// a flag was set on the command line.
+func (f registryServeFlags) config(changed func(name string) bool) (*registry.Config, error) {
+	cfg := &registry.Config{}
+	if f.configPath != "" {
+		var err error
+		if cfg, err = registry.LoadConfig(f.configPath); err != nil {
+			return nil, err
+		}
+	}
+	if changed("listen") || cfg.Listen == "" {
+		cfg.Listen = f.listen
+	}
+	if changed("storage") || cfg.Storage == "" {
+		cfg.Storage = f.storage
+	}
+	if changed("private") {
+		cfg.Private = f.private
+	}
+	if changed("log-format") {
+		cfg.LogFormat = f.logFormat
+	}
+	if changed("log-level") {
+		cfg.LogLevel = f.logLevel
+	}
+	if f.upstream != "" {
+		// Only the URL: the config file's token_env, namespaces and the rest
+		// of the upstream block stay as they are.
+		if cfg.Upstream == nil {
+			cfg.Upstream = &registry.UpstreamConfig{}
+		}
+		cfg.Upstream.URL = f.upstream
+	}
+	if f.tokenEnv != "" {
+		cfg.Tokens = append(cfg.Tokens, registry.TokenConfig{Name: f.tokenEnv, Env: f.tokenEnv, Publish: []string{"*"}})
+	}
+	return cfg, nil
+}
+
 func registryServeCmd() *cobra.Command {
-	var configPath, listen, storage, upstream, tokenEnv string
-	var private bool
+	var f registryServeFlags
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve a pack registry",
@@ -36,53 +81,50 @@ func registryServeCmd() *cobra.Command {
 search, and optionally a pull-through mirror of an upstream registry.
 
 The storage directory holds exactly the files served under /v1/packs, so any
-static file server pointed at it is also a (read-only) registry.
+static file server pointed at it is also a (read-only) registry. The server
+writes nowhere else, and only one registry process may use a storage directory
+at a time (a second one refuses to start).
 
-Configure with a registry.yaml (--config) and/or flags; flags win:
+Configure with a registry.yaml (--config) and/or flags; a flag given on the
+command line wins over the file. The most common fields:
 
   listen: ":5000"
-  storage: /var/lib/mockly-registry
-  private: false              # true: reads and search need a token too
-  upstream:                   # optional: pull-through mirror
-    url: https://mockly-packs.dever.dk
+  storage: /var/lib/mockly-registry  # relative paths: the working directory
+  private: false                     # true: reads and search need a token too
+  log_format: text                   # or json
   tokens:
     - name: ci
-      sha256: <hex>           # from "mockly registry token"
+      sha256: <hex>                  # from "mockly registry token"
       publish: ["payments-team", "acme-*"]
     - name: admin
       env: REGISTRY_ADMIN_TOKEN
       publish: ["*"]
+  upstream:                          # optional: pull-through mirror
+    url: https://mockly-packs.dever.dk
+
+Also served: GET /healthz (liveness), GET /readyz (200 while storage is
+writable) and GET /metrics (Prometheus).
+
+SIGTERM and SIGINT stop accepting connections and let in-flight requests
+finish (shutdown_grace, default 30s); a clean drain exits 0.
 
 Examples:
   mockly registry serve --storage ./registry --token-env REGISTRY_TOKEN
-  mockly registry serve --config /etc/mockly/registry.yaml`,
+  mockly registry serve --config /etc/mockly/registry.yaml --log-format json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg := &registry.Config{}
-			if configPath != "" {
-				var err error
-				if cfg, err = registry.LoadConfig(configPath); err != nil {
-					return err
-				}
+			cfg, err := f.config(cmd.Flags().Changed)
+			if err != nil {
+				return err
 			}
-			flags := cmd.Flags()
-			if flags.Changed("listen") || cfg.Listen == "" {
-				cfg.Listen = listen
+			log, err := registry.NewLogger(*cfg, cmd.ErrOrStderr())
+			if err != nil {
+				return err
 			}
-			if flags.Changed("storage") || cfg.Storage == "" {
-				cfg.Storage = storage
+			if f.tokenEnv != "" {
+				log.Info("--token-env: accepting the token held in this environment variable for publishing to every namespace; "+
+					"it is named after the variable in logs and whoami", "env", f.tokenEnv, "token", f.tokenEnv, "publish", "*")
 			}
-			if flags.Changed("private") {
-				cfg.Private = private
-			}
-			if upstream != "" {
-				cfg.Upstream = &registry.UpstreamConfig{URL: upstream}
-			}
-			if tokenEnv != "" {
-				cfg.Tokens = append(cfg.Tokens, registry.TokenConfig{Name: tokenEnv, Env: tokenEnv, Publish: []string{"*"}})
-			}
-
-			log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 			if len(cfg.Tokens) == 0 {
 				log.Warn("no tokens configured: the registry is read-only (nothing can publish)")
 			}
@@ -90,17 +132,19 @@ Examples:
 			if err != nil {
 				return err
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			return srv.Run(ctx)
 		},
 	}
-	cmd.Flags().StringVar(&configPath, "config", "", "Path to a registry.yaml")
-	cmd.Flags().StringVar(&listen, "listen", registry.DefaultListen, "Address to listen on")
-	cmd.Flags().StringVar(&storage, "storage", "./mockly-registry", "Directory to store packs in")
-	cmd.Flags().StringVar(&upstream, "upstream", "", "Mirror this upstream registry (e.g. https://mockly-packs.dever.dk)")
-	cmd.Flags().StringVar(&tokenEnv, "token-env", "", "Accept the token in this env var for publishing to every namespace")
-	cmd.Flags().BoolVar(&private, "private", false, "Require a token for reads and search too")
+	cmd.Flags().StringVar(&f.configPath, "config", "", "Path to a registry.yaml")
+	cmd.Flags().StringVar(&f.listen, "listen", registry.DefaultListen, "Address to listen on")
+	cmd.Flags().StringVar(&f.storage, "storage", "./mockly-registry", "Directory to store packs in (relative to the working directory)")
+	cmd.Flags().StringVar(&f.upstream, "upstream", "", "Mirror this upstream registry (e.g. https://mockly-packs.dever.dk); overrides upstream.url only")
+	cmd.Flags().StringVar(&f.tokenEnv, "token-env", "", "Also accept the token in this env var for publishing to every namespace (the token is named after the variable)")
+	cmd.Flags().BoolVar(&f.private, "private", false, "Require a token for reads and search too")
+	cmd.Flags().StringVar(&f.logFormat, "log-format", "text", "Log format: text or json")
+	cmd.Flags().StringVar(&f.logLevel, "log-level", "info", "Log level: debug, info, warn or error")
 	return cmd
 }
 
@@ -119,7 +163,7 @@ registry.yaml, so the config never holds a usable credential.`,
 			}
 			tok := "mkr_" + hex.EncodeToString(raw)
 			sum := sha256.Sum256([]byte(tok))
-			fmt.Printf("token:  %s\nsha256: %s\n", tok, hex.EncodeToString(sum[:]))
+			fmt.Fprintf(cmd.OutOrStdout(), "token:  %s\nsha256: %s\n", tok, hex.EncodeToString(sum[:]))
 			return nil
 		},
 	}

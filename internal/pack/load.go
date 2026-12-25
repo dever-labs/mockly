@@ -111,6 +111,9 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		}
 		return nil, nil, errors.New(msg)
 	}
+	if err := checkPackRules(cfg, label); err != nil {
+		return nil, nil, err
+	}
 	return cfg, warnings, nil
 }
 

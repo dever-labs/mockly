@@ -136,7 +136,10 @@ func parseCoAPPacket(data []byte) (string, string, uint16, []byte, []byte) {
 		delta := int(head >> 4)
 		length := int(head & 0x0f)
 		if idx+length > len(data) {
-			return coapMethod(code), strings.Join(pathParts, "/"), msgID, token, nil
+			// A truncated option: the path read so far, with its leading
+			// "/" like any other — the matcher only ever sees paths that
+			// start with one.
+			return coapMethod(code), "/" + strings.Join(pathParts, "/"), msgID, token, nil
 		}
 		optNum := lastOpt + delta
 		val := data[idx : idx+length]

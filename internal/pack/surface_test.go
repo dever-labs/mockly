@@ -278,8 +278,9 @@ func surfaceProtocols() []surfaceProtocol {
 //   - different ids on the same surface and port: a hard error naming both;
 //   - anything else: both are served.
 //
-// (On different ports only HTTP can serve both; the single-server protocols
-// refuse the second port whatever the mocks are.)
+// (On different ports HTTP serves both through a named listener; for the
+// other protocols the later pack runs a server of its own, which ids and
+// surfaces don't come into.)
 func TestMergeIDAndSurfaceMatrix(t *testing.T) {
 	labels := []string{"local config", "reg.example/team/a:1.0.0", "reg.example/team/b:1.0.0"}
 	for _, proto := range surfaceProtocols() {
@@ -322,8 +323,18 @@ func TestMergeIDAndSurfaceMatrix(t *testing.T) {
 							res, err := pack.MergePacks(local, packs)
 							switch {
 							case !samePort && !proto.multi:
-								if err == nil || !strings.Contains(err.Error(), "one "+proto.name+" server") {
-									t.Fatalf("err = %v, want the second port refused", err)
+								// The later source is a pack on a port nobody
+								// else uses: it runs a server of its own,
+								// whatever the ids and surfaces are.
+								if err != nil || len(res.Warnings) != 0 || len(local.PackServers) != 1 {
+									t.Fatalf("err = %v, warnings = %q, pack servers = %d; want the pack on its own server", err, res.Warnings, len(local.PackServers))
+								}
+								first, own := pair[0], pair[1]
+								if got := proto.served(local); len(got) != 1 || got[ids[first]] != surfaces[first] {
+									t.Fatalf("served by the protocol's server = %v, want only %s's mock", got, labels[first])
+								}
+								if got := proto.served(&config.Config{Protocols: local.PackServers[0].Protocols}); len(got) != 1 || got[ids[own]] != surfaces[own] {
+									t.Fatalf("served by the pack's own server = %v, want only %s's mock", got, labels[own])
 								}
 							case sameID:
 								if err != nil {
@@ -396,7 +407,7 @@ func TestMergeResultSummarisesEachPack(t *testing.T) {
 	a := packCfg(t, "a", httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("a1", "GET", "/a1"), methodMock("dup", "GET", "/dup"))+
 		"  redis:\n    enabled: true\n    port: 6379\n    mocks:\n      - {id: r1, command: GET, key: k, response: {type: string, value: v}}\n")
 	b := packCfg(t, "b", httpCfg("8900", methodMock("dup", "GET", "/dup"), methodMock("b1", "GET", "/b1")), func(s *pack.Spec) { s.PathPrefix = "/b"; s.PortOffset = 100 })
-	c := packCfg(t, "c", "protocols:\n  redis:\n    enabled: true\n    port: 6379\n")
+	c := packCfg(t, "c", "protocols:\n  redis:\n    enabled: true\n    port: 6380\n")
 	res := mustMergeResult(t, local, a, b, c)
 
 	var got []string
@@ -404,9 +415,9 @@ func TestMergeResultSummarisesEachPack(t *testing.T) {
 		got = append(got, p.String())
 	}
 	want := []string{
-		"reg.example/team/a:1.0.0: 1 http, 1 redis mocks, 2 overridden",
+		"reg.example/team/a:1.0.0: 1 http, 1 redis mocks, 2 overridden; own servers, with the pack's settings: redis on :6379",
 		"reg.example/team/b:1.0.0: 2 http mocks (path_prefix /b, port_offset 100)",
-		"reg.example/team/c:1.0.0: no mocks served",
+		"reg.example/team/c:1.0.0: no mocks served; own servers, with the pack's settings: redis on :6380",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("summaries:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -91,6 +91,302 @@ func launch(ctx context.Context, errCh chan<- error, start func(context.Context)
 	go func() { errCh <- start(ctx) }()
 }
 
+// runtime is what every protocol server of an instance shares.
+type runtime struct {
+	store *state.Store
+	sc    *scenarios.Store
+	log   *logger.Logger
+	wh    *webhook.Sender
+}
+
+// protocolServers are the servers started for one set of protocol blocks:
+// those of the merged config (Config.Protocols), or those a pack runs on
+// ports of its own (Config.PackServers).
+type protocolServers struct {
+	http      api.HTTPProtocol
+	ws        api.WSProtocol
+	grpc      api.GRPCProtocol
+	graphql   api.GraphQLProtocol
+	tcp       api.TCPProtocol
+	redis     api.RedisProtocol
+	smtp      api.SMTPProtocol
+	mqtt      api.MQTTProtocol
+	nats      api.NATSProtocol
+	snmp      api.SNMPProtocol
+	dns       api.DNSProtocol
+	amqp      api.AMQPProtocol
+	kafka     api.KafkaProtocol
+	ldap      api.LDAPProtocol
+	imap      api.IMAPProtocol
+	ftp       api.FTPProtocol
+	memcached api.MemcachedProtocol
+	stomp     api.STOMPProtocol
+	coap      api.CoAPProtocol
+	sip       api.SIPProtocol
+
+	// reloaders holds one closure per enabled protocol, registered right
+	// next to where that protocol's server is created, so adding a new
+	// protocol only means touching one place instead of keeping a startup
+	// block and a separate reload switch in sync. --watch calls all of them
+	// with the reloaded protocol blocks (each is a no-op if its protocol's
+	// section is absent from them) after a valid config reload.
+	reloaders []func(*config.ProtocolsConfig)
+}
+
+// startProtocols starts a server for every enabled protocol block of p. note
+// is appended to each server's line of the start banner.
+func startProtocols(ctx context.Context, errCh chan<- error, p *config.ProtocolsConfig, rt runtime, note string) *protocolServers {
+	ps := &protocolServers{}
+
+	if p.HTTP != nil && p.HTTP.Enabled {
+		srv := httpserver.New(p.HTTP, rt.store, rt.sc, rt.log, rt.wh)
+		ps.http = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.HTTP != nil {
+				srv.SetMocks(c.HTTP.Mocks)
+			}
+		})
+		fmt.Printf("→ HTTP mock server  on :%d%s\n", p.HTTP.Port, note)
+	}
+
+	if p.WebSocket != nil && p.WebSocket.Enabled {
+		srv := wsserver.New(p.WebSocket, rt.store, rt.sc, rt.log)
+		ps.ws = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.WebSocket != nil {
+				srv.SetMocks(c.WebSocket.Mocks)
+			}
+		})
+		fmt.Printf("→ WebSocket server  on :%d%s\n", p.WebSocket.Port, note)
+	}
+
+	if p.GRPC != nil && p.GRPC.Enabled {
+		srv := grpcserver.New(p.GRPC, rt.store, rt.sc, rt.log)
+		ps.grpc = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.GRPC == nil {
+				return
+			}
+			var mocks []config.GRPCMock
+			for _, svc := range c.GRPC.Services {
+				mocks = append(mocks, svc.Mocks...)
+			}
+			srv.SetMocks(mocks)
+		})
+		fmt.Printf("→ gRPC server       on :%d%s\n", p.GRPC.Port, note)
+	}
+
+	if p.GraphQL != nil && p.GraphQL.Enabled {
+		srv := graphqlserver.New(p.GraphQL, rt.store, rt.sc, rt.log)
+		ps.graphql = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.GraphQL != nil {
+				srv.SetMocks(c.GraphQL.Mocks)
+			}
+		})
+		fmt.Printf("→ GraphQL server    on :%d%s%s\n", p.GraphQL.Port, p.GraphQL.Path, note)
+	}
+
+	if p.TCP != nil && p.TCP.Enabled {
+		srv := tcpserver.New(p.TCP, rt.store, rt.sc, rt.log)
+		ps.tcp = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.TCP != nil {
+				srv.SetMocks(c.TCP.Mocks)
+			}
+		})
+		fmt.Printf("→ TCP server        on :%d%s\n", p.TCP.Port, note)
+	}
+
+	if p.Redis != nil && p.Redis.Enabled {
+		srv := redisserver.New(p.Redis, rt.store, rt.sc, rt.log)
+		ps.redis = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.Redis != nil {
+				srv.SetMocks(c.Redis.Mocks)
+			}
+		})
+		fmt.Printf("→ Redis server      on :%d%s\n", p.Redis.Port, note)
+	}
+
+	if p.SMTP != nil && p.SMTP.Enabled {
+		srv := smtpserver.New(p.SMTP, rt.sc, rt.log)
+		ps.smtp = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.SMTP != nil {
+				srv.SetRules(c.SMTP.Rules)
+			}
+		})
+		fmt.Printf("→ SMTP server       on :%d (%s)%s\n", p.SMTP.Port, p.SMTP.Domain, note)
+	}
+
+	if p.MQTT != nil && p.MQTT.Enabled {
+		srv := mqttserver.New(p.MQTT, rt.store, rt.sc, rt.log)
+		ps.mqtt = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.MQTT != nil {
+				srv.SetMocks(c.MQTT.Mocks)
+			}
+		})
+		fmt.Printf("→ MQTT broker       on :%d%s\n", p.MQTT.Port, note)
+	}
+
+	if p.NATS != nil && p.NATS.Enabled {
+		srv := natsserver.New(p.NATS, rt.store, rt.sc, rt.log)
+		ps.nats = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.NATS != nil {
+				srv.SetMocks(c.NATS.Mocks)
+			}
+		})
+		fmt.Printf("→ NATS server       on :%d%s\n", p.NATS.Port, note)
+	}
+
+	if p.SNMP != nil && p.SNMP.Enabled {
+		srv := snmpserver.New(p.SNMP, rt.store, rt.sc, rt.log)
+		ps.snmp = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.SNMP != nil {
+				srv.SetMocks(c.SNMP.Mocks)
+				srv.SetTraps(c.SNMP.Traps)
+			}
+		})
+		fmt.Printf("→ SNMP agent        on :%d%s\n", p.SNMP.Port, note)
+	}
+
+	if p.DNS != nil && p.DNS.Enabled {
+		srv := dnsserver.New(p.DNS, rt.store, rt.sc, rt.log)
+		ps.dns = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.DNS != nil {
+				srv.SetMocks(c.DNS.Mocks)
+			}
+		})
+		fmt.Printf("→ DNS server        on :%d%s\n", p.DNS.Port, note)
+	}
+
+	if p.AMQP != nil && p.AMQP.Enabled {
+		srv := amqpserver.New(p.AMQP, rt.store, rt.sc, rt.log)
+		ps.amqp = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.AMQP != nil {
+				srv.SetMocks(c.AMQP.Mocks)
+			}
+		})
+		fmt.Printf("→ AMQP server       on :%d%s\n", p.AMQP.Port, note)
+	}
+
+	if p.Kafka != nil && p.Kafka.Enabled {
+		srv := kafkaserver.New(p.Kafka, rt.store, rt.sc, rt.log)
+		ps.kafka = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.Kafka != nil {
+				srv.SetMocks(c.Kafka.Mocks)
+			}
+		})
+		fmt.Printf("→ Kafka server      on :%d%s\n", p.Kafka.Port, note)
+	}
+
+	if p.LDAP != nil && p.LDAP.Enabled {
+		srv := ldapserver.New(p.LDAP, rt.store, rt.sc, rt.log)
+		ps.ldap = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.LDAP != nil {
+				srv.SetMocks(c.LDAP.Mocks)
+			}
+		})
+		fmt.Printf("→ LDAP server       on :%d%s\n", p.LDAP.Port, note)
+	}
+
+	if p.IMAP != nil && p.IMAP.Enabled {
+		srv := imapserver.New(p.IMAP, rt.sc, rt.log)
+		ps.imap = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.IMAP != nil {
+				srv.SetMailboxes(c.IMAP.Mailboxes)
+			}
+		})
+		fmt.Printf("→ IMAP server       on :%d%s\n", p.IMAP.Port, note)
+	}
+
+	if p.FTP != nil && p.FTP.Enabled {
+		srv := ftpserver.New(p.FTP, rt.sc, rt.log)
+		ps.ftp = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.FTP != nil {
+				srv.SetFiles(c.FTP.Files)
+			}
+		})
+		fmt.Printf("→ FTP server        on :%d%s\n", p.FTP.Port, note)
+	}
+
+	if p.Memcached != nil && p.Memcached.Enabled {
+		srv := memcachedserver.New(p.Memcached, rt.store, rt.sc, rt.log)
+		ps.memcached = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.Memcached != nil {
+				srv.SetMocks(c.Memcached.Mocks)
+			}
+		})
+		fmt.Printf("→ Memcached server  on :%d%s\n", p.Memcached.Port, note)
+	}
+
+	if p.STOMP != nil && p.STOMP.Enabled {
+		srv := stompserver.New(p.STOMP, rt.store, rt.sc, rt.log)
+		ps.stomp = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.STOMP != nil {
+				srv.SetMocks(c.STOMP.Mocks)
+			}
+		})
+		fmt.Printf("→ STOMP server      on :%d%s\n", p.STOMP.Port, note)
+	}
+
+	if p.CoAP != nil && p.CoAP.Enabled {
+		srv := coapserver.New(p.CoAP, rt.store, rt.sc, rt.log)
+		ps.coap = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.CoAP != nil {
+				srv.SetMocks(c.CoAP.Mocks)
+			}
+		})
+		fmt.Printf("→ CoAP server       on :%d%s\n", p.CoAP.Port, note)
+	}
+
+	if p.SIP != nil && p.SIP.Enabled {
+		srv := sipserver.New(p.SIP, rt.store, rt.sc, rt.log)
+		ps.sip = srv
+		launch(ctx, errCh, srv.Start)
+		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
+			if c.SIP != nil {
+				srv.SetMocks(c.SIP.Mocks)
+			}
+		})
+		fmt.Printf("→ SIP server        on :%d%s\n", p.SIP.Port, note)
+	}
+
+	return ps
+}
+
 func runServers(cfg *config.Config, watch, frozen bool) error {
 	store := state.New()
 	engine.SetStore(store) // wires "state"/"state_set" template functions to this store
@@ -103,279 +399,29 @@ func runServers(cfg *config.Config, watch, frozen bool) error {
 
 	errCh := make(chan error, 20)
 
-	var httpSrv api.HTTPProtocol
-	var wsSrv api.WSProtocol
-	var grpcSrv api.GRPCProtocol
-	var graphqlSrv api.GraphQLProtocol
-	var tcpSrv api.TCPProtocol
-	var redisSrv api.RedisProtocol
-	var smtpSrv api.SMTPProtocol
-	var mqttSrv api.MQTTProtocol
-	var natsSrv api.NATSProtocol
-	var snmpSrv api.SNMPProtocol
-	var dnsSrv api.DNSProtocol
-	var amqpSrv api.AMQPProtocol
-	var kafkaSrv api.KafkaProtocol
-	var ldapSrv api.LDAPProtocol
-	var imapSrv api.IMAPProtocol
-	var ftpSrv api.FTPProtocol
-	var memcachedSrv api.MemcachedProtocol
-	var stompSrv api.STOMPProtocol
-	var coapSrv api.CoAPProtocol
-	var sipSrv api.SIPProtocol
+	rt := runtime{store: store, sc: sc, log: log, wh: wh}
+	ps := startProtocols(ctx, errCh, &cfg.Protocols, rt, "")
+	httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv := ps.http, ps.ws, ps.grpc, ps.graphql, ps.tcp, ps.redis, ps.smtp, ps.mqtt, ps.nats, ps.snmp, ps.dns, ps.amqp, ps.kafka, ps.ldap, ps.imap, ps.ftp, ps.memcached, ps.stomp, ps.coap, ps.sip
 
-	// reloaders holds one closure per enabled protocol, registered right
-	// next to where that protocol's server is created below, so adding a
-	// new protocol only means touching one place instead of keeping a
-	// startup block and a separate reload switch in sync. --watch calls
-	// all of them (each is a no-op if its protocol's section is absent
-	// from the reloaded config) after a valid config reload.
+	// reloaders are what --watch calls with a reloaded config: the servers
+	// of cfg.Protocols get its protocol blocks, each pack's own servers
+	// (cfg.PackServers; not managed through the API) the blocks that pack
+	// has in the reloaded config.
 	var reloaders []func(*config.Config)
-
-	if cfg.Protocols.HTTP != nil && cfg.Protocols.HTTP.Enabled {
-		srv := httpserver.New(cfg.Protocols.HTTP, store, sc, log, wh)
-		httpSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.HTTP != nil {
-				srv.SetMocks(c.Protocols.HTTP.Mocks)
-			}
-		})
-		fmt.Printf("→ HTTP mock server  on :%d\n", cfg.Protocols.HTTP.Port)
+	for _, reload := range ps.reloaders {
+		reloaders = append(reloaders, func(c *config.Config) { reload(&c.Protocols) })
 	}
-
-	if cfg.Protocols.WebSocket != nil && cfg.Protocols.WebSocket.Enabled {
-		srv := wsserver.New(cfg.Protocols.WebSocket, store, sc, log)
-		wsSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.WebSocket != nil {
-				srv.SetMocks(c.Protocols.WebSocket.Mocks)
-			}
-		})
-		fmt.Printf("→ WebSocket server  on :%d\n", cfg.Protocols.WebSocket.Port)
-	}
-
-	if cfg.Protocols.GRPC != nil && cfg.Protocols.GRPC.Enabled {
-		srv := grpcserver.New(cfg.Protocols.GRPC, store, sc, log)
-		grpcSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.GRPC == nil {
-				return
-			}
-			var mocks []config.GRPCMock
-			for _, svc := range c.Protocols.GRPC.Services {
-				mocks = append(mocks, svc.Mocks...)
-			}
-			srv.SetMocks(mocks)
-		})
-		fmt.Printf("→ gRPC server       on :%d\n", cfg.Protocols.GRPC.Port)
-	}
-
-	if cfg.Protocols.GraphQL != nil && cfg.Protocols.GraphQL.Enabled {
-		srv := graphqlserver.New(cfg.Protocols.GraphQL, store, sc, log)
-		graphqlSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.GraphQL != nil {
-				srv.SetMocks(c.Protocols.GraphQL.Mocks)
-			}
-		})
-		fmt.Printf("→ GraphQL server    on :%d%s\n", cfg.Protocols.GraphQL.Port, cfg.Protocols.GraphQL.Path)
-	}
-
-	if cfg.Protocols.TCP != nil && cfg.Protocols.TCP.Enabled {
-		srv := tcpserver.New(cfg.Protocols.TCP, store, sc, log)
-		tcpSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.TCP != nil {
-				srv.SetMocks(c.Protocols.TCP.Mocks)
-			}
-		})
-		fmt.Printf("→ TCP server        on :%d\n", cfg.Protocols.TCP.Port)
-	}
-
-	if cfg.Protocols.Redis != nil && cfg.Protocols.Redis.Enabled {
-		srv := redisserver.New(cfg.Protocols.Redis, store, sc, log)
-		redisSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.Redis != nil {
-				srv.SetMocks(c.Protocols.Redis.Mocks)
-			}
-		})
-		fmt.Printf("→ Redis server      on :%d\n", cfg.Protocols.Redis.Port)
-	}
-
-	if cfg.Protocols.SMTP != nil && cfg.Protocols.SMTP.Enabled {
-		srv := smtpserver.New(cfg.Protocols.SMTP, sc, log)
-		smtpSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.SMTP != nil {
-				srv.SetRules(c.Protocols.SMTP.Rules)
-			}
-		})
-		fmt.Printf("→ SMTP server       on :%d (%s)\n", cfg.Protocols.SMTP.Port, cfg.Protocols.SMTP.Domain)
-	}
-
-	if cfg.Protocols.MQTT != nil && cfg.Protocols.MQTT.Enabled {
-		srv := mqttserver.New(cfg.Protocols.MQTT, store, sc, log)
-		mqttSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.MQTT != nil {
-				srv.SetMocks(c.Protocols.MQTT.Mocks)
-			}
-		})
-		fmt.Printf("→ MQTT broker       on :%d\n", cfg.Protocols.MQTT.Port)
-	}
-
-	if cfg.Protocols.NATS != nil && cfg.Protocols.NATS.Enabled {
-		srv := natsserver.New(cfg.Protocols.NATS, store, sc, log)
-		natsSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.NATS != nil {
-				srv.SetMocks(c.Protocols.NATS.Mocks)
-			}
-		})
-		fmt.Printf("→ NATS server       on :%d\n", cfg.Protocols.NATS.Port)
-	}
-
-	if cfg.Protocols.SNMP != nil && cfg.Protocols.SNMP.Enabled {
-		srv := snmpserver.New(cfg.Protocols.SNMP, store, sc, log)
-		snmpSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.SNMP != nil {
-				srv.SetMocks(c.Protocols.SNMP.Mocks)
-				srv.SetTraps(c.Protocols.SNMP.Traps)
-			}
-		})
-		fmt.Printf("→ SNMP agent        on :%d\n", cfg.Protocols.SNMP.Port)
-	}
-
-	if cfg.Protocols.DNS != nil && cfg.Protocols.DNS.Enabled {
-		srv := dnsserver.New(cfg.Protocols.DNS, store, sc, log)
-		dnsSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.DNS != nil {
-				srv.SetMocks(c.Protocols.DNS.Mocks)
-			}
-		})
-		fmt.Printf("→ DNS server        on :%d\n", cfg.Protocols.DNS.Port)
-	}
-
-	if cfg.Protocols.AMQP != nil && cfg.Protocols.AMQP.Enabled {
-		srv := amqpserver.New(cfg.Protocols.AMQP, store, sc, log)
-		amqpSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.AMQP != nil {
-				srv.SetMocks(c.Protocols.AMQP.Mocks)
-			}
-		})
-		fmt.Printf("→ AMQP server       on :%d\n", cfg.Protocols.AMQP.Port)
-	}
-
-	if cfg.Protocols.Kafka != nil && cfg.Protocols.Kafka.Enabled {
-		srv := kafkaserver.New(cfg.Protocols.Kafka, store, sc, log)
-		kafkaSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.Kafka != nil {
-				srv.SetMocks(c.Protocols.Kafka.Mocks)
-			}
-		})
-		fmt.Printf("→ Kafka server      on :%d\n", cfg.Protocols.Kafka.Port)
-	}
-
-	if cfg.Protocols.LDAP != nil && cfg.Protocols.LDAP.Enabled {
-		srv := ldapserver.New(cfg.Protocols.LDAP, store, sc, log)
-		ldapSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.LDAP != nil {
-				srv.SetMocks(c.Protocols.LDAP.Mocks)
-			}
-		})
-		fmt.Printf("→ LDAP server       on :%d\n", cfg.Protocols.LDAP.Port)
-	}
-
-	if cfg.Protocols.IMAP != nil && cfg.Protocols.IMAP.Enabled {
-		srv := imapserver.New(cfg.Protocols.IMAP, sc, log)
-		imapSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.IMAP != nil {
-				srv.SetMailboxes(c.Protocols.IMAP.Mailboxes)
-			}
-		})
-		fmt.Printf("→ IMAP server       on :%d\n", cfg.Protocols.IMAP.Port)
-	}
-
-	if cfg.Protocols.FTP != nil && cfg.Protocols.FTP.Enabled {
-		srv := ftpserver.New(cfg.Protocols.FTP, sc, log)
-		ftpSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.FTP != nil {
-				srv.SetFiles(c.Protocols.FTP.Files)
-			}
-		})
-		fmt.Printf("→ FTP server        on :%d\n", cfg.Protocols.FTP.Port)
-	}
-
-	if cfg.Protocols.Memcached != nil && cfg.Protocols.Memcached.Enabled {
-		srv := memcachedserver.New(cfg.Protocols.Memcached, store, sc, log)
-		memcachedSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.Memcached != nil {
-				srv.SetMocks(c.Protocols.Memcached.Mocks)
-			}
-		})
-		fmt.Printf("→ Memcached server  on :%d\n", cfg.Protocols.Memcached.Port)
-	}
-
-	if cfg.Protocols.STOMP != nil && cfg.Protocols.STOMP.Enabled {
-		srv := stompserver.New(cfg.Protocols.STOMP, store, sc, log)
-		stompSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.STOMP != nil {
-				srv.SetMocks(c.Protocols.STOMP.Mocks)
-			}
-		})
-		fmt.Printf("→ STOMP server      on :%d\n", cfg.Protocols.STOMP.Port)
-	}
-
-	if cfg.Protocols.CoAP != nil && cfg.Protocols.CoAP.Enabled {
-		srv := coapserver.New(cfg.Protocols.CoAP, store, sc, log)
-		coapSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.CoAP != nil {
-				srv.SetMocks(c.Protocols.CoAP.Mocks)
-			}
-		})
-		fmt.Printf("→ CoAP server       on :%d\n", cfg.Protocols.CoAP.Port)
-	}
-
-	if cfg.Protocols.SIP != nil && cfg.Protocols.SIP.Enabled {
-		srv := sipserver.New(cfg.Protocols.SIP, store, sc, log)
-		sipSrv = srv
-		launch(ctx, errCh, srv.Start)
-		reloaders = append(reloaders, func(c *config.Config) {
-			if c.Protocols.SIP != nil {
-				srv.SetMocks(c.Protocols.SIP.Mocks)
-			}
-		})
-		fmt.Printf("→ SIP server        on :%d\n", cfg.Protocols.SIP.Port)
+	for i := range cfg.PackServers {
+		own := &cfg.PackServers[i]
+		for _, reload := range startProtocols(ctx, errCh, &own.Protocols, rt, " (own server of pack "+own.Label+")").reloaders {
+			reloaders = append(reloaders, func(c *config.Config) {
+				for j := range c.PackServers {
+					if c.PackServers[j].Source == own.Source {
+						reload(&c.PackServers[j].Protocols)
+					}
+				}
+			})
+		}
 	}
 
 	apiSrv := api.New(cfg, store, sc, log, wh, httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv)

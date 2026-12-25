@@ -99,11 +99,22 @@ type Info struct {
 // understate its footprint and be refused: gate a change like that on the
 // version of Mockly that built the pack.
 func ComputeFootprint(cfg *config.Config) Footprint {
-	fp := Footprint{}
 	if cfg == nil {
-		return fp
+		return Footprint{}
 	}
-	p := &cfg.Protocols
+	fp := protocolsFootprint(&cfg.Protocols)
+	// A merged config also binds the servers its packs run on their own.
+	for i := range cfg.PackServers {
+		for protocol, eps := range protocolsFootprint(&cfg.PackServers[i].Protocols) {
+			fp[protocol] = append(fp[protocol], eps...)
+		}
+	}
+	return fp
+}
+
+// protocolsFootprint is the footprint of one set of protocol blocks.
+func protocolsFootprint(p *config.ProtocolsConfig) Footprint {
+	fp := Footprint{}
 
 	// HTTP: one endpoint per bound port (default + named listeners), each
 	// carrying the paths of the mocks routed to it.

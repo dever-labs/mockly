@@ -3,9 +3,13 @@ package pack
 import (
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/dever-labs/mockly/internal/config"
 )
+
+// prefixedProtocols are the protocols a pack's path_prefix applies to.
+var prefixedProtocols = map[string]bool{"http": true, "websocket": true, "coap": true, "graphql": true}
 
 // maxPort is the highest TCP/UDP port.
 const maxPort = 65535
@@ -23,6 +27,11 @@ const maxPort = 65535
 // (literal segments, see config.CheckPathPrefix) is simply put in front. The
 // GraphQL endpoint path gets it in front too; whether that is acceptable is
 // for the merge to decide (one endpoint path per port).
+//
+// A pack that also serves a protocol without paths (gRPC, Redis, MQTT, ...)
+// can't be given a path_prefix at all: the prefix would confine only part
+// of it. port_offset moves every port the pack binds: each protocol server,
+// each HTTP listener and the FTP passive port range.
 //
 // A port pushed outside 1-65535 is an error naming what overflowed.
 func applyRemaps(cfg *config.Config, spec Spec, label string) error {
@@ -66,6 +75,20 @@ func applyRemaps(cfg *config.Config, spec Spec, label string) error {
 	pre := spec.PathPrefix
 	if pre == "" {
 		return nil
+	}
+	// A prefix that confines only some of what the pack serves would be a
+	// remap in name only: refuse it where it cannot apply.
+	var unprefixed []string
+	v := reflect.ValueOf(p).Elem()
+	for i := 0; i < v.NumField(); i++ {
+		proto := yamlName(v.Type().Field(i).Tag.Get("yaml"))
+		if pv := v.Field(i); !pv.IsNil() && pv.Elem().FieldByName("Enabled").Bool() && !prefixedProtocols[proto] {
+			unprefixed = append(unprefixed, proto)
+		}
+	}
+	if len(unprefixed) > 0 {
+		return fmt.Errorf("pack %s: path_prefix %q can't be applied to all of the pack: it also serves %s, which has no paths to put a prefix on (path_prefix applies to http, websocket, coap and the graphql endpoint). Use port_offset instead, which moves every server of the pack to a port of its own",
+			label, pre, strings.Join(unprefixed, ", "))
 	}
 	if p.HTTP != nil {
 		for i := range p.HTTP.Mocks {

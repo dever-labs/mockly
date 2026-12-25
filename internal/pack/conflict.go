@@ -15,28 +15,13 @@ type PackFootprint struct {
 	PathPrefix string // prepended to the paths this pack serves
 }
 
-// claim records who first claimed a port (or a single-server protocol), and
-// for GraphQL the one path its endpoint is served at.
+// claim records who first claimed a port, for which protocol, and for
+// GraphQL the path its endpoint is served at.
 type claim struct {
 	protocol string
 	owner    string
 	port     int
 	path     string
-}
-
-// portAdvice says how to get a pack (label, currently remapped by offset)
-// that wants a single-server protocol on port want onto the port that owner
-// already serves it on. port_offset only moves ports up, and moves all of a
-// pack's ports, so it is only suggested where it can work.
-func portAdvice(proto, label string, offset, want int, owner string, have int) string {
-	const all = "port_offset shifts every port a pack binds"
-	if have > want {
-		return fmt.Sprintf("set port_offset: %d on %s (%s)", offset+have-want, label, all)
-	}
-	if owner == originLocal {
-		return fmt.Sprintf("port_offset cannot move a pack's ports down, so change protocols.%s.port in the local config to %d", proto, want)
-	}
-	return fmt.Sprintf("port_offset cannot move a pack's ports down, so raise the port_offset of %s by %d instead (%s)", owner, want-have, all)
 }
 
 // defaultGraphQLPath is where the GraphQL server listens when no path is set.
@@ -49,13 +34,16 @@ const defaultGraphQLPath = "/graphql"
 //
 //   - two endpoints on the same port but a DIFFERENT protocol is a hard bind
 //     conflict (only one listener can bind a port);
-//   - the same protocol on the same port is fine — they share one listener;
-//   - one protocol can't be served on two different ports: Mockly runs a
-//     single server per protocol. HTTP is the exception — extra ports become
-//     named listeners;
-//   - GraphQL is served at a single path, so every source must agree on it.
-//     A path_prefix that would move one pack's GraphQL endpoint away from the
-//     path another source uses is therefore an error, not a remap;
+//   - the same protocol on the same port means sharing one server, which
+//     only HTTP, WebSocket, gRPC, GraphQL and CoAP support (their mocks are
+//     then checked for overlaps by MergePacks). For every other protocol a
+//     server serves one source only, so that is an error here already;
+//   - a shared GraphQL server has one endpoint path, so every source on the
+//     port must agree on it. A path_prefix that would move one pack's
+//     GraphQL endpoint away from the path the others use is therefore an
+//     error, not a remap;
+//   - the same protocol on another port is fine: an extra HTTP listener, or
+//     for any other protocol a server of the pack's own.
 //   - a passive port range (Endpoint.PassivePorts: FTP data connections)
 //     moves with port_offset and must still start at a valid port. Its ports
 //     are NOT each claimed like a server port: the FTP server takes the
@@ -74,9 +62,7 @@ const defaultGraphQLPath = "/graphql"
 // MergePacks makes that check on the loaded configs, where ids are known.
 func CheckConflicts(local Footprint, packs []PackFootprint) error {
 	ports := map[int]*claim{}
-	protoPorts := map[string]*claim{} // single-server protocol -> who claimed it, on which port
-
-	if err := claimFootprint(ports, protoPorts, originLocal, local, 0, ""); err != nil {
+	if err := claimFootprint(ports, originLocal, local, 0, ""); err != nil {
 		return err
 	}
 	for _, p := range packs {
@@ -84,14 +70,14 @@ func CheckConflicts(local Footprint, packs []PackFootprint) error {
 		if owner == "" {
 			owner = "pack"
 		}
-		if err := claimFootprint(ports, protoPorts, owner, p.Footprint, p.PortOffset, p.PathPrefix); err != nil {
+		if err := claimFootprint(ports, owner, p.Footprint, p.PortOffset, p.PathPrefix); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner string, fp Footprint, portOffset int, pathPrefix string) error {
+func claimFootprint(ports map[int]*claim, owner string, fp Footprint, portOffset int, pathPrefix string) error {
 	for _, protocol := range sortedProtocols(fp) {
 		for _, ep := range fp[protocol] {
 			port := ep.Port + portOffset
@@ -105,29 +91,21 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 						portOffset, owner, protocol, r.From, from, maxPort)
 				}
 			}
-			if existing, taken := ports[port]; taken && existing.protocol != protocol {
-				return fmt.Errorf("pack: port %d conflict: %s wants it for %s, but %s already binds it for %s",
-					port, owner, protocol, existing.owner, existing.protocol)
-			} else if !taken {
-				ports[port] = &claim{protocol: protocol, owner: owner, port: port}
-			}
-			if protocol == "http" {
-				continue
-			}
 			mine := &claim{protocol: protocol, owner: owner, port: port}
 			if protocol == "graphql" {
 				mine.path = pathPrefix + graphQLEndpointPath(ep)
 			}
-			prev, ok := protoPorts[protocol]
-			if !ok {
-				protoPorts[protocol] = mine
-				continue
-			}
-			if prev.port != port {
-				return fmt.Errorf("pack: %s conflict: %s wants it on port %d, but %s serves it on port %d — Mockly runs one %s server, so the ports must be the same: %s",
-					protocol, owner, port, prev.owner, prev.port, protocol, portAdvice(protocol, owner, portOffset, port, prev.owner, prev.port))
-			}
-			if prev.path != mine.path {
+			prev, taken := ports[port]
+			switch {
+			case !taken:
+				ports[port] = mine
+			case prev.protocol != protocol:
+				return fmt.Errorf("pack: port %d conflict: %s wants it for %s, but %s already binds it for %s",
+					port, owner, protocol, prev.owner, prev.protocol)
+			case prev.owner == owner:
+			case !sharedProtocols[protocol]:
+				return exclusiveError(protocol, port, prev.owner, owner)
+			case prev.path != mine.path:
 				return graphQLPathError(owner, mine.path, pathPrefix, prev.owner, prev.path, port)
 			}
 		}
@@ -139,10 +117,10 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 // different paths.
 func graphQLPathError(owner, path, pathPrefix, prevOwner, prevPath string, port int) error {
 	if pathPrefix != "" {
-		return fmt.Errorf("pack: graphql conflict: %s's GraphQL endpoint cannot be remapped to %q (path_prefix %q) while %s serves GraphQL at %q on port %d — Mockly serves a single GraphQL endpoint, so every source must use the same path",
+		return fmt.Errorf("pack: graphql conflict: %s's GraphQL endpoint cannot be remapped to %q (path_prefix %q) while %s serves GraphQL at %q on port %d — a GraphQL server has a single endpoint, so every source on the port must use the same path (or give the pack a port_offset: it then runs a GraphQL server of its own)",
 			owner, path, pathPrefix, prevOwner, prevPath, port)
 	}
-	return fmt.Errorf("pack: graphql conflict: %s serves GraphQL at %q, but %s serves it at %q on port %d — Mockly serves a single GraphQL endpoint, so every source must use the same path",
+	return fmt.Errorf("pack: graphql conflict: %s serves GraphQL at %q, but %s serves it at %q on port %d — a GraphQL server has a single endpoint, so every source on the port must use the same path (or give the pack a port_offset: it then runs a GraphQL server of its own)",
 		owner, path, prevOwner, prevPath, port)
 }
 

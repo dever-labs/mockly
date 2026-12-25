@@ -65,16 +65,54 @@ type Config struct {
 	// deliberately no "registries:" block — a ref's host segment *is* the
 	// registry. See the internal/pack package for resolution and merge.
 	Packs []PackSpec `yaml:"packs,omitempty" json:"packs,omitempty"`
+
+	// PackServers are the protocol servers that packs run on ports of their
+	// own (see PackServer). Set by the pack merge.
+	PackServers []PackServer `yaml:"-" json:"-"`
 }
 
 // PackSpec is one entry in the top-level packs: list. Ref is a fully-qualified
 // pack reference; PathPrefix/PortOffset are the remap escape hatches used to
 // resolve a port/path conflict reported by the pre-check without editing the
 // pack itself.
+//
+// Allow lists the capabilities this pack is granted. A pack is third-party
+// content, so everything that reaches beyond its own responses is off unless
+// named here (see the internal/pack package for the values).
 type PackSpec struct {
-	Ref        string `yaml:"ref" json:"ref"`
-	PathPrefix string `yaml:"path_prefix,omitempty" json:"path_prefix,omitempty"`
-	PortOffset int    `yaml:"port_offset,omitempty" json:"port_offset,omitempty"`
+	Ref        string   `yaml:"ref" json:"ref"`
+	PathPrefix string   `yaml:"path_prefix,omitempty" json:"path_prefix,omitempty"`
+	PortOffset int      `yaml:"port_offset,omitempty" json:"port_offset,omitempty"`
+	Allow      []string `yaml:"allow,omitempty" json:"allow,omitempty"`
+}
+
+// UnmarshalYAML decodes a packs: entry strictly: a key it does not know
+// ("prefix:" for "path_prefix:") is an error rather than a remap or a
+// permission silently not applied. The rest of a mockly.yaml stays lenient.
+func (p *PackSpec) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: a packs: entry must be a mapping with a ref: key (- ref: namespace/name:tag)", value.Line)
+	}
+	known := map[string]bool{"ref": true, "path_prefix": true, "port_offset": true, "allow": true}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		if key := value.Content[i]; !known[key.Value] {
+			return fmt.Errorf("line %d: unknown key %q in a packs: entry (known keys: ref, path_prefix, port_offset, allow)", key.Line, key.Value)
+		}
+	}
+	type plain PackSpec
+	return value.Decode((*plain)(p))
+}
+
+// PackServer is a protocol server that belongs to one pack alone: the pack
+// uses the protocol on a port no other source uses, so its whole protocol
+// block — settings and entries — runs as a server of its own, next to the
+// servers of Config.Protocols. Set by the pack merge, never read from a file.
+type PackServer struct {
+	// Source is the pack ("host/namespace/name"); Label adds its version.
+	Source string
+	Label  string
+	// Protocols holds the protocol blocks served this way.
+	Protocols ProtocolsConfig
 }
 
 type MocklyConfig struct {

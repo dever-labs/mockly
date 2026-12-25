@@ -99,7 +99,9 @@ file nor the flag sets it. Set it explicitly in any real deployment.
 What keeps one client, or a full volume, from taking the registry down. For
 the counts, durations and rates, `0` (or omitting the key) means the default
 and a negative value means no limit; for the three caps, `0` means no cap and
-a negative value is refused.
+a negative value is refused. A duration needs its unit, so "no limit" is
+written `-1s`: a bare `-1` is refused (`cannot unmarshal !!int` into
+`time.Duration`).
 
 | Field | Type | Default | Description |
 |---|---|---|---|

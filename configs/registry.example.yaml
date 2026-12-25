@@ -83,7 +83,8 @@ max_concurrent_uploads: 8
 max_concurrent_uploads_per_token: 2
 
 # The longest one upload may take from its first byte to its last (408
-# beyond that). Default 10m; -1 for no limit. Independently of it, an upload
+# beyond that). Default 10m; -1s for no limit (a duration needs its unit:
+# a bare -1 is refused). Independently of it, an upload
 # or a download that moves no byte for 60s is cut off.
 max_upload_duration: 10m
 

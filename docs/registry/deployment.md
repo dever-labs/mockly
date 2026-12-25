@@ -162,12 +162,25 @@ What that command relies on:
 - **The volume must be writable by uid 65532.** A named Docker volume mounted
   over `/var/lib/mockly-registry` inherits the image's ownership. A host
   directory (bind mount) must be `chown`ed to `65532` first; on Kubernetes use
-  `fsGroup: 65532`. Without a writable volume and with a read-only root, the
-  server exits at startup:
+  `fsGroup: 65532`. A volume the server may not write (wrong owner, so
+  `permission denied`) is a setup mistake, and the server exits at startup:
 
     ```
-    Error: registry: storage /var/lib/mockly-registry is not writable: open /var/lib/mockly-registry/.registry.lock: read-only file system
+    Error: registry: storage /var/lib/mockly-registry is not writable: open /var/lib/mockly-registry/.registry.lock: permission denied
     ```
+
+    Storage that is read-only (no volume mounted over a read-only root, or
+    a volume mounted read-only) or full is treated as an outage of
+    publishing, not of fetching. The server starts, serves reads, refuses
+    every publish with a 503, and logs at error level:
+
+    ```
+    level=ERROR msg="storage can't be written: serving reads only, every publish will be refused" storage=/var/lib/mockly-registry while="taking the storage lock" err="open /var/lib/mockly-registry/.registry.lock: read-only file system"
+    ```
+
+    On a full volume, `while` is `"preparing it"` and `err` ends in
+    `no space left on device`. `/readyz` stays 200 with `"status":"degraded"`
+    and `"accepting_publishes":false`, and the `mockly_registry_storage_writable` gauge is 0.
 
 - **No capabilities are needed**; the port is above 1024.
 - The port is published on `127.0.0.1` here because clients only speak plain

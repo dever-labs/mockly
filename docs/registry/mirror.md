@@ -119,7 +119,7 @@ What happens when you publish to a mirror:
 ```
 Error: pack: localhost:5056 refused localhost:5056/payments-team/payments-api:5.0.0: payments-team/payments-api is an upstream registry's pack (it exists on, or was mirrored from, the upstream), so it can't be published to here — publish under a name the upstream doesn't have
 
-Error: pack: http://localhost:5056/v1/packs/payments-team/another-new/1.0.0: unexpected status 503: can't confirm that payments-team/another-new is not a pack of the upstream registry, which is unavailable; try again later
+Error: pack: http://localhost:5056/v1/packs/payments-team/another-new/1.0.0: 503 can't confirm that payments-team/another-new is not a pack of the upstream registry, which is unavailable; try again later — localhost:5056 can't take this right now
 ```
 
 The practical advice: publish your own packs under namespaces the upstream

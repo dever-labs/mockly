@@ -28,6 +28,9 @@ web UI.
 mockly registry token
 ```
 
+Your token and hash are different every time. Use your own below, not the
+ones shown here.
+
 ```
 token:  mkr_68b4e4a147bcbf0b848053c20b886cb7fc438fd6dfdaf88feba6c98a33f18d66
 sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e
@@ -39,7 +42,7 @@ listen: "127.0.0.1:5000"
 storage: ./registry-data
 tokens:
   - name: ci
-    sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e
+    sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e   # your sha256 from step 1
     publish: ["payments-team"]
 ```
 
@@ -54,6 +57,7 @@ time=2026-12-25T01:39:01.502Z level=INFO msg="registry listening" addr=127.0.0.1
 
 ```sh
 # 3. Publish to it and read from it
+TOKEN=mkr_...   # the `token:` line printed in step 1
 echo "$TOKEN" | mockly auth login localhost:5000 --token-stdin
 mockly publish ./payments-api -t localhost:5000/payments-team/payments-api:1.0.0
 curl http://localhost:5000/v1/packs/payments-team/payments-api/index.json
@@ -232,7 +236,10 @@ Two writers would interleave `index.json` rewrites and lose versions. So:
 instance "for availability" on a shared volume. To scale reads, put a cache or
 static file servers in front; the served files are immutable per version
 (`Cache-Control: public, max-age=31536000, immutable`; `index.json` is
-`no-cache`).
+`no-cache`). On a [private](configuration.md) registry the version files are
+`private, max-age=31536000, immutable` instead, so a shared cache does not
+keep them and hand them to clients without a token; only a per-client cache
+(or a cache in front that authenticates each request itself) helps there.
 
 ### Back up and restore
 
@@ -335,8 +342,10 @@ the name's owner — so a client that sends `Expect: 100-continue`, as
 exists with different content is a `409` only once the upload is in.) The
 registry validates the pack fully (see
 [What the registry verifies](#what-the-registry-does-and-does-not-verify))
-before it stores anything. `mockly publish` retries `429` and `503` for a
-while, honouring `Retry-After`.
+before it stores anything. `mockly publish` retries a `429`, and a `503` that
+carries `Retry-After` (the registry is shutting down), up to six attempts in
+all, honouring `Retry-After`. A `503` without it (read-only storage, a
+mirror's unreachable upstream) is not retried.
 
 ### Search
 

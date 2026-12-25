@@ -44,6 +44,11 @@ type InstallOptions struct {
 	// SkipConflictCheck skips the footprint pre-check — for ad-hoc
 	// `mockly fetch <ref>`, whose pack isn't merged into any config.
 	SkipConflictCheck bool
+	// NoLockUpdate lists host/namespace/name refs whose lock entries Install
+	// must leave exactly as they are, even though it resolves, fetches and
+	// caches those packs — for an ad-hoc `mockly fetch <ref>` of a pack that
+	// mockly.yaml declares, which must not re-pin the project.
+	NoLockUpdate map[string]bool
 }
 
 // Installed is one pack ready to use: its lock entry and cached contents.
@@ -143,7 +148,9 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 		return nil, nil, err
 	}
 	for _, o := range out {
-		lock.Upsert(o.Entry)
+		if !opts.NoLockUpdate[o.Entry.Ref] {
+			lock.Upsert(o.Entry)
+		}
 	}
 	return out, lock, nil
 }

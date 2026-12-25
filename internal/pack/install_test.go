@@ -577,3 +577,30 @@ func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
 		t.Fatalf("update to a new version: %+v, %v", got, err)
 	}
 }
+
+// TestNoLockUpdateFetchesWithoutRepinning: a pack listed in NoLockUpdate is
+// resolved, fetched and cached like any other, but its lock entry stays put.
+func TestNoLockUpdateFetchesWithoutRepinning(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "v1.0.0", 8080)
+	reg.publish("team/api:1.1.0", "v1.1.0", 8080)
+	_, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := *lock.Find(reg.host + "/team/api")
+
+	got, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.1.0")), lock, pack.InstallOptions{
+		NoLockUpdate: map[string]bool{reg.host + "/team/api": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Entry.ResolvedTag != "1.1.0" || !strings.Contains(entrypointBody(t, got[0].Pack), "v1.1.0") {
+		t.Fatalf("installed = %+v, want 1.1.0 fetched and cached", got[0].Entry)
+	}
+	if now := *lock.Find(reg.host + "/team/api"); now != pinned {
+		t.Fatalf("lock entry = %+v, want it untouched: %+v", now, pinned)
+	}
+}

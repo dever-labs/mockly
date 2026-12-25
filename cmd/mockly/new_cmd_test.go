@@ -22,7 +22,7 @@ func TestNewRefusesToOverwrite(t *testing.T) {
 				writeTestFile(t, filepath.Join(dir, f), mine)
 			}
 			var err error
-			captureOutput(t, func() { err = runCmd(newCmd, dir) })
+			captureOutput(t, func() { err = execCmd(newCmd, dir) })
 			if err == nil || !strings.Contains(err.Error(), "--force") {
 				t.Fatalf("err = %v, want a refusal that mentions --force", err)
 			}
@@ -46,7 +46,7 @@ func TestNewRefusesToOverwrite(t *testing.T) {
 			}
 
 			// --force replaces them.
-			captureOutput(t, func() { err = runCmd(newCmd, dir, "--force") })
+			captureOutput(t, func() { err = execCmd(newCmd, dir, "--force") })
 			if err != nil {
 				t.Fatalf("--force: %v", err)
 			}
@@ -63,11 +63,11 @@ func TestNewRefusesToOverwrite(t *testing.T) {
 	// description used to be invalid YAML: "description: TODO: one-line ...").
 	dir := filepath.Join(t.TempDir(), "new-pack")
 	var err error
-	captureOutput(t, func() { err = runCmd(newCmd, dir) })
+	captureOutput(t, func() { err = execCmd(newCmd, dir) })
 	if err != nil {
 		t.Fatalf("fresh directory: %v", err)
 	}
-	captureOutput(t, func() { err = runCmd(packCmd, dir, "-t", "reg.example/team/new:1.0.0", "--dry-run") })
+	captureOutput(t, func() { err = execCmd(packCmd, dir, "-t", "reg.example/team/new:1.0.0", "--dry-run") })
 	if err != nil {
 		t.Fatalf("the scaffolded pack does not build: %v", err)
 	}

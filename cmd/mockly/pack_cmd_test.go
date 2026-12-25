@@ -19,7 +19,7 @@ func TestPackCommandRequiresExactVersionTag(t *testing.T) {
 	writeTestFile(t, filepath.Join(dir, "mockly.yaml"), testHTTP("8080", "a GET /a"))
 	for _, ref := range []string{"reg.example/ns/kc", "reg.example/ns/kc:^1.0.0", "reg.example/ns/kc:latest"} {
 		var err error
-		captureOutput(t, func() { err = runCmd(packCmd, dir, "-t", ref) })
+		captureOutput(t, func() { err = execCmd(packCmd, dir, "-t", ref) })
 		if err == nil || !strings.Contains(err.Error(), "exact version") || !strings.Contains(err.Error(), "reg.example/ns/kc:1.0.0") {
 			t.Fatalf("-t %s: err = %v, want an exact version required, with an example", ref, err)
 		}
@@ -32,7 +32,7 @@ func TestPackCommandRequiresExactVersionTag(t *testing.T) {
 		t.Fatalf("something was built into %s (stat err = %v)", root, err)
 	}
 	var stdout string
-	stdout, _ = captureOutput(t, func() { err = runCmd(packCmd, dir, "-t", "reg.example/ns/kc:1.0.0") })
+	stdout, _ = captureOutput(t, func() { err = execCmd(packCmd, dir, "-t", "reg.example/ns/kc:1.0.0") })
 	if err != nil || !strings.Contains(stdout, filepath.Join("kc", "1.0.0", "pack.tar.gz")) {
 		t.Fatalf("exact tag: err = %v, stdout = %q", err, stdout)
 	}
@@ -53,7 +53,7 @@ func TestPackCommandFailsLikeAConsumerWould(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "p.tar.gz")
 	for _, args := range [][]string{{"-o", out}, {"--dry-run"}} {
 		var err error
-		captureOutput(t, func() { err = runCmd(packCmd, append([]string{dir, "-t", "reg.example/team/pay:1.0.0"}, args...)...) })
+		captureOutput(t, func() { err = execCmd(packCmd, append([]string{dir, "-t", "reg.example/team/pay:1.0.0"}, args...)...) })
 		if err == nil || !strings.Contains(err.Error(), "would fail to load for consumers") || !strings.Contains(err.Error(), "fixtures/payment.json") || !strings.Contains(err.Error(), "include:") {
 			t.Fatalf("%v: err = %v, want the missing body file reported as a consumer would hit it", args, err)
 		}

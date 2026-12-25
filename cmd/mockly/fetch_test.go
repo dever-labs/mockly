@@ -292,8 +292,8 @@ func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
 	return
 }
 
-// runCmd executes one command constructor with args, returning its error.
-func runCmd(c func() *cobra.Command, args ...string) error {
+// execCmd executes one command constructor with args, returning its error.
+func execCmd(c func() *cobra.Command, args ...string) error {
 	cmd := c()
 	cmd.SetArgs(args)
 	cmd.SetOut(&bytes.Buffer{})

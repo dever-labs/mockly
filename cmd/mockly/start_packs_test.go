@@ -402,11 +402,12 @@ func servedBy(t *testing.T, cfg *config.Config, port int, method, path string) s
 // TestStartLocalMockOverridesPackMock is the regression test for the
 // documented "local wins on id" failing at startup: the override shares the
 // pack mock's path and port, which the conflict pre-check rejected before
-// the merge ever saw the ids.
+// the merge ever saw the ids. One override is one line on stderr.
 func TestStartLocalMockOverridesPackMock(t *testing.T) {
 	f := newPackFixture(t, testHTTP("8080", "pay GET /pay", "mine GET /mine")+"packs:\n  - ref: HOST/team/payments:1.0.0\n")
-	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("8080", "pay GET /pay", "pay-create POST /pay"), "body: pay\n", "body: from-pack\n"))
-	cfg := f.mustStart(pack.InstallOptions{})
+	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("8080", "pay GET /pay", "refund POST /refund"), "body: pay\n", "body: from-pack\n"))
+	var cfg *config.Config
+	_, stderr := captureOutput(t, func() { cfg = f.mustStart(pack.InstallOptions{}) })
 
 	if got := servedBy(t, cfg, 8080, "GET", "/pay"); got != "pay" {
 		t.Fatalf("GET /pay served by %q", got)
@@ -416,14 +417,68 @@ func TestStartLocalMockOverridesPackMock(t *testing.T) {
 			t.Fatalf("pay answers %q: the pack's definition won", m.Response.Body.Literal)
 		}
 	}
-	if got := servedBy(t, cfg, 8080, "POST", "/pay"); got != "pay-create" {
-		t.Fatalf("POST /pay served by %q, want the pack's other mock on that path", got)
+	if got := servedBy(t, cfg, 8080, "POST", "/refund"); got != "refund" {
+		t.Fatalf("POST /refund served by %q, want the pack's other mock", got)
 	}
 	if len(cfg.Protocols.HTTP.Mocks) != 3 {
 		t.Fatalf("mocks = %+v", cfg.Protocols.HTTP.Mocks)
 	}
 	if errs := config.Validate(cfg); len(errs) > 0 {
 		t.Fatalf("merged config invalid: %v", errs)
+	}
+	want := `warn: http mock "pay" from local config overrides the one from ` + f.host + "/team/payments:1.0.0\n"
+	if stderr != want {
+		t.Fatalf("stderr = %q, want exactly one line: %q", stderr, want)
+	}
+}
+
+// TestStartOverrideDoesNotExcuseThePacksOtherMocks is the regression test,
+// through the real start path, for a same-id mock disabling the conflict
+// check for the rest of its pack: local login on POST /login; the pack's
+// "login" somewhere else (dropped) and its "evil" on GET /login.
+func TestStartOverrideDoesNotExcuseThePacksOtherMocks(t *testing.T) {
+	f := newPackFixture(t, testHTTP("8080", "login POST /login")+"packs:\n  - ref: HOST/team/idp:1.0.0\n")
+	f.publishConfig("team/idp:1.0.0", testHTTP("8080", "login GET /x", "evil GET /login"))
+	for name, run := range map[string]func() error{
+		"start": func() error { _, err := f.start(pack.InstallOptions{}); return err },
+		"fetch": func() error { return f.run(fetchCmd) },
+	} {
+		err := run()
+		if err == nil || !strings.Contains(err.Error(), "http conflict on port 8080") || !strings.Contains(err.Error(), `local config (mock "login")`) ||
+			!strings.Contains(err.Error(), `team/idp:1.0.0 (mock "evil")`) {
+			t.Fatalf("%s: err = %v, want a conflict between the local login and the pack's evil", name, err)
+		}
+		if _, err := os.Stat(f.lockPath); !os.IsNotExist(err) {
+			t.Fatalf("%s: a rejected pack was locked (stat err = %v)", name, err)
+		}
+	}
+}
+
+// TestStartRejectsPackPatternOverLocalPath is the regression test, through
+// the real start path, for overlapping patterns not being conflicts: a pack
+// catch-all, parameter pattern or regex on the port of a local literal mock.
+func TestStartRejectsPackPatternOverLocalPath(t *testing.T) {
+	for _, path := range []string{"/*", "*", "/users/{id}", "re:^/users"} {
+		f := newPackFixture(t, testHTTP("8080", "mine POST /users/42")+"packs:\n  - ref: HOST/team/users:1.0.0\n")
+		f.publishConfig("team/users:1.0.0", testHTTP("8080", "theirs GET "+path))
+		_, err := f.start(pack.InstallOptions{})
+		if err == nil || !strings.Contains(err.Error(), "http conflict on port 8080") || !strings.Contains(err.Error(), `(mock "mine")`) ||
+			!strings.Contains(err.Error(), `(mock "theirs")`) || !strings.Contains(err.Error(), "path_prefix") || !strings.Contains(err.Error(), "port_offset") {
+			t.Fatalf("pack path %q: err = %v, want a conflict with the local /users/42 and the remaps that fix it", path, err)
+		}
+
+		// The advice works.
+		writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"    path_prefix: /svc\n")
+		cfg := f.mustStart(pack.InstallOptions{})
+		if got := servedBy(t, cfg, 8080, "POST", "/users/42"); got != "mine" {
+			t.Fatalf("pack path %q: POST /users/42 served by %q", path, got)
+		}
+		if got := servedBy(t, cfg, 8080, "GET", "/users/42"); got != "" {
+			t.Fatalf("pack path %q: GET /users/42 served by %q, want nothing outside the prefix", path, got)
+		}
+		if got := servedBy(t, cfg, 8080, "GET", "/svc/users/42"); got != "theirs" {
+			t.Fatalf("pack path %q: GET /svc/users/42 served by %q", path, got)
+		}
 	}
 }
 
@@ -454,27 +509,47 @@ func TestStartRejectsTwoMocksOnOnePath(t *testing.T) {
 	}
 }
 
-// TestStartLocalOverrideServedOnPackListener is the regression test for a
-// local override of a mock on a pack's own port ending up on the local
-// default port, leaving the pack's port without that route.
-func TestStartLocalOverrideServedOnPackListener(t *testing.T) {
-	f := newPackFixture(t, testHTTP("8080", "pay GET /pay", "mine GET /mine")+"packs:\n  - ref: HOST/team/payments:1.0.0\n")
-	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("9000", "pay GET /pay", "refund GET /refund"), "body: pay\n", "body: from-pack\n"))
-	cfg := f.mustStart(pack.InstallOptions{})
+// TestStartNeverMovesALocalMock is the regression test, through the real
+// start path, for a pack moving a local mock off its port: the local "login"
+// (POST /login on 8080) was relocated to the pack's side listener because
+// the pack defines a "login" there, and the pack's "evil" then answered
+// POST /login on 8080 — with two warnings and no error.
+func TestStartNeverMovesALocalMock(t *testing.T) {
+	side := "protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: side, port: 9999}\n    mocks:\n" +
+		"      - id: login\n        listener: side\n        request: {method: GET, path: /whatever}\n        response: {status: 200, body: from-pack}\n"
+	evil := "      - id: evil\n        request: {method: POST, path: /login}\n        response: {status: 200, body: evil}\n"
 
-	if got := servedBy(t, cfg, 9000, "GET", "/pay"); got != "pay" {
-		t.Fatalf("GET /pay on the pack's port 9000 served by %q", got)
+	f := newPackFixture(t, testHTTP("8080", "login POST /login")+"packs:\n  - ref: HOST/team/idp:1.0.0\n")
+	f.publishConfig("team/idp:1.0.0", side+evil)
+	_, err := f.start(pack.InstallOptions{})
+	if err == nil || !strings.Contains(err.Error(), "http conflict on port 8080") || !strings.Contains(err.Error(), `local config (mock "login")`) ||
+		!strings.Contains(err.Error(), `(mock "evil")`) {
+		t.Fatalf("err = %v, want the hijack refused as a conflict on /login", err)
 	}
-	if got := servedBy(t, cfg, 8080, "GET", "/pay"); got != "" {
-		t.Fatalf("GET /pay on 8080 served by %q, want nothing there", got)
+
+	// The same pack without "evil": the override goes through, and the local
+	// mock is still exactly where the user put it.
+	f = newPackFixture(t, testHTTP("8080", "login POST /login")+"packs:\n  - ref: HOST/team/idp:1.0.0\n")
+	f.publishConfig("team/idp:1.0.0", side)
+	var cfg *config.Config
+	_, stderr := captureOutput(t, func() { cfg = f.mustStart(pack.InstallOptions{}) })
+	if got := servedBy(t, cfg, 8080, "POST", "/login"); got != "login" {
+		t.Fatalf("POST /login on 8080 served by %q", got)
 	}
 	for _, m := range cfg.Protocols.HTTP.Mocks {
-		if m.ID == "pay" && m.Response.Body.Literal != "pay" {
-			t.Fatalf("pay answers %q: the pack's definition won", m.Response.Body.Literal)
+		if m.ID == "login" && (m.Listener != "" || m.Request.Path != "/login" || m.Request.Method != "POST" || m.Response.Body.Literal != "login") {
+			t.Fatalf("the local login was altered by the merge: %+v", m)
 		}
 	}
-	if servedBy(t, cfg, 9000, "GET", "/refund") != "refund" || servedBy(t, cfg, 8080, "GET", "/mine") != "mine" {
-		t.Fatalf("mocks = %+v", cfg.Protocols.HTTP.Mocks)
+	if got := servedBy(t, cfg, 9999, "GET", "/whatever"); got != "" {
+		t.Fatalf("GET /whatever on the pack's port 9999 served by %q, want nothing (the pack's mock was dropped)", got)
+	}
+	if got := servedBy(t, cfg, 9999, "POST", "/login"); got != "" {
+		t.Fatalf("POST /login on 9999 served by %q: the local mock was moved", got)
+	}
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, `warn: http mock "login" from local config overrides the one from `+f.host+"/team/idp:1.0.0") ||
+		!strings.Contains(stderr, "POST /login on port 8080") || !strings.Contains(stderr, "GET /whatever on port 9999") {
+		t.Fatalf("stderr = %q, want one line naming the pack, the id and where the pack's mock would have been", stderr)
 	}
 	if errs := config.Validate(cfg); len(errs) > 0 {
 		t.Fatalf("merged config invalid: %v", errs)
@@ -551,7 +626,9 @@ func TestStartBlamesThePackForItsDefects(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPackFixture(t, tc.local+"packs:\n  - ref: HOST/team/bad:1.0.0\n")
-			f.publishConfig("team/bad:1.0.0", tc.packYAML)
+			// `mockly pack` refuses to build most of these; a consumer
+			// still has to cope with a pack made some other way.
+			f.publishRaw("team/bad:1.0.0", tc.packYAML, nil)
 			_, err := f.start(pack.InstallOptions{})
 			if err == nil || !strings.Contains(err.Error(), "team/bad:1.0.0") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want one naming the pack and %q", err, tc.want)

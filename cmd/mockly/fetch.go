@@ -223,6 +223,9 @@ type packProject struct {
 	lockPath   string
 	specs      []pack.Spec
 	lock       *pack.LockFile // as on disk (see loadLock); nil if there is none yet
+	// merged is what the last mergePacks did to cfg (nil before it): the
+	// per-pack summary `mockly start` prints.
+	merged *pack.MergeResult
 }
 
 func loadPackProject(cfgPath string) (*packProject, error) {
@@ -347,13 +350,14 @@ func (p *packProject) mergePacks(installed []pack.Installed) error {
 	if err != nil {
 		return err
 	}
-	mergeWarnings, err := pack.MergePacks(p.cfg, packCfgs)
+	merged, err := pack.MergePacks(p.cfg, packCfgs)
 	if err != nil {
 		return err
 	}
-	for _, w := range append(warnings, mergeWarnings...) {
+	for _, w := range append(warnings, merged.Warnings...) {
 		fmt.Fprintln(os.Stderr, "warn:", w)
 	}
+	p.merged = merged
 	return nil
 }
 
@@ -394,6 +398,17 @@ func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.
 // looks at the config, so the conflict pre-check sees the ports Mockly will
 // really bind.
 func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOptions) (*config.Config, error) {
+	proj, err := loadEffectiveProject(ctx, path, opts)
+	if err != nil {
+		return nil, err
+	}
+	return proj.cfg, nil
+}
+
+// loadEffectiveProject is loadEffectiveConfig for callers that also want to
+// know what was merged: proj.cfg is the effective config and proj.merged the
+// per-pack summary (nil when the config declares no packs).
+func loadEffectiveProject(ctx context.Context, path string, opts pack.InstallOptions) (*packProject, error) {
 	proj, err := loadPackProject(path)
 	if err != nil {
 		return nil, err
@@ -405,7 +420,7 @@ func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOpti
 		proj.cfg.Mockly.API.Port = apiPort
 	}
 	if len(proj.specs) == 0 {
-		return proj.cfg, nil
+		return proj, nil
 	}
 	if err := proj.loadLock(); err != nil {
 		return nil, err
@@ -414,7 +429,7 @@ func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOpti
 	if _, err := proj.install(ctx, proj.specs, opts); err != nil {
 		return nil, err
 	}
-	return proj.cfg, nil
+	return proj, nil
 }
 
 // localFootprint is what the local config itself binds: its protocols plus

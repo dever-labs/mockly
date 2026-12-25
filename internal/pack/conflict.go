@@ -24,6 +24,21 @@ type claim struct {
 	path     string
 }
 
+// portAdvice says how to get a pack (label, currently remapped by offset)
+// that wants a single-server protocol on port want onto the port that owner
+// already serves it on. port_offset only moves ports up, and moves all of a
+// pack's ports, so it is only suggested where it can work.
+func portAdvice(proto, label string, offset, want int, owner string, have int) string {
+	const all = "port_offset shifts every port a pack binds"
+	if have > want {
+		return fmt.Sprintf("set port_offset: %d on %s (%s)", offset+have-want, label, all)
+	}
+	if owner == originLocal {
+		return fmt.Sprintf("port_offset cannot move a pack's ports down, so change protocols.%s.port in the local config to %d", proto, want)
+	}
+	return fmt.Sprintf("port_offset cannot move a pack's ports down, so raise the port_offset of %s by %d instead (%s)", owner, want-have, all)
+}
+
 // defaultGraphQLPath is where the GraphQL server listens when no path is set.
 const defaultGraphQLPath = "/graphql"
 
@@ -73,6 +88,10 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 	for _, protocol := range sortedProtocols(fp) {
 		for _, ep := range fp[protocol] {
 			port := ep.Port + portOffset
+			if port < 1 || port > maxPort {
+				return fmt.Errorf("pack: port_offset %d moves %s's %s port %d to %d, which is not a valid port (1-%d); use a smaller offset",
+					portOffset, owner, protocol, ep.Port, port, maxPort)
+			}
 			if existing, taken := ports[port]; taken && existing.protocol != protocol {
 				return fmt.Errorf("pack: port %d conflict: %s wants it for %s, but %s already binds it for %s",
 					port, owner, protocol, existing.owner, existing.protocol)
@@ -96,8 +115,8 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 				continue
 			}
 			if prev.port != port {
-				return fmt.Errorf("pack: %s conflict: %s wants it on port %d, but %s serves it on port %d — Mockly runs one %s server, so use port_offset to line the ports up",
-					protocol, owner, port, prev.owner, prev.port, protocol)
+				return fmt.Errorf("pack: %s conflict: %s wants it on port %d, but %s serves it on port %d — Mockly runs one %s server, so the ports must be the same: %s",
+					protocol, owner, port, prev.owner, prev.port, protocol, portAdvice(protocol, owner, portOffset, port, prev.owner, prev.port))
 			}
 			if prev.path != mine.path {
 				return graphQLPathError(owner, mine.path, pathPrefix, prev.owner, prev.path, port)

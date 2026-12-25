@@ -205,3 +205,31 @@ func TestMatchCoAPPath_WildcardSuffix(t *testing.T) {
 		t.Error("wildcard prefix should not match wrong prefix")
 	}
 }
+
+// TestCoAP_MatchMock_PathPrefix: a mock from a pack declared with path_prefix
+// answers under the prefix only — sibling prefixes included — whatever kind
+// of path it has.
+func TestCoAP_MatchMock_PathPrefix(t *testing.T) {
+	srv := newTestCoAPServer([]config.CoAPMock{
+		{ID: "temp", Method: "GET", PathPrefix: "/plant", Path: "/sensor/{id}"},
+		{ID: "any-status", Method: "GET", PathPrefix: "/plant", PathRegex: "/status$"},
+	})
+	for path, want := range map[string]string{
+		"/plant/sensor/7":      "temp",
+		"/sensor/7":            "",
+		"/plants/sensor/7":     "",
+		"/plant/a/status":      "any-status",
+		"/plants/a/status":     "",
+		"/plant-b/status":      "",
+		"/status":              "",
+		"/plant/sensor/status": "temp",
+	} {
+		m, ok, params := srv.matchMock("GET", path)
+		if m.ID != want || ok != (want != "") {
+			t.Errorf("GET %s matched %q, want %q", path, m.ID, want)
+		}
+		if path == "/plant/sensor/7" && params["id"] != "7" {
+			t.Errorf("params = %v", params)
+		}
+	}
+}

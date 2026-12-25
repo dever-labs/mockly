@@ -8,11 +8,7 @@ import (
 )
 
 // Unexported helpers the external tests exercise directly.
-var (
-	ProtocolShapeError = protocolShapeError
-	PrefixPath         = prefixPath
-	PrefixRegex        = prefixRegex
-)
+var ProtocolShapeError = protocolShapeError
 
 // ReadArchiveWithLimits is ReadArchive with test-sized limits, so the size and
 // entry-count bounds can be exercised without building a 256 MiB archive.
@@ -97,4 +93,11 @@ func readArchive(tarball []byte, limits archiveLimits) (*Archive, error) {
 		return nil, err
 	}
 	return &Archive{Manifest: info.Manifest, Info: info.Info, Files: files, Checksums: info.Checksums}, nil
+}
+
+// PathsOverlap reports whether the merge treats two HTTP mock paths — each a
+// path prefix, a path pattern and a path_regex, as on config.HTTPRequest — as
+// able to answer the same request, with the example it would name.
+func PathsOverlap(aPrefix, aPattern, aRegex, bPrefix, bPattern, bRegex string) (bool, string) {
+	return pathClaim("http", 1, "a", aPrefix, aPattern, aRegex).overlap(pathClaim("http", 1, "b", bPrefix, bPattern, bRegex))
 }

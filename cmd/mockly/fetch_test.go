@@ -526,7 +526,7 @@ func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
 	}
 	paths := map[string]string{}
 	for _, m := range cfg.Protocols.HTTP.Mocks {
-		paths[m.ID] = m.Request.Path
+		paths[m.ID] = m.Request.DisplayPath()
 	}
 	if paths["local"] != "/local" || paths["from-pack"] != "/api/x" {
 		t.Fatalf("merged mocks = %v", paths)

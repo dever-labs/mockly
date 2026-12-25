@@ -6,10 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/dever-labs/mockly/internal/pack"
@@ -263,5 +266,33 @@ func TestBuildRejectsDotDotFileNames(t *testing.T) {
 	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
 	if _, err := pack.Build(dir, ref, pack.BuildOptions{DryRun: true}); err == nil {
 		t.Fatal("expected Build to refuse a file name containing \"..\"")
+	}
+}
+
+// TestBuildRejectsOversizedMetadata: the author must find out at build time
+// that the pack's manifest.json would be too large for any client to fetch,
+// not after a registry has accepted (and made immutable) an unusable version.
+func TestBuildRejectsOversizedMetadata(t *testing.T) {
+	dir := t.TempDir()
+	var cfg strings.Builder
+	cfg.WriteString("protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n")
+	for i := 0; i < 6000; i++ {
+		fmt.Fprintf(&cfg, "      - id: m%d\n        request: {method: GET, path: /api/v1/some/fairly/long/resource/path/%05d}\n        response: {status: 200}\n", i, i)
+	}
+	writeFile(t, filepath.Join(dir, "pack.yaml"), "description: big\n")
+	writeFile(t, filepath.Join(dir, "mockly.yaml"), cfg.String())
+	ref, _ := pack.ParseReference("h.io/team/big:1.0.0")
+
+	for name, opts := range map[string]pack.BuildOptions{
+		"build":   {OutputPath: filepath.Join(dir, "out.tar.gz")},
+		"dry run": {DryRun: true},
+	} {
+		_, err := pack.Build(dir, ref, opts)
+		if !errors.Is(err, pack.ErrInvalidPack) || !strings.Contains(err.Error(), "manifest.json") {
+			t.Errorf("%s: err = %v, want ErrInvalidPack about manifest.json", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out.tar.gz")); !os.IsNotExist(err) {
+		t.Error("a rejected build wrote a tarball")
 	}
 }

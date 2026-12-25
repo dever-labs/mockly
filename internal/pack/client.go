@@ -23,10 +23,12 @@ import (
 const registryTokenEnvPrefix = "MOCKLY_REGISTRY_TOKEN_"
 
 // Response size caps for the small JSON documents. The tarball cap is
-// MaxTarballBytes.
+// MaxTarballBytes. Build and Layout.Publish refuse to produce a manifest.json
+// or info.json over its cap, so nothing gets published that can't be read.
 const (
 	maxIndexBytes    = 4 << 20
 	maxManifestBytes = 256 << 10
+	maxInfoBytes     = 4 << 20
 )
 
 // Timeouts for the phases of a registry request that have a natural bound.

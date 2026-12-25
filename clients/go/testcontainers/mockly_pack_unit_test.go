@@ -63,3 +63,27 @@ func TestCallHelpersSendPack(t *testing.T) {
 		})
 	}
 }
+
+// A newer server adds fields (effective_path and source on a mock,
+// near_misses on a log entry, and more later): decoding must ignore them.
+func TestResponsesWithUnknownFieldsDecode(t *testing.T) {
+	body := map[string]string{
+		"/api/mocks/http": `[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},` +
+			`"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]`,
+		"/api/logs": `[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t",` +
+			`"protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]`,
+	}
+	c, _ := newTestContainer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body[r.URL.Path]))
+	})
+	ctx := context.Background()
+	mocks, err := c.ListMocks(ctx)
+	if err != nil || len(mocks) != 1 || mocks[0].ID != "m1" || mocks[0].Request.Path != "/ping" || mocks[0].Response.Status != 201 {
+		t.Errorf("ListMocks = %+v, %v", mocks, err)
+	}
+	logs, err := c.GetLogs(ctx, "")
+	if err != nil || len(logs) != 1 || logs[0].ID != "c1" || logs[0].MatchedID != "m1" {
+		t.Errorf("GetLogs = %+v, %v", logs, err)
+	}
+}

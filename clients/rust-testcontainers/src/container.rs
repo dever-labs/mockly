@@ -1053,5 +1053,18 @@ mod http_tests {
         let _ = handle.join();
         assert_eq!(logs[0].matched_source.as_deref(), Some(PACK));
     }
-}
 
+    // A newer server adds fields (effective_path and source on a mock,
+    // near_misses on a log entry, and more later): they must be ignored.
+    #[test]
+    fn responses_with_unknown_fields_deserialize() {
+        let (api, handle) = fake_api(200, Some(r#"[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]"#));
+        let mocks = api.list_mocks().unwrap();
+        let _ = handle.join();
+        assert_eq!((mocks[0].id.as_str(), mocks[0].request.path.as_str(), mocks[0].response.status), ("m1", "/ping", 201));
+        let (api, handle) = fake_api(200, Some(r#"[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]"#));
+        let logs = api.get_logs(None, None).unwrap();
+        let _ = handle.join();
+        assert_eq!((logs[0].id.as_str(), logs[0].matched_id.as_deref()), ("c1", Some("m1")));
+    }
+}

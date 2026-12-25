@@ -992,4 +992,20 @@ public class MocklyDriverTests
         Assert.Equal("/api/calls/http/a/wait", MocklyPaths.Wait("a", ""));
         Assert.Equal("/api/logs", MocklyPaths.Logs("/api/logs", null, null));
     }
+
+    // A newer server adds fields (effective_path and source on a mock,
+    // near_misses on a log entry, and more later): they must be ignored.
+    [Fact]
+    public async Task ResponsesWithUnknownFields_Deserialize()
+    {
+        var handler = new FakeHttpHandler { ResponseBody = "[{\"effective_path\":\"/svc/ping\",\"source\":\"reg.example.com/acme/pay\",\"future\":{\"id\":\"nested\"},\"id\":\"m1\",\"request\":{\"method\":\"GET\",\"path\":\"/ping\",\"x\":1},\"response\":{\"status\":201,\"y\":[1]}}]" };
+        await using var server = CreateTestServer(handler);
+
+        var mock = (await server.ListMocksAsync()).Single();
+        Assert.Equal(("m1", "/ping", 201), (mock.Id, mock.Request.Path, mock.Response.Status));
+
+        handler.ResponseBody = "[{\"near_misses\":[{\"mock_id\":\"m2\",\"reason\":\"path\"}],\"future\":true,\"id\":\"c1\",\"timestamp\":\"t\",\"protocol\":\"http\",\"path\":\"/x\",\"duration_ms\":1,\"matched_id\":\"m1\"}]";
+        var entry = (await server.GetLogsAsync()).Single();
+        Assert.Equal(("c1", "m1"), (entry.Id, entry.MatchedId));
+    }
 }

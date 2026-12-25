@@ -1039,3 +1039,27 @@ describe('pack option', () => {
     }
   })
 })
+
+// A newer server adds fields (effective_path and source on a mock,
+// near_misses on a log entry, and more later): they must not break a call.
+describe('responses with fields this client does not model', () => {
+  it('listMocks and getLogs still return the modelled fields', async () => {
+    const bodies: Record<string, string> = {
+      '/api/mocks/http': '[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]',
+      '/api/logs': '[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]',
+    }
+    const fake = await startFakeServer((_method, url) => ({ status: 200, body: bodies[url] ?? '' }))
+    try {
+      const server = await makeServerStub(fake.url)
+      const [mock] = await server.listMocks()
+      expect(mock?.id).toBe('m1')
+      expect(mock?.request.path).toBe('/ping')
+      expect(mock?.response.status).toBe(201)
+      const [entry] = await server.getLogs()
+      expect(entry?.id).toBe('c1')
+      expect(entry?.matched_id).toBe('m1')
+    } finally {
+      await fake.close()
+    }
+  })
+})

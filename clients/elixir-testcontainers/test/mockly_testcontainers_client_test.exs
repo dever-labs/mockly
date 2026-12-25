@@ -269,4 +269,27 @@ defmodule Mockly.Testcontainers.ClientTest do
       assert {:ok, [%{"matched_source" => @pack}]} = Client.get_logs(base_url, "m1", pack: @pack)
     end
   end
+
+  # A newer server adds fields (effective_path, source, near_misses, ...):
+  # they reach the caller as extra map keys and break nothing.
+  test "responses with fields this client does not model decode", %{
+    fake: fake,
+    base_url: base_url
+  } do
+    FakeApi.set_response(
+      fake,
+      200,
+      ~S([{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}])
+    )
+
+    assert {:ok, [%{"id" => "m1", "effective_path" => "/svc/ping"}]} = Client.list_mocks(base_url)
+
+    FakeApi.set_response(
+      fake,
+      200,
+      ~S([{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}])
+    )
+
+    assert {:ok, [%{"id" => "c1", "matched_id" => "m1"}]} = Client.get_logs(base_url)
+  end
 end

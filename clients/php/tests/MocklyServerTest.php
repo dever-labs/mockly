@@ -372,4 +372,16 @@ final class MocklyServerTest extends TestCase
 
         self::assertSame('reg.example.com/acme/pay', $logs[0]->matchedSource);
     }
+
+    /** A newer server adds fields (effective_path, source, near_misses, ...): they must be ignored. */
+    public function testResponsesWithUnknownFieldsParse(): void
+    {
+        self::$fake->setResponse(200, '[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]');
+        $mock = $this->server()->listMocks()[0];
+        self::assertSame(['m1', '/ping', 201], [$mock->id, $mock->request->path, $mock->response->status]);
+
+        self::$fake->setResponse(200, '[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]');
+        $entry = $this->server()->getLogs()[0];
+        self::assertSame(['c1', 'm1'], [$entry->id, $entry->matchedId]);
+    }
 }

@@ -761,3 +761,15 @@ def test_call_entry_parses_matched_source(rich_fake_server):
     rich_fake_server.set_response(200, json.dumps([entry]))
     result = _make_mockly_server(rich_fake_server.base_url).get_logs("m1", pack=_PACK)
     assert result[0].matched_source == _PACK
+
+
+# A newer server adds fields (effective_path and source on a mock,
+# near_misses on a log entry, and more later): parsing must ignore them.
+def test_responses_with_unknown_fields_parse(rich_fake_server):
+    srv = _make_mockly_server(rich_fake_server.base_url)
+    rich_fake_server.set_response(200, '[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]')
+    [mock] = srv.list_mocks()
+    assert (mock.id, mock.request.path, mock.response.status) == ("m1", "/ping", 201)
+    rich_fake_server.set_response(200, '[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]')
+    [entry] = srv.get_logs()
+    assert (entry.id, entry.matched_id) == ("c1", "m1")

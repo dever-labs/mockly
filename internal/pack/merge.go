@@ -47,7 +47,9 @@ func MergePacks(local *config.Config, packs []PackConfig) ([]string, error) {
 	var warnings []string
 	lp := reflect.ValueOf(&local.Protocols).Elem()
 	for _, pc := range packs {
-		applyRemaps(pc.Config, pc.Spec)
+		if err := applyRemaps(pc.Config, pc.Spec, pc.Label); err != nil {
+			return nil, err
+		}
 		pp := reflect.ValueOf(&pc.Config.Protocols).Elem()
 		for i := 0; i < pp.NumField(); i++ {
 			proto := yamlName(pp.Type().Field(i).Tag.Get("yaml"))
@@ -104,54 +106,6 @@ func MergePacks(local *config.Config, packs []PackConfig) ([]string, error) {
 		}
 	}
 	return warnings, nil
-}
-
-// applyRemaps shifts every port a pack binds by its port_offset and prefixes
-// the literal paths it serves with its path_prefix — exactly the surfaces the
-// conflict pre-check remapped (see remappedSurfaces), so what was checked is
-// what gets served.
-func applyRemaps(cfg *config.Config, spec Spec) {
-	p := &cfg.Protocols
-	if off := spec.PortOffset; off != 0 {
-		v := reflect.ValueOf(p).Elem()
-		for i := 0; i < v.NumField(); i++ {
-			if pv := v.Field(i); !pv.IsNil() {
-				port := pv.Elem().FieldByName("Port")
-				port.SetInt(port.Int() + int64(off))
-			}
-		}
-		if p.HTTP != nil {
-			for i := range p.HTTP.Listeners {
-				p.HTTP.Listeners[i].Port += off
-			}
-		}
-		if p.FTP != nil && p.FTP.PassivePortStart > 0 {
-			p.FTP.PassivePortStart += off
-		}
-	}
-	if pre := spec.PathPrefix; pre != "" {
-		if p.HTTP != nil {
-			for i := range p.HTTP.Mocks {
-				if r := &p.HTTP.Mocks[i].Request; r.PathRegex == "" {
-					r.Path = pre + r.Path
-				}
-			}
-		}
-		if p.WebSocket != nil {
-			for i := range p.WebSocket.Mocks {
-				if m := &p.WebSocket.Mocks[i]; m.Path != "" {
-					m.Path = pre + m.Path
-				}
-			}
-		}
-		if p.GraphQL != nil {
-			path := p.GraphQL.Path
-			if path == "" {
-				path = "/graphql"
-			}
-			p.GraphQL.Path = pre + path
-		}
-	}
 }
 
 // mergeHTTP routes the pack's mocks onto the local HTTP server: a pack port

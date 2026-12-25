@@ -3,7 +3,6 @@ package pack
 import (
 	"fmt"
 	"sort"
-	"strings"
 )
 
 // PackFootprint is one pack's footprint plus its optional remap, as declared in
@@ -13,7 +12,7 @@ type PackFootprint struct {
 	Ref        string
 	Footprint  Footprint
 	PortOffset int    // added to every port this pack binds
-	PathPrefix string // prepended to every literal path this pack serves
+	PathPrefix string // prepended to every path this pack serves
 }
 
 // claim records who owns a bound port and which surfaces (paths/services) are
@@ -98,13 +97,16 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 }
 
 // remappedSurfaces returns an endpoint's surfaces (paths + services) with
-// pathPrefix applied to literal paths. Regex paths ("re:" prefix) and services
-// are left unprefixed — prefixing a regex is meaningless.
+// pathPrefix applied to its paths the way applyRemaps applies it to the
+// pack's mocks, so what is checked is what gets served. A path that can't be
+// prefixed is left as it is: the merge refuses it, naming the mock.
 func remappedSurfaces(ep Endpoint, pathPrefix string) []string {
 	var out []string
 	for _, p := range ep.Paths {
-		if pathPrefix != "" && !strings.HasPrefix(p, "re:") {
-			p = pathPrefix + p
+		if pathPrefix != "" {
+			if prefixed, err := prefixPath(pathPrefix, p); err == nil {
+				p = prefixed
+			}
 		}
 		out = append(out, "path:"+p)
 	}

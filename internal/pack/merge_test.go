@@ -3,6 +3,7 @@ package pack_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -141,8 +142,8 @@ func TestMergeRemaps(t *testing.T) {
 	if m["lit"].Request.Path != "/pay/x" || m["lit"].Listener != "" {
 		t.Errorf("lit = %+v (want /pay/x on the default 8080 listener)", m["lit"].Request)
 	}
-	if m["rx"].Request.PathRegex != "^/r/[0-9]+$" || m["rx"].Request.Path != "" {
-		t.Errorf("regex path must not be prefixed: %+v", m["rx"].Request)
+	if rx := regexp.MustCompile(m["rx"].Request.PathRegex); !rx.MatchString("/pay/r/7") || rx.MatchString("/r/7") || m["rx"].Request.Path != "" {
+		t.Errorf("regex path must move under the prefix: %+v", m["rx"].Request)
 	}
 	ws := local.Protocols.WebSocket
 	if ws == nil || ws.Port != 8081 || ws.Mocks[0].Path != "/pay/ws" {

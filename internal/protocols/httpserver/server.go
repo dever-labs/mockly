@@ -4,6 +4,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -289,12 +290,29 @@ func noSniffMiddleware(next http.Handler) http.Handler {
 // on purpose — so request-derived data in them is not escaped. HTML and
 // XHTML are not included: they are escaped (engine.RenderHTML), and an HTML
 // mock's own scripts are meant to run.
+//
+// A malformed Content-Type is judged by its media type all the same:
+// browsers ignore a parameter they can't parse (ParseMediaType still returns
+// the type, with ErrInvalidMediaParameter). Anything else that doesn't parse
+// is split the way a browser splits it — into comma-separated values, each
+// typed by what precedes its first ";" — and is scriptable if any value is.
 func isScriptableXML(contentType string) bool {
 	mt, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return false
+	if err == nil || errors.Is(err, mime.ErrInvalidMediaParameter) {
+		return scriptableXMLType(mt)
 	}
-	mt = strings.ToLower(mt)
+	for _, value := range strings.Split(contentType, ",") {
+		mt, _, _ := strings.Cut(value, ";")
+		if scriptableXMLType(mt) {
+			return true
+		}
+	}
+	return false
+}
+
+// scriptableXMLType is isScriptableXML for a bare media type.
+func scriptableXMLType(mt string) bool {
+	mt = strings.ToLower(strings.TrimSpace(mt))
 	if mt == "application/xhtml+xml" {
 		return false
 	}

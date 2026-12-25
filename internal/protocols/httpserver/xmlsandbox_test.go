@@ -33,12 +33,24 @@ func TestHTTPServer_ScriptableXMLIsSandboxed(t *testing.T) {
 		mock("html", "/html", "text/html", nil),
 		mock("xhtml", "/xhtml", "application/xhtml+xml", nil),
 		mock("json", "/json", "application/json", nil),
+		// Malformed: a browser ignores a parameter it can't parse, and
+		// splits the header on commas; either way it renders SVG or XML.
+		mock("bad-param", "/bad-param", "image/svg+xml; charset", nil),
+		mock("empty-params", "/empty-params", "Application/XML;;", nil),
+		mock("open-quote", "/open-quote", `text/xml; a="`, nil),
+		mock("comma", "/comma", "text/html, image/svg+xml", nil),
+		mock("trailing-comma", "/trailing-comma", "image/svg+xml,", nil),
+		mock("xhtml-bad-param", "/xhtml-bad-param", "application/xhtml+xml; charset", nil),
+		mock("html-comma", "/html-comma", "text/html,", nil),
 	}
 	base := startTestServer(t, mocks, nil)
 	q := "?q=" + url.QueryEscape(`<script>alert(1)</script>`)
 	for path, want := range map[string]string{
 		"/svg": "sandbox", "/xml": "sandbox", "/soap": "sandbox",
 		"/own": "default-src 'none'", "/html": "", "/xhtml": "", "/json": "",
+		"/bad-param": "sandbox", "/empty-params": "sandbox", "/open-quote": "sandbox",
+		"/comma": "sandbox", "/trailing-comma": "sandbox",
+		"/xhtml-bad-param": "", "/html-comma": "",
 	} {
 		resp, err := http.Get(base + path + q)
 		if err != nil {

@@ -471,6 +471,45 @@ until you re-run the same command. Re-running it (e.g. after editing the
 folder's contents) replaces the previously-added mock(s) instead of
 duplicating them, so refreshing is just re-running the same command.
 
+## XML and SVG responses are sandboxed
+
+Templates in an HTML response escape what they insert, but XML and SOAP
+mocks echo request data — XML included — on purpose, so their templates
+don't. A browser runs script in an SVG or XML document, so a response
+whose `Content-Type` is `text/xml`, `application/xml`, or any `+xml` type
+(`image/svg+xml`, `application/soap+xml`, `application/atom+xml`, ...) is
+sent with:
+
+```
+Content-Security-Policy: sandbox
+```
+
+A browser then renders the document with scripts disabled, so request
+data echoed into it can't run as script. Clients other than browsers
+ignore the header. A malformed `Content-Type` is judged by its media type
+the way a browser reads it: `image/svg+xml; charset` (a parameter without
+a value) is still SVG, and so is `text/html, image/svg+xml`.
+
+- **XHTML is exempt.** `application/xhtml+xml` is escaped like HTML, and an
+  XHTML mock's own scripts are meant to run, so it gets no policy. Neither
+  do HTML and JSON.
+- **Opting out.** Set a `Content-Security-Policy` header on the mock and
+  Mockly sends yours instead, unchanged:
+
+```yaml
+      - id: interactive-svg
+        request:
+          method: GET
+          path: /chart.svg
+        response:
+          status: 200
+          headers:
+            Content-Type: image/svg+xml
+            Content-Security-Policy: "default-src 'self'; script-src 'self'"
+          body:
+            file: ./chart.svg
+```
+
 ## See also
 
 - [Configuration](../getting-started/configuration.md) — matching, templated responses, state conditions, and scenarios shared by every protocol

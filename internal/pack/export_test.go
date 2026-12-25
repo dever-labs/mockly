@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"time"
 )
 
 // Unexported helpers the external tests exercise directly.
@@ -110,3 +111,14 @@ func SetMaxBuiltTarballBytes(n int64) (restore func()) {
 	maxBuiltTarballBytes = n
 	return func() { maxBuiltTarballBytes = old }
 }
+
+// SetCredentialHelperTimeout changes the cap on one credential-helper run
+// and returns a function restoring it.
+func SetCredentialHelperTimeout(d time.Duration) (restore func()) {
+	old := credentialHelperTimeout
+	credentialHelperTimeout = d
+	return func() { credentialHelperTimeout = old }
+}
+
+// CredentialHelperTimeout is the cap on one credential-helper run.
+func CredentialHelperTimeout() time.Duration { return credentialHelperTimeout }

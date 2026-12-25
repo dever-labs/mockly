@@ -148,6 +148,7 @@ func freePorts(t *testing.T, n int) []int {
 		}
 		defer l.Close() //nolint:errcheck
 		ports[i] = l.Addr().(*net.TCPAddr).Port
+		handOut(ports[i])
 	}
 	return ports
 }

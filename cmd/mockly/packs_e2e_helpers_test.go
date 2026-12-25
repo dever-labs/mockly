@@ -19,6 +19,7 @@ import (
 	"runtime/pprof"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,12 +53,46 @@ func e2ePorts(t *testing.T, n int) []int {
 		}
 		held = append(held, pc)
 		ports = append(ports, port)
+		handOut(port)
 	}
 	for _, c := range held {
 		c.Close() //nolint:errcheck,gosec // test
 	}
 	sort.Ints(ports)
 	return ports
+}
+
+// handedOut holds the ports e2ePorts and freePorts have handed out: free
+// when picked, and released for the test's servers to listen on. The
+// kernel may hand one of them to the next listener on port 0 — the
+// fixture's registry was, once, and the MQTT client connected to the
+// registry instead of the broker (127.0.0.1:P is a closer match than the
+// broker's [::]:P) and waited in vain for its CONNACK. See
+// listenUnreserved.
+var handedOut sync.Map // int -> struct{}
+
+func handOut(port int) { handedOut.Store(port, struct{}{}) }
+
+// listenUnreserved listens on a loopback port that e2ePorts and freePorts
+// have not handed out.
+func listenUnreserved(t *testing.T) net.Listener {
+	t.Helper()
+	var skipped []net.Listener
+	defer func() {
+		for _, l := range skipped {
+			l.Close() //nolint:errcheck,gosec // test
+		}
+	}()
+	for {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, taken := handedOut.Load(l.Addr().(*net.TCPAddr).Port); !taken {
+			return l
+		}
+		skipped = append(skipped, l) // held, so the next try gets another
+	}
 }
 
 // e2eFixture is newPackFixture for a config written with fmt verbs

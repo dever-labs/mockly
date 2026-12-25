@@ -168,10 +168,14 @@ func newPackFixture(t *testing.T, config string) *packFixture {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	f := &packFixture{t: t, layout: pack.Layout{Root: t.TempDir()}}
 	files := http.FileServer(http.Dir(f.layout.Root))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.requests.Add(1)
 		files.ServeHTTP(w, r)
 	}))
+	// Not on a port handed out to the servers under test (see handedOut).
+	srv.Listener.Close() //nolint:errcheck,gosec // replaced
+	srv.Listener = listenUnreserved(t)
+	srv.Start()
 	t.Cleanup(srv.Close)
 	f.host = strings.TrimPrefix(srv.URL, "http://")
 	proj := t.TempDir()

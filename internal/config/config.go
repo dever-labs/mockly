@@ -1795,9 +1795,58 @@ func LoadSandboxed(path string) (*Config, error) {
 	return load(path, loadOptions{sandboxed: true})
 }
 
+// Sources lists what a config was loaded from on disk, as collected by
+// LoadWithSources while loading it.
+type Sources struct {
+	// Files are the YAML files read, in load order: the main config (listed
+	// even when it does not exist — a missing config loads as defaults) and
+	// every file merged in through directory mode or include:.
+	Files []string
+	// BodyFiles are the files HTTP mocks reference with body.file (also
+	// inside sequence:), as absolute paths. Their content is read on every
+	// request, not at load time; the load only requires them to exist.
+	BodyFiles []string
+	// BodyDirs are the directories HTTP mocks reference with body.dir, as
+	// absolute paths. Each is walked at load time, one mock per file found.
+	BodyDirs []string
+}
+
+// addBodies records the body.file/body.dir references of mocks, which were
+// read from a config file in baseDir. References that do not resolve are
+// skipped: the load itself reports them.
+func (s *Sources) addBodies(mocks []HTTPMock, baseDir string) {
+	add := func(to *[]string, raw string) {
+		if raw == "" {
+			return
+		}
+		if abs, err := resolveBodyPath(raw, baseDir, true); err == nil {
+			*to = append(*to, abs)
+		}
+	}
+	for _, m := range mocks {
+		add(&s.BodyDirs, m.Response.Body.Dir)
+		add(&s.BodyFiles, m.Response.Body.File)
+		for _, r := range m.Sequence {
+			add(&s.BodyFiles, r.Body.File)
+		}
+	}
+}
+
+// LoadWithSources is Load that also reports what the config was loaded
+// from, for callers that watch those files for changes (`start --watch`).
+// When the load fails, the sources collected up to the failure are still
+// returned, next to the error and a nil config.
+func LoadWithSources(path string) (*Config, *Sources, error) {
+	src := &Sources{}
+	cfg, err := load(path, loadOptions{sources: src})
+	return cfg, src, err
+}
+
 // loadOptions controls how config files are read; see LoadSandboxed.
 type loadOptions struct {
 	sandboxed bool
+	// sources, when set, collects what is read; see LoadWithSources.
+	sources *Sources
 }
 
 func load(path string, opts loadOptions) (*Config, error) {
@@ -1866,6 +1915,9 @@ func resolveConfigPath(path string) (mainPath string, autoIncludes []string, err
 func loadFile(path string, opts loadOptions) (*Config, error) {
 	cfg := defaults()
 
+	if opts.sources != nil {
+		opts.sources.Files = append(opts.sources.Files, path)
+	}
 	data, err := os.ReadFile(path) // #nosec G304 -- path is user-supplied config file, intentional
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1886,6 +1938,9 @@ func loadFile(path string, opts loadOptions) (*Config, error) {
 	ApplyDefaults(&cfg)
 
 	if cfg.Protocols.HTTP != nil {
+		if opts.sources != nil {
+			opts.sources.addBodies(cfg.Protocols.HTTP.Mocks, filepath.Dir(path))
+		}
 		expanded, err := ExpandHTTPMocks(cfg.Protocols.HTTP.Mocks, filepath.Dir(path), true)
 		if err != nil {
 			return nil, fmt.Errorf("parsing config %q: %w", path, err)

@@ -1,0 +1,44 @@
+name: Security
+
+# Secrets, SAST, dependency, config/Helm and image scans on every PR and push to
+# main: the dever-labs scanning gates (dever-labs/devhub docs/ci-scanning.md).
+# reusable-scan.yml is an unchanged copy of the org's shared workflow; keep it
+# identical to dever-labs/devhub's so fixes can be copied over.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan:
+    uses: ./.github/workflows/reusable-scan.yml
+    with:
+      # The from-source image (Dockerfile), built but not pushed.
+      docker-context: .
+      helm-charts: helm/mockly-registry
+      # Blocking from the start: secrets (gitleaks, new commits only) and config
+      # (Trivy over the Dockerfiles and the Helm chart), which are clean today.
+      #
+      # Report-only until their baseline is cleared; findings are in the job
+      # summary and the report artifacts. Flip each to true once it is clean.
+      # Baseline when these scans were added:
+      #   sast   10 Semgrep ERROR findings: the mock JWTs in the keycloak/oauth2
+      #          presets, and the process launches in the Go, Java and PHP drivers
+      #          and internal/pack
+      #   sca    7 HIGH advisories with a fix: golang.org/x/net (go.mod),
+      #          x/crypto and klauspost/compress (clients/go/testcontainers),
+      #          symfony/serializer (clients/php-testcontainers), hackney
+      #          (clients/elixir-testcontainers)
+      #   image  not measured; the binary carries the go.mod advisories above
+      sast-blocking: false
+      sca-blocking: false
+      image-blocking: false

@@ -129,3 +129,17 @@ func InspectArchiveWithHeaderLimit(r io.Reader, headerBytes int64) (*ArchiveInfo
 // IsWindowsDeviceName exposes the Windows device-name check for a path
 // segment.
 var IsWindowsDeviceName = isWindowsDeviceName
+
+// SetBuildOutputHook installs a function Build calls with the tarball it has
+// just written, before validating it, and returns a function removing it.
+func SetBuildOutputHook(hook func(path string)) (restore func()) {
+	buildOutputHook = hook
+	return func() { buildOutputHook = nil }
+}
+
+// SetChecksumsHook installs a function Build calls after it has computed the
+// source files' checksums and before it writes them into the tarball.
+func SetChecksumsHook(hook func()) (restore func()) {
+	checksumsHook = hook
+	return func() { checksumsHook = nil }
+}

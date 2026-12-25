@@ -35,7 +35,8 @@ func TestRunAsCLI(t *testing.T) {
 // cliProcess is `mockly <args>` running as a child process.
 type cliProcess struct {
 	t              *testing.T
-	stdout, stderr string // files the child's output goes to
+	stdout, stderr string        // files the child's output goes to
+	exited         chan struct{} // closed once the child has exited
 }
 
 func startCLI(t *testing.T, args ...string) *cliProcess {
@@ -45,7 +46,7 @@ func startCLI(t *testing.T, args ...string) *cliProcess {
 		t.Fatal(err)
 	}
 	logs := t.TempDir()
-	p := &cliProcess{t: t, stdout: filepath.Join(logs, "stdout"), stderr: filepath.Join(logs, "stderr")}
+	p := &cliProcess{t: t, stdout: filepath.Join(logs, "stdout"), stderr: filepath.Join(logs, "stderr"), exited: make(chan struct{})}
 	stdout, err := os.Create(p.stdout)
 	if err != nil {
 		t.Fatal(err)
@@ -63,18 +64,38 @@ func startCLI(t *testing.T, args ...string) *cliProcess {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	go func() {
+		defer close(p.exited)
+		_ = cmd.Wait()
+	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		<-p.exited
 	})
 	return p
 }
 
-// waitFor waits until the child has printed want to the given file.
-func (p *cliProcess) waitFor(file, want string) {
+// waitFor waits until the child has printed one of want (to stdout or
+// stderr). It reports false if the child exited without doing so.
+func (p *cliProcess) waitFor(want ...string) bool {
 	p.t.Helper()
 	deadline := time.Now().Add(2 * time.Minute) // generous: it starts a process, and CI machines stall
-	for !strings.Contains(readFile(p.t, file), want) {
+	for {
+		exited := false
+		select {
+		case <-p.exited:
+			exited = true // and what it printed is all there is
+		default:
+		}
+		printed := readFile(p.t, p.stdout) + readFile(p.t, p.stderr)
+		for _, w := range want {
+			if strings.Contains(printed, w) {
+				return true
+			}
+		}
+		if exited {
+			return false
+		}
 		if time.Now().After(deadline) {
 			p.t.Fatalf("mockly never printed %q\nstdout: %s\nstderr: %s", want, readFile(p.t, p.stdout), readFile(p.t, p.stderr))
 		}
@@ -105,33 +126,51 @@ func freePorts(t *testing.T, n int) []int {
 // reload itself). The flag travels startCmd -> runServers -> watchConfig;
 // dropping it at any of the three is caught here.
 func TestStartWatchKeepsFrozenLockfile(t *testing.T) {
-	for _, frozen := range []bool{true, false} {
-		t.Run(fmt.Sprintf("frozen=%v", frozen), func(t *testing.T) {
-			ports := freePorts(t, 2)
-			f := newPackFixture(t, fmt.Sprintf("mockly:\n  ui: {enabled: false}\n  api: {port: %d}\npacks:\n  - ref: HOST/team/api:1.0.0\n", ports[0]))
-			f.publishConfig("team/api:1.0.0", testHTTP(fmt.Sprint(ports[1]), "api GET /x"))
-			f.mustRun(fetchCmd)
+	// attempt reports false if mockly could not start because another
+	// process took one of the ports first: they are only known to be free
+	// before it starts.
+	attempt := func(t *testing.T, frozen bool) bool {
+		ports := freePorts(t, 2)
+		f := newPackFixture(t, fmt.Sprintf("mockly:\n  ui: {enabled: false}\n  api: {port: %d}\npacks:\n  - ref: HOST/team/api:1.0.0\n", ports[0]))
+		f.publishConfig("team/api:1.0.0", testHTTP(fmt.Sprint(ports[1]), "api GET /x"))
+		f.mustRun(fetchCmd)
 
-			args := []string{"--config", f.cfgPath, "start", "--watch"}
-			if frozen {
-				args = append(args, "--frozen-lockfile")
-			}
-			p := startCLI(t, args...)
-			p.waitFor(p.stdout, "Watching config")
-
+		args := []string{"--config", f.cfgPath, "start", "--watch"}
+		if frozen {
+			args = append(args, "--frozen-lockfile")
+		}
+		p := startCLI(t, args...)
+		ok := p.waitFor("Watching config")
+		if ok {
 			entrypoint := cachedEntrypoint(t)
 			writeTestFile(t, entrypoint, readFile(t, entrypoint)+"# tampered\n")
 			writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"# edited\n")
-			if frozen {
-				p.waitFor(p.stderr, "error: config reload failed, keeping previous config:")
-				if stderr := readFile(t, p.stderr); !strings.Contains(stderr, "is not what mockly.lock pins as") {
-					t.Fatalf("stderr = %q, want the tampered pack refused", stderr)
+			// Whichever way the reload goes.
+			ok = p.waitFor("error: config reload", "Config reloaded")
+		}
+		stdout, stderr := readFile(t, p.stdout), readFile(t, p.stderr)
+		if !ok {
+			if strings.Contains(stderr, "address already in use") || strings.Contains(stderr, "Only one usage of each socket address") {
+				return false
+			}
+			t.Fatalf("mockly exited early\nstdout: %s\nstderr: %s", stdout, stderr)
+		}
+		refused := strings.Contains(stderr, "error: config reload failed, keeping previous config:") && strings.Contains(stderr, "is not what mockly.lock pins as")
+		applied := strings.Contains(stdout, "Config reloaded")
+		if frozen && (!refused || applied) {
+			t.Fatalf("after a --frozen-lockfile start, a reload over a tampered cache was not refused\nstdout: %s\nstderr: %s", stdout, stderr)
+		}
+		if !frozen && (refused || !applied) {
+			t.Fatalf("after a plain start, a reload over a modified cache was not applied\nstdout: %s\nstderr: %s", stdout, stderr)
+		}
+		return true
+	}
+	for _, frozen := range []bool{true, false} {
+		t.Run(fmt.Sprintf("frozen=%v", frozen), func(t *testing.T) {
+			for try := 1; !attempt(t, frozen); try++ {
+				if try == 5 {
+					t.Fatal("no free ports for mockly to start on, five times in a row")
 				}
-				if stdout := readFile(t, p.stdout); strings.Contains(stdout, "Config reloaded") {
-					t.Fatalf("stdout = %q: a reload was applied over a tampered cache after a --frozen-lockfile start", stdout)
-				}
-			} else {
-				p.waitFor(p.stdout, "Config reloaded")
 			}
 		})
 	}

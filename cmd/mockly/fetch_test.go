@@ -1,8 +1,16 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +22,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/pack"
 )
 
@@ -201,6 +210,97 @@ func (f *packFixture) publishConfig(nameTag, mocklyYAML string) {
 	if _, err := f.layout.Publish(ref, []byte(readFile(f.t, res.TarballPath)), time.Now()); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// publishRaw publishes namespace/name:tag as a hand-made tarball around the
+// given mockly.yaml, the way a tool other than `mockly pack` (or an older
+// one) could: nothing checks that the pack loads. The manifest's footprint is
+// the config's real one unless mutate changes it.
+func (f *packFixture) publishRaw(nameTag, mocklyYAML string, mutate func(*pack.Manifest)) {
+	f.t.Helper()
+	ref, err := pack.ParseReference(f.host + "/" + nameTag)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	src := filepath.Join(f.t.TempDir(), "mockly.yaml")
+	writeTestFile(f.t, src, mocklyYAML)
+	cfg, err := config.Load(src)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	m := &pack.Manifest{SchemaVersion: pack.SchemaVersion, Name: ref.Repository(), Tag: ref.Tag, Entrypoint: "mockly.yaml", Footprint: pack.ComputeFootprint(cfg)}
+	if mutate != nil {
+		mutate(m)
+	}
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	info := fmt.Sprintf(`{"schema_version":%d,"name":%q,"tag":%q}`, pack.SchemaVersion, m.Name, m.Tag)
+	sum := sha256.Sum256([]byte(mocklyYAML))
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range [][2]string{
+		{"manifest.json", string(manifest)}, {"info.json", info}, {"mockly.yaml", mocklyYAML},
+		{"CHECKSUMS.sha256", hex.EncodeToString(sum[:]) + "  mockly.yaml\n"},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: e[0], Mode: 0o644, Size: int64(len(e[1])), Typeflag: tar.TypeReg}); err != nil {
+			f.t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e[1])); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.layout.Publish(ref, buf.Bytes(), time.Now()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// captureOutput runs fn with os.Stdout and os.Stderr redirected, and returns
+// what it wrote to each.
+func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+	redirect := func(target **os.File) (restore func() string) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig := *target
+		*target = w
+		out := make(chan string, 1)
+		go func() {
+			data, _ := io.ReadAll(r)
+			out <- string(data)
+		}()
+		return func() string {
+			*target = orig
+			w.Close() //nolint:errcheck,gosec // test pipe
+			return <-out
+		}
+	}
+	restoreOut, restoreErr := redirect(&os.Stdout), redirect(&os.Stderr)
+	// Deferred, so both are put back even if fn ends the test.
+	defer func() { stdout, stderr = restoreOut(), restoreErr() }()
+	fn()
+	return
+}
+
+// execCmd executes one command constructor with args, returning its error.
+func execCmd(c func() *cobra.Command, args ...string) error {
+	cmd := c()
+	cmd.SetArgs(args)
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	return cmd.Execute()
 }
 
 // run executes a command against the fixture's project and returns its error.
@@ -427,7 +527,7 @@ func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
 	}
 	paths := map[string]string{}
 	for _, m := range cfg.Protocols.HTTP.Mocks {
-		paths[m.ID] = m.Request.Path
+		paths[m.ID] = m.Request.DisplayPath()
 	}
 	if paths["local"] != "/local" || paths["from-pack"] != "/api/x" {
 		t.Fatalf("merged mocks = %v", paths)
@@ -438,7 +538,170 @@ func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
 
 	// A --watch reload is offline + frozen: works with the registry gone.
 	srv.Close()
-	if _, err := reloadConfig(cfgPath); err != nil {
+	if _, err := reloadConfig(cfgPath, false); err != nil {
 		t.Fatalf("offline reload: %v", err)
+	}
+}
+
+// captureStderr runs fn and returns what it wrote to os.Stderr.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	done := make(chan string)
+	go func() {
+		data, _ := io.ReadAll(r)
+		done <- string(data)
+	}()
+	fn()
+	os.Stderr = old
+	w.Close() //nolint:errcheck,gosec
+	return <-done
+}
+
+// TestDamagedLockIsAnErrorForEveryCommand is the regression test for a lock
+// truncated to zero bytes making the next `mockly fetch` resolve ^1.0.0 from
+// 1.0.0 to 1.9.0 without a word: a lock file that exists but is empty, cut
+// short or otherwise not a lock stops every command, and is left as it is.
+func TestDamagedLockIsAnErrorForEveryCommand(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd)
+	good := readFile(t, f.lockPath)
+	if f.locked("team/api").ResolvedTag != "1.0.0" {
+		t.Fatal("fixture: not pinned at 1.0.0")
+	}
+	f.publish("team/api:1.9.0", "/x")
+
+	for name, content := range map[string]string{
+		"zero bytes":         "",
+		"white space":        "\n\n",
+		"cut in the middle":  good[:len(good)/2],
+		"cut before the end": good[:strings.Index(good, "# End")],
+		"an unknown key":     "foo: bar\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTestFile(t, f.lockPath, content)
+			for cmdName, run := range map[string]func() error{
+				"fetch":        func() error { return f.run(fetchCmd) },
+				"update":       func() error { return f.run(updateCmd) },
+				"fetch <ref>":  func() error { return f.run(fetchCmd, f.host+"/team/api:1.9.0") },
+				"fetch --save": func() error { return f.run(fetchCmd, f.host+"/team/api:1.9.0", "--save") },
+				"update <ref>": func() error { return f.run(updateCmd, f.host+"/team/api") },
+			} {
+				err := run()
+				if !errors.Is(err, pack.ErrLockDamaged) {
+					t.Fatalf("%s: err = %v, want the damaged lock reported", cmdName, err)
+				}
+				if !strings.Contains(err.Error(), f.lockPath) || !strings.Contains(err.Error(), "restore it from version control, or delete it and run `mockly fetch`") {
+					t.Fatalf("%s: err = %v, want it to name the file and say how to recover", cmdName, err)
+				}
+				if got := readFile(t, f.lockPath); got != content {
+					t.Fatalf("%s rewrote the damaged lock:\n%s", cmdName, got)
+				}
+			}
+			if got := readFile(t, f.cfgPath); strings.Contains(got, "1.9.0") {
+				t.Fatalf("mockly.yaml was edited:\n%s", got)
+			}
+		})
+	}
+
+	// Following the advice works: restoring the lock keeps the pin ...
+	writeTestFile(t, f.lockPath, good)
+	f.mustRun(fetchCmd)
+	if tag := f.locked("team/api").ResolvedTag; tag != "1.0.0" {
+		t.Fatalf("restored lock: resolved %s, want it still pinned at 1.0.0", tag)
+	}
+	// ... and deleting it re-pins, which is then the user's decision.
+	if err := os.Remove(f.lockPath); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun(fetchCmd)
+	if tag := f.locked("team/api").ResolvedTag; tag != "1.9.0" {
+		t.Fatalf("deleted lock: resolved %s, want 1.9.0", tag)
+	}
+}
+
+// TestEmptyLockWithoutDeclaredPacksIsNoLock: where nothing is declared an
+// empty mockly.lock has nothing to pin, and is not in anybody's way.
+func TestEmptyLockWithoutDeclaredPacksIsNoLock(t *testing.T) {
+	f := newPackFixture(t, "protocols:\n  http:\n    enabled: true\n    port: 8080\n")
+	f.publish("team/api:1.0.0", "/x")
+	writeTestFile(t, f.lockPath, "")
+	f.mustRun(fetchCmd)
+	if got := readFile(t, f.lockPath); got != "" {
+		t.Fatalf("`mockly fetch` with nothing declared wrote the lock: %q", got)
+	}
+	f.mustRun(fetchCmd, f.host+"/team/api:1.0.0")
+	if e := f.locked("team/api"); e == nil || e.ResolvedTag != "1.0.0" {
+		t.Fatalf("lock entry = %+v", e)
+	}
+	// A lock that is damaged rather than empty is an error even then.
+	writeTestFile(t, f.lockPath, "version: 1\npacks: []\n")
+	if err := f.run(fetchCmd, f.host+"/team/api:1.0.0"); !errors.Is(err, pack.ErrLockDamaged) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestCommandsPrintTheInstallersNotes: the notes the installer makes about
+// changes to an existing lock reach the user (on stderr).
+func TestCommandsPrintTheInstallersNotes(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.publish("team/web:1.0.0", "/y")
+	if out := captureStderr(t, func() { f.mustRun(fetchCmd) }); strings.Contains(out, "note:") {
+		t.Fatalf("creating the lock printed %q", out)
+	}
+	// A second pack is declared: pinning it in the existing lock is noted.
+	writeTestFile(t, f.cfgPath, strings.ReplaceAll("packs:\n  - ref: HOST/team/api:^1.0.0\n  - ref: HOST/team/web:^1.0.0\n    port_offset: 100\n", "HOST", f.host))
+	out := captureStderr(t, func() { f.mustRun(fetchCmd) })
+	if want := "note: mockly.lock: pinned " + f.host + "/team/web at 1.0.0\n"; !strings.Contains(out, want) {
+		t.Fatalf("stderr = %q, want %q", out, want)
+	}
+	// And a version that moves, on update.
+	f.publish("team/api:1.1.0", "/x")
+	out = captureStderr(t, func() { f.mustRun(updateCmd) })
+	if want := "note: mockly.lock: " + f.host + "/team/api: 1.0.0 → 1.1.0\n"; !strings.Contains(out, want) {
+		t.Fatalf("stderr = %q, want %q", out, want)
+	}
+}
+
+// TestCacheCleanRemovesPacksBuildsAndLocks: all three trees go, the lock
+// files included.
+func TestCacheCleanRemovesPacksBuildsAndLocks(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd)
+	// A local build, in the build store.
+	src := t.TempDir()
+	writeTestFile(t, filepath.Join(src, "pack.yaml"), "description: d\n")
+	writeTestFile(t, filepath.Join(src, "mockly.yaml"), "protocols:\n  http:\n    enabled: true\n    port: 8080\n")
+	f.mustRun(packCmd, src, "-t", "reg.example/team/built:1.0.0")
+
+	roots := map[string]func() (string, error){"packs": pack.PacksRoot, "builds": pack.BuildsRoot, "locks": pack.LocksRoot}
+	for name, root := range roots {
+		dir, err := root()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) == 0 {
+			t.Fatalf("fixture: %s (%s) is empty before the clean: %v", name, dir, err)
+		}
+	}
+	f.mustRun(cacheCmd, "clean")
+	for name, root := range roots {
+		dir, _ := root()
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("after `mockly cache clean` the %s directory %s is still there (stat: %v)", name, dir, err)
+		}
+	}
+	// The cache works again afterwards.
+	f.mustRun(fetchCmd)
+	if cachedPacks(t) != 1 {
+		t.Fatalf("%d packs cached after re-fetching", cachedPacks(t))
 	}
 }

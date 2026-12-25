@@ -13,27 +13,22 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// registryTokenEnvPrefix + the host in UPPER_SNAKE form names the env var
-// holding a bearer token for that registry, e.g. for
-// "mockly-registry.acme.internal:5000":
-//
-//	MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL_5000
-//
-// It lets ephemeral CI runners authenticate without any stored session.
-const registryTokenEnvPrefix = "MOCKLY_REGISTRY_TOKEN_"
-
-// Response size caps for the small JSON documents. The tarball cap is
-// MaxTarballBytes. Build and Layout.Publish refuse to produce a manifest.json
-// or info.json over its cap, so nothing gets published that can't be read.
+// Size caps of the small JSON documents, as served by a registry and as
+// bundled in a pack. The tarball cap is MaxTarballBytes. Build and
+// Layout.Publish refuse to produce a manifest.json or info.json over its cap,
+// so nothing gets published that can't be read. What each may contain is
+// bounded as well, and where the numbers come from is worked out there: see
+// decode.go.
 const (
 	maxIndexBytes    = 4 << 20
 	maxManifestBytes = 256 << 10
-	maxInfoBytes     = 4 << 20
+	maxInfoBytes     = 2 << 20
 )
 
 // Timeouts for the phases of a registry request that have a natural bound.
@@ -71,6 +66,29 @@ type Client struct {
 	// no response body bytes arriving, or no request body bytes accepted by
 	// the connection during an upload. Zero means the default (60s).
 	IdleTimeout time.Duration
+	// MinRate is the slowest a transfer may run, in bytes per second,
+	// averaged over each RateWindow: a body that keeps moving — so the idle
+	// timeout never fires — but at less than this is aborted, in either
+	// direction (a download, or a publish's upload). Without it a peer
+	// dripping one byte just inside the idle timeout could hold a transfer
+	// open indefinitely (64 MiB at a byte a minute). Zero means the default
+	// (DefaultMinRate, or $MOCKLY_REGISTRY_MIN_RATE when NewClient built the
+	// client); negative disables the rule.
+	//
+	// See transferGuard for how the two rules fit together and what they
+	// add up to.
+	MinRate int64
+	// RateWindow is the period MinRate is averaged over, and so also the
+	// grace a transfer gets before the rule first applies. Zero means the
+	// default: two minutes, or twice IdleTimeout if that is longer — a
+	// window must be long enough that one pause the idle timeout allows
+	// can't sink it. A window set shorter than that is honoured, and gives
+	// up that guarantee.
+	RateWindow time.Duration
+	// MaxPublishAttempts is how many times a publish is sent while the
+	// registry answers "try again later" (429, or 503 with Retry-After),
+	// waiting as long as it asks in between. Zero means the default (6).
+	MaxPublishAttempts int
 
 	tokenMu   sync.Mutex
 	tokens    map[string]string // host -> the token Token returned
@@ -88,6 +106,7 @@ func NewClient() *Client {
 	transport.TLSHandshakeTimeout = tlsHandshakeTimeout
 	transport.ResponseHeaderTimeout = responseHeaderTimeout
 	return &Client{
+		MinRate: minRateFromEnv(),
 		HTTP: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -96,6 +115,15 @@ func NewClient() *Client {
 				}
 				if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
 					return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+				}
+				// An upload is never redirected. net/http would replay the
+				// request body — the pack being published — to wherever a
+				// 307 or 308 points, on the say-so of whoever answered the
+				// first request; dropping the token (below) doesn't keep
+				// the pack itself from going there.
+				if via[0].Method == http.MethodPut {
+					return fmt.Errorf("the registry redirected the upload to %s://%s; an upload is not sent anywhere but the registry it was addressed to — publish to that registry by name if it is the right one",
+						req.URL.Scheme, req.URL.Host)
 				}
 				// The token belongs to the registry the ref names and to
 				// nothing else. net/http would still forward it to a
@@ -130,46 +158,201 @@ func effectivePort(u *url.URL) string {
 // for the client's idle timeout.
 var errStalled = errors.New("transfer stalled")
 
-// uploadReader is a request body that keeps timer armed while the transport
-// is sending it: the transport only asks for the next chunk once the
-// connection has taken the previous one, so a Read re-arms the timer and a
-// connection that stops accepting bytes lets it fire (cancelling the
-// request). Reaching the end of the body, or closing it, disarms the timer.
-type uploadReader struct {
-	r     io.ReadCloser
-	timer *time.Timer
-	d     time.Duration
+// ErrTooSlow is matched (errors.Is) by the error of a transfer that was
+// aborted for running below the client's minimum rate.
+var ErrTooSlow = errors.New("transfer too slow")
+
+// Defaults of the minimum-throughput rule (see Client.MinRate). 16 KiB/s
+// still lets the largest pack (64 MiB) through in a little over an hour.
+const (
+	DefaultMinRate    = 16 << 10
+	defaultRateWindow = 120 * time.Second
+	// minRateEnv overrides DefaultMinRate for clients built by NewClient: a
+	// number of bytes per second, or 0 to disable the rule (for a link that
+	// really is that slow).
+	minRateEnv = "MOCKLY_REGISTRY_MIN_RATE"
+)
+
+// minRateFromEnv reads minRateEnv: 0 (use the default) when unset or
+// unusable, negative when the rule is disabled.
+func minRateFromEnv() int64 {
+	v := strings.TrimSpace(os.Getenv(minRateEnv))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case err != nil || n < 0:
+		Warning(fmt.Sprintf("ignoring %s=%q: expected a number of bytes per second (0 disables the minimum transfer rate)", minRateEnv, v))
+		return 0
+	case n == 0:
+		return -1
+	}
+	return n
 }
 
-func (u *uploadReader) Read(p []byte) (int, error) {
-	n, err := u.r.Read(p)
-	if err != nil {
-		u.timer.Stop()
-	} else {
-		u.timer.Reset(u.d)
+// slowError is the cancellation cause set when a transfer runs below the
+// minimum rate.
+type slowError struct {
+	bytes   int64
+	elapsed time.Duration
+	minRate int64
+}
+
+func (e *slowError) Error() string {
+	return fmt.Sprintf("%v: %d bytes in the last %s (%.0f B/s), below the minimum of %d B/s — the registry or the network is too slow; set %s to a lower number of bytes per second (0 disables the check) if that is expected",
+		ErrTooSlow, e.bytes, e.elapsed.Round(time.Millisecond), float64(e.bytes)/e.elapsed.Seconds(), e.minRate, minRateEnv)
+}
+
+func (e *slowError) Is(target error) bool { return target == ErrTooSlow }
+
+// transferGuard enforces the two rules that bound a transfer without
+// capping its total time. Either cancels the request, which unblocks
+// whatever read or write is pending. One guard serves one request: its
+// upload and then its download.
+//
+// The idle timeout: no bytes at all for IdleTimeout (60s) ends the transfer.
+// A pause shorter than that never does, by this rule.
+//
+// The minimum rate: time is cut into windows of RateWindow (120s). A window
+// starts when the transfer starts, or when the previous window was judged;
+// it is judged at the first read that completes once RateWindow has passed,
+// and the transfer ends if the bytes of that window, divided by its actual
+// length, are fewer than MinRate (16 KiB/s) per second. Nothing is judged
+// before a window is over — a transfer that finishes inside its first
+// window is never too slow — and a read that ends the body (or fails) is
+// not judged at all: there is nothing left to hold open.
+//
+// How they compose. The window is at least twice the idle timeout so that
+// one pause the idle rule tolerates can't decide a window by itself. With
+// the defaults, the worst a single 59-second pause does to a window is
+// leave 61 seconds of it for the 1920 KiB the whole window needs (16 KiB/s
+// x 120s):
+//
+//	link        moved in the other 61s   needed   margin
+//	100 KiB/s   6,100 KiB                1,920    3.2x
+//	1 MiB/s     62,464 KiB               1,920    32x
+//	31.5 KiB/s  1,921 KiB                1,920    1.0x  <- the slowest link a 59s pause can't trip
+//
+// (If the pause runs over the end of the window, the window is judged when
+// it ends: on the 100 KiB/s link at 120-179 seconds, with 6,100-12,000 KiB
+// against 1,920-2,864 needed.) So on any link of at least twice the minimum
+// rate, a pause shorter than the idle timeout never ends a transfer, wherever
+// it falls. What still does, by design, is a link that pauses for most of
+// every window — two 59-second pauses in one 120-second window leave a
+// 100 KiB/s link 200 KiB — which is the drip-feed the rule exists for.
+//
+// What it adds up to. Every judged window averaged at least MinRate, and an
+// unjudged one lasts less than RateWindow + IdleTimeout (reads are never
+// further apart than the idle timeout), so a body of n bytes is held open
+// for at most
+//
+//	n/MinRate + RateWindow + IdleTimeout
+//
+// — 71 minutes 16 seconds for the largest tarball (64 MiB), 7 minutes
+// 16 seconds for the largest index.json (4 MiB) — whatever the server does.
+type transferGuard struct {
+	cancel  context.CancelCauseFunc
+	idle    time.Duration
+	timer   *time.Timer // the idle timer; disarmed until a body is moving
+	minRate int64       // <= 0: no minimum
+	window  time.Duration
+	now     func() time.Time
+}
+
+// newTransferGuard returns a guard that cancels through cancel. The caller
+// must call stop when the request is over.
+func (c *Client) newTransferGuard(cancel context.CancelCauseFunc) *transferGuard {
+	g := &transferGuard{cancel: cancel, idle: c.IdleTimeout, minRate: c.MinRate, window: c.RateWindow, now: time.Now}
+	if g.idle <= 0 {
+		g.idle = defaultIdleTimeout
+	}
+	if g.minRate == 0 {
+		g.minRate = DefaultMinRate
+	}
+	if g.window <= 0 {
+		g.window = max(defaultRateWindow, 2*g.idle)
+	}
+	g.timer = time.AfterFunc(g.idle, func() { cancel(errStalled) })
+	g.timer.Stop()
+	return g
+}
+
+func (g *transferGuard) stop() { g.timer.Stop() }
+
+// download wraps a response body and arms the idle timer: from here on
+// bytes must keep arriving, and fast enough.
+func (g *transferGuard) download(body io.Reader) io.Reader {
+	g.timer.Reset(g.idle)
+	return &guardedReader{g: g, r: body}
+}
+
+// upload wraps a request body. The transport only asks for the next chunk
+// once the connection has taken the previous one, so each Read both proves
+// progress and measures it; reaching the end of the body, or closing it,
+// disarms the idle timer until the response body takes over.
+func (g *transferGuard) upload(body io.ReadCloser) io.ReadCloser {
+	return &guardedReader{g: g, r: body, c: body, upload: true}
+}
+
+// explain words a failed transfer: which rule cancelled it, if one did.
+func (g *transferGuard) explain(ctx context.Context, doing, url string, err error) error {
+	var slow *slowError
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errStalled):
+		return fmt.Errorf("pack: %s %s: %w (no data for %s)", doing, url, errStalled, g.idle)
+	case errors.As(cause, &slow):
+		return fmt.Errorf("pack: %s %s: %w", doing, url, slow)
+	}
+	return fmt.Errorf("pack: %s %s: %w", doing, url, err)
+}
+
+// guardedReader is one direction of a guarded transfer.
+type guardedReader struct {
+	g      *transferGuard
+	r      io.Reader
+	c      io.Closer // for an upload
+	upload bool
+
+	winStart time.Time // start of the current rate window
+	winBytes int64
+}
+
+func (gr *guardedReader) Read(p []byte) (int, error) {
+	g := gr.g
+	if g.minRate > 0 && gr.winStart.IsZero() {
+		// The first window starts with the transfer, so the wait for the
+		// first byte counts.
+		gr.winStart = g.now()
+	}
+	n, err := gr.r.Read(p)
+	switch {
+	case gr.upload && err != nil:
+		g.timer.Stop() // sent (or failed): nothing more to wait for here
+	case gr.upload || n > 0:
+		g.timer.Reset(g.idle)
+	}
+	if g.minRate > 0 && err == nil {
+		gr.winBytes += int64(n)
+		now := g.now()
+		if elapsed := now.Sub(gr.winStart); elapsed >= g.window {
+			if float64(gr.winBytes) < float64(g.minRate)*elapsed.Seconds() {
+				slow := &slowError{bytes: gr.winBytes, elapsed: elapsed, minRate: g.minRate}
+				g.cancel(slow)
+				return n, slow
+			}
+			gr.winStart, gr.winBytes = now, 0
+		}
 	}
 	return n, err
 }
 
-func (u *uploadReader) Close() error {
-	u.timer.Stop()
-	return u.r.Close()
-}
-
-// idleTimeoutReader re-arms timer on every read that delivers bytes; the
-// timer firing cancels the request, which unblocks the pending read.
-type idleTimeoutReader struct {
-	r     io.Reader
-	timer *time.Timer
-	d     time.Duration
-}
-
-func (i *idleTimeoutReader) Read(p []byte) (int, error) {
-	n, err := i.r.Read(p)
-	if n > 0 {
-		i.timer.Reset(i.d)
+func (gr *guardedReader) Close() error {
+	gr.g.timer.Stop()
+	if gr.c == nil {
+		return nil
 	}
-	return n, err
+	return gr.c.Close()
 }
 
 // DefaultBaseURL uses https for every registry except loopback hosts
@@ -194,27 +377,6 @@ func isLoopbackHost(hostport string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// TokenEnvVar returns the env var name checked for host's bearer token.
-// Distinct hosts can share a name (every non-alphanumeric character becomes
-// "_"); see TokenEnvConflict.
-func TokenEnvVar(host string) string {
-	var b strings.Builder
-	b.WriteString(registryTokenEnvPrefix)
-	for _, r := range strings.ToUpper(NormalizeHost(host)) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	return b.String()
-}
-
-// TokenFromEnv returns the token in TokenEnvVar(host), or "".
-func TokenFromEnv(host string) string {
-	return strings.TrimSpace(os.Getenv(TokenEnvVar(host)))
-}
-
 // packURL builds /v1/packs/{namespace}/{name}/<parts...> on ref's registry.
 func (c *Client) packURL(ref Reference, parts ...string) string {
 	return c.BaseURL(ref.Host) + "/v1/packs/" + ref.Namespace + "/" + ref.Name + "/" + strings.Join(parts, "/")
@@ -233,22 +395,39 @@ func (c *Client) FetchIndex(ctx context.Context, ref Reference) (*Index, error) 
 // and as raw bytes (whose digest is what mockly.lock pins as
 // manifest_integrity).
 func (c *Client) FetchManifest(ctx context.Context, ref Reference, tag string) (*Manifest, []byte, error) {
-	data, err := c.get(ctx, ref, c.packURL(ref, tag, manifestFileName), maxManifestBytes)
+	data, err := c.fetchManifestBytes(ctx, ref, tag)
 	if err != nil {
 		return nil, nil, err
 	}
+	m, err := parseServedManifest(ref, tag, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, data, nil
+}
+
+// fetchManifestBytes returns the served manifest.json for an exact tag
+// without looking inside it, for a caller that has a digest to check the
+// bytes against before anything parses them.
+func (c *Client) fetchManifestBytes(ctx context.Context, ref Reference, tag string) ([]byte, error) {
+	return c.get(ctx, ref, c.packURL(ref, tag, manifestFileName), maxManifestBytes)
+}
+
+// parseServedManifest parses a registry's manifest.json for ref:tag and
+// requires it to be about that pack and to name a tarball.
+func parseServedManifest(ref Reference, tag string, data []byte) (*Manifest, error) {
 	m, err := parseManifest(data)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if m.Name != ref.Repository() || m.Tag != tag {
-		return nil, nil, fmt.Errorf("pack: %s served a manifest for %s:%s when asked for %s:%s",
+		return nil, fmt.Errorf("pack: %s served a manifest for %s:%s when asked for %s:%s",
 			ref.Host, m.Name, m.Tag, ref.Repository(), tag)
 	}
 	if m.Tarball == nil || m.Tarball.SHA256 == "" {
-		return nil, nil, fmt.Errorf("pack: manifest for %s:%s has no tarball digest", ref.RepositoryRef(), tag)
+		return nil, fmt.Errorf("pack: manifest for %s:%s has no tarball digest", ref.RepositoryRef(), tag)
 	}
-	return m, data, nil
+	return m, nil
 }
 
 // FetchInfo returns the served info.json for an exact tag, parsed and raw.
@@ -268,16 +447,12 @@ func (c *Client) FetchInfo(ctx context.Context, ref Reference, tag string) (*Inf
 	return info, data, nil
 }
 
-// FetchTarball downloads pack.tar.gz for an exact tag. The caller must verify
-// its digest before trusting it.
-func (c *Client) FetchTarball(ctx context.Context, ref Reference, tag string) ([]byte, error) {
-	return c.get(ctx, ref, c.packURL(ref, tag, TarballName), MaxTarballBytes)
-}
-
-// DownloadTarball streams pack.tar.gz for an exact tag into w instead of
-// holding it in memory, and returns its sha256 (hex) and size. The caller
-// must compare the digest with the one it expects before trusting what was
-// written; on error w may have received a partial tarball.
+// DownloadTarball streams pack.tar.gz for an exact tag into w — never into
+// memory — and returns its sha256 (hex) and size, computed as it arrives.
+// The caller must compare the digest with the one it expects before trusting
+// what was written; on error w may have received a partial tarball. The
+// download is bounded by MaxTarballBytes, the idle timeout and the minimum
+// rate.
 func (c *Client) DownloadTarball(ctx context.Context, ref Reference, tag string, w io.Writer) (string, int64, error) {
 	url := c.packURL(ref, tag, TarballName)
 	h := sha256.New()
@@ -334,38 +509,77 @@ func (c *Client) publish(ctx context.Context, ref Reference, size int64, open fu
 		return nil, false, fmt.Errorf("pack: publish needs an exact version tag (host/namespace/name:1.2.3), got %q", ref)
 	}
 	url := c.packURL(ref, ref.Tag)
-	body, status, err := c.do(ctx, request{
-		method: http.MethodPut, url: url, host: ref.Host, limit: maxManifestBytes,
-		body: open, size: size, contentType: "application/gzip",
-	})
-	if err != nil {
-		return nil, false, err
+	attempts := c.MaxPublishAttempts
+	if attempts <= 0 {
+		attempts = defaultPublishAttempts
 	}
-	switch status {
-	case http.StatusOK, http.StatusCreated:
-		m, err := parseManifest(body)
+	for attempt := 1; ; attempt++ {
+		var header http.Header
+		body, status, err := c.do(ctx, request{
+			method: http.MethodPut, url: url, host: ref.Host, limit: maxManifestBytes,
+			body: open, size: size, contentType: "application/gzip", header: &header,
+		})
 		if err != nil {
 			return nil, false, err
 		}
-		return m, status == http.StatusCreated, nil
-	case http.StatusConflict:
-		return nil, false, &conflictError{ref: ref, detail: errorDetail(status, body)}
-	default:
-		return nil, false, statusError(url, ref.Host, status, body)
+		switch status {
+		case http.StatusOK, http.StatusCreated:
+			m, err := parseManifest(body)
+			if err != nil {
+				return nil, false, err
+			}
+			return m, status == http.StatusCreated, nil
+		case http.StatusConflict:
+			return nil, false, &publishConflictError{ref: ref, detail: errorDetail(status, body)}
+		}
+		// "Not now": the registry has no upload slot free (429), or is
+		// restarting (503 with Retry-After). Publishing is idempotent, so
+		// waiting and sending it again is always safe.
+		wait, retryable := retryAfter(status, header)
+		if !retryable || attempt >= attempts {
+			return nil, false, statusError(url, ref.Host, status, body)
+		}
+		Warning(fmt.Sprintf("%s is busy (%d %s); trying again in %s (attempt %d of %d)", ref.Host, status, errorDetail(status, body), wait, attempt+1, attempts))
+		select {
+		case <-ctx.Done():
+			return nil, false, fmt.Errorf("pack: publishing %s: %w", ref, context.Cause(ctx))
+		case <-time.After(wait):
+		}
 	}
 }
 
-// conflictError is a registry's 409 to a publish, worded by the registry.
-type conflictError struct {
+// defaultPublishAttempts is how many times a publish is sent before a
+// registry that keeps answering "not now" is given up on.
+const defaultPublishAttempts = 6
+
+// maxRetryWait caps how long one Retry-After is honoured for.
+const maxRetryWait = 30 * time.Second
+
+// retryAfter reports whether a response says "try again later" — 429, or a
+// 503 that carries Retry-After — and for how long to wait first.
+func retryAfter(status int, header http.Header) (time.Duration, bool) {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if status != http.StatusTooManyRequests && (status != http.StatusServiceUnavailable || value == "") {
+		return 0, false
+	}
+	wait := 2 * time.Second
+	if secs, err := strconv.Atoi(value); err == nil && secs >= 0 {
+		wait = time.Duration(secs) * time.Second
+	}
+	return min(wait, maxRetryWait), true
+}
+
+// publishConflictError is a registry's 409 to a publish, worded by the registry.
+type publishConflictError struct {
 	ref    Reference
 	detail string
 }
 
-func (e *conflictError) Error() string {
+func (e *publishConflictError) Error() string {
 	return fmt.Sprintf("pack: %s refused %s: %s", e.ref.Host, e.ref, e.detail)
 }
 
-func (e *conflictError) Is(target error) bool { return target == ErrVersionExists }
+func (e *publishConflictError) Is(target error) bool { return target == ErrVersionExists }
 
 // Identity is who a registry token belongs to and what it may publish.
 type Identity struct {
@@ -430,6 +644,8 @@ type request struct {
 	// sink, when set, receives a 200 response's body instead of it being
 	// returned.
 	sink io.Writer
+	// header, when set, receives the response's headers.
+	header *http.Header
 }
 
 // resolveToken returns host's token, asking c.Token the first time only.
@@ -498,21 +714,17 @@ func (c *Client) do(ctx context.Context, rq request) ([]byte, int, error) {
 }
 
 // send makes one attempt at rq. Both directions are subject to the idle
-// timeout, whatever the method: a publish whose upload stops moving and a
+// timeout and the minimum rate, whatever the method: a publish whose upload stops moving and a
 // download whose body stops arriving are both cancelled with errStalled.
 func (c *Client) send(ctx context.Context, rq request, tok string) ([]byte, int, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	idle := c.IdleTimeout
-	if idle <= 0 {
-		idle = defaultIdleTimeout
-	}
-	// Created disarmed: the upload arms it once the transport starts reading
-	// the request body, the download once the response headers are in.
-	timer := time.AfterFunc(idle, func() { cancel(errStalled) })
-	timer.Stop()
-	defer timer.Stop()
+	// Disarmed until a body moves: the upload arms the idle timer once the
+	// transport starts reading the request body, the download once the
+	// response headers are in.
+	g := c.newTransferGuard(cancel)
+	defer g.stop()
 
 	req, err := http.NewRequestWithContext(ctx, rq.method, rq.url, nil)
 	if err != nil {
@@ -524,7 +736,7 @@ func (c *Client) send(ctx context.Context, rq request, tok string) ([]byte, int,
 			if err != nil {
 				return nil, err
 			}
-			return &uploadReader{r: rc, timer: timer, d: idle}, nil
+			return g.upload(rc), nil
 		}
 		if req.Body, err = open(); err != nil {
 			return nil, 0, err
@@ -541,26 +753,25 @@ func (c *Client) send(ctx context.Context, rq request, tok string) ([]byte, int,
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	stalled := func(doing string, err error) error {
-		if errors.Is(context.Cause(ctx), errStalled) {
-			return fmt.Errorf("pack: %s %s: %w (no progress for %s)", doing, req.URL, errStalled, idle)
-		}
-		return fmt.Errorf("pack: %s %s: %w", doing, req.URL, err)
+	explain := func(doing string, err error) error {
+		return g.explain(ctx, doing, req.URL.String(), err)
 	}
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, 0, stalled(req.Method, err)
+		return nil, 0, explain(req.Method, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	if rq.header != nil {
+		*rq.header = resp.Header
+	}
 
-	timer.Reset(idle)
-	body := &idleTimeoutReader{r: resp.Body, timer: timer, d: idle}
+	body := g.download(resp.Body)
 
 	if rq.sink != nil && resp.StatusCode == http.StatusOK {
 		n, err := io.Copy(rq.sink, io.LimitReader(body, rq.limit+1))
 		if err != nil {
-			return nil, 0, stalled("reading", err)
+			return nil, 0, explain("reading", err)
 		}
 		if n > rq.limit {
 			return nil, 0, fmt.Errorf("pack: %s is larger than the %d-byte limit", req.URL, rq.limit)
@@ -570,7 +781,7 @@ func (c *Client) send(ctx context.Context, rq request, tok string) ([]byte, int,
 
 	data, err := io.ReadAll(io.LimitReader(body, rq.limit+1))
 	if err != nil {
-		return nil, 0, stalled("reading", err)
+		return nil, 0, explain("reading", err)
 	}
 	if int64(len(data)) > rq.limit {
 		if resp.StatusCode != http.StatusOK {
@@ -592,8 +803,10 @@ type StatusError struct {
 	Detail string
 }
 
-// Error is actionable for the common cases: what to run for a 401, and that
-// the token (not its absence) is the problem for a 403.
+// Error is actionable for the common cases: what to run for a 401, that
+// the token (not its absence) is the problem for a 403, and that a 429, a
+// 503 or a 507 is the registry's state rather than anything about the
+// request.
 func (e *StatusError) Error() string {
 	switch e.Status {
 	case http.StatusUnauthorized:
@@ -601,6 +814,14 @@ func (e *StatusError) Error() string {
 			e.URL, e.Status, e.Detail, e.Host, e.Host, TokenEnvVar(e.Host))
 	case http.StatusForbidden:
 		return fmt.Sprintf("pack: %s: %d %s — your %s token isn't allowed to do this", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusTooManyRequests:
+		return fmt.Sprintf("pack: %s: %d %s — %s is busy; try again in a moment", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusInsufficientStorage:
+		return fmt.Sprintf("pack: %s: %d %s — %s can't store this (out of space or over a quota); its operator has to make room", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusServiceUnavailable:
+		return fmt.Sprintf("pack: %s: %d %s — %s can't take this right now", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusBadRequest, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge:
+		return fmt.Sprintf("pack: %s: %s refused the request (%d): %s", e.URL, e.Host, e.Status, e.Detail)
 	default:
 		return fmt.Sprintf("pack: %s: unexpected status %d: %s", e.URL, e.Status, e.Detail)
 	}

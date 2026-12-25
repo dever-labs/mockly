@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -21,10 +24,20 @@ const (
 	// versions and rewrites their lock entries.
 	ModeUpdate
 	// ModeFrozen (`--frozen-lockfile`) never resolves and never changes the
-	// lock: the lock must exist and cover every declared pack. Nothing is
-	// taken on trust: a pack that has to be downloaded is verified against
-	// the pinned digests as always, and one already in the cache has its
-	// files re-hashed (see CachedPack.Verify) instead of being trusted as-is.
+	// lock: the lock must exist and cover every declared pack, and everything
+	// used is verified against the digests it pins. A pack that has to be
+	// downloaded is checked against them as always; one already in the cache
+	// is not taken on trust either — its kept tarball must still have the
+	// pinned digest and its extracted files must be exactly that tarball's
+	// content (see CachedPack.Verify).
+	//
+	// Nor is the cache trusted to stay as it was found. The packs a frozen
+	// Install returns are private snapshots: each Installed.Pack.Dir is a
+	// fresh directory, readable by the current user only, holding the files
+	// of the pinned tarball as extracted in the very pass that checked its
+	// digest. They exist until the Installer is closed (see
+	// Installer.Close), which the caller must do once nothing reads them
+	// any more.
 	ModeFrozen
 )
 
@@ -33,6 +46,63 @@ type Installer struct {
 	Client *Client
 	// Concurrency bounds parallel registry requests (default 8).
 	Concurrency int
+	// Log, if set, receives one-line notes about things Install did that the
+	// user should know but that are not errors: every change to what an
+	// existing mockly.lock pins ("mockly.lock: pinned <ref> at <version>" for
+	// a pack it had no entry for, "mockly.lock: <ref>: <old> → <new>" for one
+	// that moved), and a lock entry gaining its manifest digest. It may be
+	// called from several goroutines, one call at a time. Callers that write
+	// the lock should set it: it is the only notice anybody gets.
+	Log func(msg string)
+
+	logMu sync.Mutex
+
+	snapMu    sync.Mutex
+	snapshots *snapshotSet // of ModeFrozen installs; nil until the first
+}
+
+// Close removes the private snapshots this Installer's ModeFrozen installs
+// returned (see ModeFrozen): after it, the Dir of those packs is gone —
+// including those of an Install that failed halfway. Packs from the other
+// modes live in the shared cache and are not affected. Close is safe to
+// call more than once, and on an Installer that never ran a frozen install;
+// the Installer can be used again afterwards.
+//
+// A process that exits without calling it leaves its snapshots behind; the
+// next frozen install, by any process, removes them.
+func (in *Installer) Close() error {
+	in.snapMu.Lock()
+	defer in.snapMu.Unlock()
+	if in.snapshots == nil {
+		return nil
+	}
+	err := in.snapshots.close()
+	in.snapshots = nil
+	return err
+}
+
+// snapshot returns a private copy of the cached pack p, whose tarball must
+// have the digest integrity.
+func (in *Installer) snapshot(p *CachedPack, integrity string) (*CachedPack, error) {
+	in.snapMu.Lock()
+	defer in.snapMu.Unlock()
+	if in.snapshots == nil {
+		set, err := newSnapshotSet()
+		if err != nil {
+			return nil, err
+		}
+		in.snapshots = set
+	}
+	return in.snapshots.add(p, integrity)
+}
+
+func (in *Installer) note(format string, args ...any) {
+	if in.Log == nil {
+		return
+	}
+	in.logMu.Lock()
+	defer in.logMu.Unlock()
+	in.Log(fmt.Sprintf(format, args...))
 }
 
 // InstallOptions tunes one Install call.
@@ -51,7 +121,7 @@ type InstallOptions struct {
 	// Offline fails instead of touching the network: every pack must already
 	// be pinned in the lock and present in the cache. Used when a running
 	// `mockly start --watch` reloads its config — a running instance never
-	// resolves or fetches packs.
+	// resolves or fetches packs — and by `mockly config validate`.
 	Offline bool
 	// NoLockUpdate lists host/namespace/name refs whose lock entries Install
 	// must leave exactly as they are, even though it resolves, fetches and
@@ -74,6 +144,7 @@ type resolved struct {
 	footprint Footprint
 	served    *Manifest   // the registry's manifest.json; nil when lock + cache made fetching it unnecessary
 	cached    *CachedPack // non-nil if the tarball is already in the cache
+	locked    *LockEntry  // the lock entry the digests came from; nil when freshly resolved
 }
 
 // Install brings every spec into the cache and returns them, in spec order,
@@ -87,28 +158,26 @@ type resolved struct {
 //     against manifest_integrity when the lock pins one;
 //  2. footprint conflict pre-check (ports) across local config + all packs,
 //     in declaration order;
-//  3. per uncached pack, concurrently: fetch pack.tar.gz, verify its digest
-//     against the lock / manifest, validate it, require the manifest bundled
-//     inside to be the one the registry served (so the footprint that was
-//     pre-checked is the footprint that gets installed), and extract it into
-//     the cache.
+//  3. per uncached pack, concurrently: download pack.tar.gz straight into
+//     the cache's staging area (never into memory), verify its digest
+//     against the lock / manifest, validate and extract it as a stream,
+//     require the manifest bundled inside to be the one the registry served
+//     (so the footprint that was pre-checked is the footprint that gets
+//     installed), and move it into the cache.
+//
+// A pack whose manifest states a mockly_min_version newer than the running
+// binary is refused (see CheckMinVersion).
 func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, opts InstallOptions) ([]Installed, *LockFile, error) {
-	// Before any request can carry a token: no env-var token may be
-	// ambiguous between two of the hosts this project talks to.
-	if !opts.Offline {
-		hosts := []string{defaultHost()}
-		for _, s := range specs {
-			hosts = append(hosts, s.Ref.Host)
-		}
-		if err := TokenEnvConflict(hosts); err != nil {
-			return nil, nil, err
-		}
-	}
 	if lock == nil {
 		if opts.Mode == ModeFrozen {
 			return nil, nil, (*LockFile)(nil).CheckDrift(nil)
 		}
 		lock = &LockFile{Version: LockVersion}
+	}
+	for _, s := range specs {
+		if err := checkLockedHost(lock, s, specs); err != nil {
+			return nil, nil, err
+		}
 	}
 	if opts.Mode == ModeFrozen {
 		refs := make([]Reference, len(specs))
@@ -150,16 +219,27 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 		r := res[i]
 		p := r.cached
 		if p == nil {
-			tarball, err := in.Client.FetchTarball(ctx, r.spec.Ref, r.entry.ResolvedTag)
-			if err != nil {
+			var err error
+			if p, err = in.fetch(ctx, r); err != nil {
 				return err
 			}
-			p, err = storeCached(r.entry.Integrity, tarball, func(a *Archive) error {
-				return checkBundledManifest(r.served, a.Manifest)
-			})
+		}
+		label := r.spec.Ref.RepositoryRef() + ":" + r.entry.ResolvedTag
+		if opts.Mode == ModeFrozen {
+			// Whether it was just downloaded or found in the cache: what is
+			// handed out is a private copy, extracted from the pinned
+			// tarball, not the shared directory that was verified.
+			snap, err := in.snapshot(p, r.entry.Integrity)
 			if err != nil {
-				return fmt.Errorf("pack: %s:%s: %w", r.spec.Ref.RepositoryRef(), r.entry.ResolvedTag, err)
+				return fmt.Errorf("pack: %s: making a private copy of the pack %s pins as %s: %w — if the cache was modified, run `mockly cache clean` to fetch it again",
+					label, LockFileName, r.entry.Integrity, err)
 			}
+			// (It is the tarball with the pinned digest, which resolve or
+			// fetch has already established to be this pack and version.)
+			p = snap
+		}
+		if err := CheckMinVersion(p.Manifest, label); err != nil {
+			return err
 		}
 		out[i] = Installed{Spec: r.spec, Entry: r.entry, Pack: p}
 		return nil
@@ -167,12 +247,60 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 	if err != nil {
 		return nil, nil, err
 	}
+	// Whatever changes in a lock that already pinned something is said out
+	// loud: a pack that had no entry (it was just added to mockly.yaml — or
+	// its entry was lost) and a pack that now resolves to another version.
+	// A lock being created has nothing to compare with.
+	hadEntries := len(lock.Packs) > 0
 	for _, o := range out {
-		if !opts.NoLockUpdate[o.Entry.Ref] {
-			lock.Upsert(o.Entry)
+		if opts.NoLockUpdate[o.Entry.Ref] {
+			continue
 		}
+		switch prev := lock.Find(o.Entry.Ref); {
+		case prev == nil && hadEntries:
+			in.note("%s: pinned %s at %s", LockFileName, o.Entry.Ref, o.Entry.ResolvedTag)
+		case prev != nil && prev.ResolvedTag != o.Entry.ResolvedTag:
+			in.note("%s: %s: %s → %s", LockFileName, o.Entry.Ref, prev.ResolvedTag, o.Entry.ResolvedTag)
+		}
+		lock.Upsert(o.Entry)
 	}
 	return out, lock, nil
+}
+
+// fetch runs stage 3 for one pack: download, verify, extract, cache.
+func (in *Installer) fetch(ctx context.Context, r *resolved) (*CachedPack, error) {
+	ref, tag := r.spec.Ref, r.entry.ResolvedTag
+	p, err := storeCached(ctx, r.entry.Integrity,
+		func(dst string) (string, error) {
+			f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // cache files are not secret
+			if err != nil {
+				return "", err
+			}
+			sum, _, err := in.Client.DownloadTarball(ctx, ref, tag, f)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			return sum, err
+		},
+		func(a *ArchiveInfo) error {
+			if r.served == nil {
+				return nil
+			}
+			return checkBundledManifest(r.served, a.Manifest)
+		})
+	var mismatch *IntegrityError
+	switch {
+	case err == nil:
+		return p, nil
+	case errors.As(err, &mismatch) && r.locked != nil:
+		// The manifest still matched the lock (or the lock doesn't pin
+		// one), but the tarball is not the one that was locked.
+		return nil, changedOnRegistry(ref, tag, TarballName, mismatch.Want, mismatch.Got)
+	case errors.As(err, &mismatch):
+		return nil, fmt.Errorf("pack: %s:%s: the registry's %s is not the one its own %s names (%w); refusing to install it",
+			ref.RepositoryRef(), tag, TarballName, manifestFileName, err)
+	}
+	return nil, fmt.Errorf("pack: %s:%s: %w", ref.RepositoryRef(), tag, err)
 }
 
 // resolve runs stage 1 for one spec.
@@ -182,10 +310,19 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 	useLock := locked != nil && locked.Tag == ref.Tag && !reresolve
 
 	if useLock {
+		label := ref.RepositoryRef() + ":" + locked.ResolvedTag
 		// Fully offline when the pinned tarball is already cached.
 		cached, err := LoadCached(locked.Integrity)
 		if err != nil {
 			return nil, err
+		}
+		if cached != nil && opts.Mode == ModeFrozen {
+			// Frozen means verified against the lock, not against whatever
+			// the cache directory says about itself.
+			if err := cached.Verify(); err != nil {
+				return nil, fmt.Errorf("pack: %s: the cached copy in %s is not what %s pins as %s (%w); it was modified after it was downloaded — run `mockly cache clean` to fetch it again",
+					label, filepath.Dir(cached.Dir), LockFileName, locked.Integrity, err)
+			}
 		}
 		if cached != nil {
 			// The cache is keyed by digest alone; make sure what the lock
@@ -194,33 +331,50 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 				return nil, fmt.Errorf("pack: %s pins %s:%s to %s, but that tarball is %s:%s",
 					LockFileName, ref.RepositoryRef(), locked.ResolvedTag, locked.Integrity, cached.Manifest.Name, cached.Manifest.Tag)
 			}
-			if opts.Mode == ModeFrozen {
-				if err := cached.Verify(); err != nil {
-					return nil, fmt.Errorf("pack: %s:%s: the cached copy in %s no longer matches what was downloaded (%w); run `mockly cache clean` to fetch it again",
-						ref.RepositoryRef(), locked.ResolvedTag, cached.Dir, err)
-				}
+			if err := CheckMinVersion(cached.Manifest, label); err != nil {
+				return nil, err
 			}
-			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached}, nil
+			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached, locked: locked}, nil
 		}
 		if opts.Offline {
-			return nil, fmt.Errorf("pack: %s:%s is not in the local cache: %s", ref.RepositoryRef(), locked.ResolvedTag, offlineAdvice)
+			return nil, &NotAvailableOfflineError{Ref: label, Reason: "is not in the local cache"}
 		}
-		m, raw, err := in.Client.FetchManifest(ctx, ref, locked.ResolvedTag)
+
+		raw, err := in.Client.fetchManifestBytes(ctx, ref, locked.ResolvedTag)
 		if err != nil {
 			return nil, err
 		}
-		if err := VerifyIntegrity(raw, locked.ManifestIntegrity); err != nil {
-			return nil, fmt.Errorf("pack: %s:%s manifest.json does not match %s: %w", ref.RepositoryRef(), locked.ResolvedTag, LockFileName, err)
+		// The pinned digest is checked on the raw bytes before anything
+		// parses them.
+		served := DigestBytes(raw)
+		if locked.ManifestIntegrity != "" && served != locked.ManifestIntegrity {
+			return nil, changedOnRegistry(ref, locked.ResolvedTag, manifestFileName, locked.ManifestIntegrity, served)
 		}
-		if FormatIntegrity(m.Tarball.SHA256) != locked.Integrity {
-			return nil, fmt.Errorf("pack: %s:%s manifest names a different tarball than %s pins", ref.RepositoryRef(), locked.ResolvedTag, LockFileName)
+		m, err := parseServedManifest(ref, locked.ResolvedTag, raw)
+		if err != nil {
+			return nil, err
 		}
-		return &resolved{spec: spec, entry: *locked, footprint: m.Footprint, served: m}, nil
+		if now := FormatIntegrity(m.Tarball.SHA256); now != locked.Integrity {
+			return nil, changedOnRegistry(ref, locked.ResolvedTag, TarballName, locked.Integrity, now)
+		}
+		if err := CheckMinVersion(m, label); err != nil {
+			return nil, err
+		}
+		entry := *locked
+		if locked.ManifestIntegrity == "" && opts.Mode != ModeFrozen && !opts.NoLockUpdate[ref.RepositoryRef()] {
+			// An entry written without a manifest digest (by hand, or by an
+			// early version) is simply not pinned on that side yet. Its
+			// tarball digest is, and binds the manifest through the
+			// bundled-manifest check; record the manifest's now.
+			entry.ManifestIntegrity = served
+			in.note("%s: %s had no manifest_integrity for this pack; recorded %s", label, LockFileName, served)
+		}
+		return &resolved{spec: spec, entry: entry, footprint: m.Footprint, served: m, locked: locked}, nil
 	}
 
 	// Unreachable for ModeFrozen: CheckDrift guaranteed a matching entry.
 	if opts.Offline {
-		return nil, fmt.Errorf("pack: %s is not pinned in %s: %s", ref, LockFileName, offlineAdvice)
+		return nil, &NotAvailableOfflineError{Ref: ref.String(), Reason: "is not pinned in " + LockFileName}
 	}
 	tag := ref.Tag
 	if !ref.IsExact() {
@@ -232,7 +386,8 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 			return nil, fmt.Errorf("pack: %s: %w", ref, err)
 		}
 	}
-	m, raw, err := in.Client.FetchManifest(ctx, ref, tag)
+	label := ref.RepositoryRef() + ":" + tag
+	raw, err := in.Client.fetchManifestBytes(ctx, ref, tag)
 	if err != nil {
 		return nil, err
 	}
@@ -240,16 +395,34 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 		Ref:               ref.RepositoryRef(),
 		Tag:               ref.Tag,
 		ResolvedTag:       tag,
-		Integrity:         FormatIntegrity(m.Tarball.SHA256),
 		ManifestIntegrity: DigestBytes(raw),
 	}
 	// Published versions are immutable. Resolving to the version the lock
 	// already pins must therefore find the content it pins — whatever the
 	// mode, and whether we got here through `mockly update` or an edited tag.
-	if locked != nil && locked.ResolvedTag == tag {
-		if err := checkUnchanged(ref, locked, entry); err != nil {
-			return nil, err
+	// The manifest digest is compared before the manifest is parsed.
+	samePin := locked != nil && locked.ResolvedTag == tag
+	if samePin && locked.ManifestIntegrity != "" && locked.ManifestIntegrity != entry.ManifestIntegrity {
+		return nil, changedOnRegistry(ref, tag, manifestFileName, locked.ManifestIntegrity, entry.ManifestIntegrity)
+	}
+	m, err := parseServedManifest(ref, tag, raw)
+	if err != nil {
+		return nil, err
+	}
+	entry.Integrity = FormatIntegrity(m.Tarball.SHA256)
+	if samePin {
+		// With a pinned manifest this can't differ any more (the manifest
+		// names the tarball); it is what holds for an entry that pins the
+		// tarball only.
+		if locked.Integrity != entry.Integrity {
+			return nil, changedOnRegistry(ref, tag, TarballName, locked.Integrity, entry.Integrity)
 		}
+		if locked.ManifestIntegrity == "" && !opts.NoLockUpdate[ref.RepositoryRef()] {
+			in.note("%s: %s had no manifest_integrity for this pack; recorded %s", label, LockFileName, entry.ManifestIntegrity)
+		}
+	}
+	if err := CheckMinVersion(m, label); err != nil {
+		return nil, err
 	}
 	cached, err := LoadCached(entry.Integrity)
 	if err != nil {
@@ -257,10 +430,64 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 	}
 	if cached != nil {
 		if err := checkBundledManifest(m, cached.Manifest); err != nil {
-			return nil, fmt.Errorf("pack: %s:%s: %w", ref.RepositoryRef(), tag, err)
+			return nil, fmt.Errorf("pack: %s: %w", label, err)
 		}
 	}
-	return &resolved{spec: spec, entry: entry, footprint: m.Footprint, served: m, cached: cached}, nil
+	r := &resolved{spec: spec, entry: entry, footprint: m.Footprint, served: m, cached: cached}
+	if samePin {
+		r.locked = locked
+	}
+	return r, nil
+}
+
+// checkLockedHost refuses to resolve a pack from another registry than the
+// one mockly.lock pins it from, when the only reason is that the default
+// registry host changed. A ref written without a host means "the default
+// registry", and lock entries record the host that was at the time — so a
+// lock written with MOCKLY_DEFAULT_REGISTRY_HOST set has no entry for the
+// same ref read without it (or the other way round). Treating that as "not
+// locked yet" would silently fetch the pack from a different registry, and
+// under --frozen-lockfile report a perfectly good lock as incomplete.
+//
+// An entry that another declared spec claims (declared lists every spec of
+// the install) is that pack's pin, not a stale one of this ref: the same
+// namespace/name may be declared from two registries at once.
+func checkLockedHost(lock *LockFile, s Spec, declared []Spec) error {
+	if !s.HostImplicit || lock.Find(s.Ref.RepositoryRef()) != nil {
+		return nil
+	}
+	suffix := "/" + s.Ref.Repository()
+	for _, e := range lock.Packs {
+		host, ok := strings.CutSuffix(e.Ref, suffix)
+		if !ok || host == s.Ref.Host || strings.Contains(host, "/") {
+			continue
+		}
+		if slices.ContainsFunc(declared, func(d Spec) bool { return d.Ref.RepositoryRef() == e.Ref }) {
+			continue
+		}
+		now := "the built-in default registry"
+		if os.Getenv(defaultHostEnv) != "" {
+			now = "the default registry set by " + defaultHostEnv
+		}
+		return fmt.Errorf("pack: %s is declared without a registry host, which now means %s (%s), but %s pins it from %s. "+
+			"Refusing to resolve it from a different registry than the one that was locked: set %s=%s to use the locked one, "+
+			"or write the host in the ref (%s%s) so it no longer depends on the default; to switch registries on purpose, remove the %s entry from %s",
+			s.Ref.Repository(), s.Ref.Host, now, LockFileName, host,
+			defaultHostEnv, host, host, suffix, e.Ref, LockFileName)
+	}
+	return nil
+}
+
+// NotAvailableOfflineError is what an offline Install returns for a pack it
+// cannot provide without the network: one that is not pinned in mockly.lock,
+// or is pinned but not (validly) in the local cache.
+type NotAvailableOfflineError struct {
+	Ref    string // the pack, as host/namespace/name:tag
+	Reason string // "is not in the local cache" / "is not pinned in mockly.lock"
+}
+
+func (e *NotAvailableOfflineError) Error() string {
+	return fmt.Sprintf("pack: %s %s: %s", e.Ref, e.Reason, offlineAdvice)
 }
 
 // offlineAdvice ends the errors for a pack an offline Install can't provide —
@@ -268,21 +495,16 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 const offlineAdvice = "a running mockly never resolves or fetches packs, so restart it " +
 	"(or run `mockly fetch` and save the config again)"
 
-// checkUnchanged fails if the registry now serves different content for a
-// version than mockly.lock recorded for it — the go.sum rule: a pinned
-// version never silently changes underneath you.
-func checkUnchanged(ref Reference, locked *LockEntry, now LockEntry) error {
-	const advice = "published versions are immutable, so the registry's content was replaced or is being tampered with; " +
-		"if the change is expected, delete this pack's entry from " + LockFileName + " and run again"
-	if locked.Integrity != now.Integrity {
-		return fmt.Errorf("pack: %s:%s changed on the registry: %s pins pack.tar.gz %s, but the registry now serves %s — %s",
-			ref.RepositoryRef(), now.ResolvedTag, LockFileName, locked.Integrity, now.Integrity, advice)
-	}
-	if locked.ManifestIntegrity != "" && locked.ManifestIntegrity != now.ManifestIntegrity {
-		return fmt.Errorf("pack: %s:%s changed on the registry: %s pins manifest.json %s, but the registry now serves %s — %s",
-			ref.RepositoryRef(), now.ResolvedTag, LockFileName, locked.ManifestIntegrity, now.ManifestIntegrity, advice)
-	}
-	return nil
+// changedOnRegistry is the error for a registry now serving different
+// content for a version than mockly.lock recorded for it — the go.sum rule:
+// a pinned version never silently changes underneath you. Every path that
+// can notice (a cold-cache start, a frozen install, `mockly update`, an
+// ad-hoc fetch) words it the same way.
+func changedOnRegistry(ref Reference, tag, file, pinned, served string) error {
+	return fmt.Errorf("pack: %s:%s changed on the registry: %s pins %s %s, but the registry now serves %s — "+
+		"published versions are immutable, so the registry's content was replaced or is being tampered with; "+
+		"if the change is expected, delete this pack's entry from %s and run again",
+		ref.RepositoryRef(), tag, LockFileName, file, pinned, served, LockFileName)
 }
 
 // checkBundledManifest requires the manifest bundled inside a tarball to say

@@ -2,16 +2,22 @@ package registry_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/dever-labs/mockly/internal/pack"
 	"github.com/dever-labs/mockly/internal/registry"
 )
 
@@ -65,44 +71,169 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-func TestReadyzReflectsStorageWritability(t *testing.T) {
+// readyz fetches and decodes GET /readyz.
+func readyz(t *testing.T, s *testServer) (int, registry.ReadyResponse) {
+	t.Helper()
+	resp, body := s.get("/readyz", "")
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("GET /readyz: Content-Type %q, body %q", ct, body)
+	}
+	var out registry.ReadyResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("GET /readyz: body %q: %v", body, err)
+	}
+	return resp.StatusCode, out
+}
+
+// gauge reads one of the server's gauges from /metrics.
+func gauge(t *testing.T, s *testServer, name string) float64 {
+	t.Helper()
+	_, body := s.get("/metrics", "")
+	v := metricValue(string(body), name)
+	if v < 0 {
+		t.Fatalf("no %s in /metrics", name)
+	}
+	return v
+}
+
+// TestReadyzMeansReadsWork is the regression test for a volume that can no
+// longer be written (full, or remounted read-only) taking the registry's
+// only replica out of service: /readyz answered 503 although every pack was
+// still there to be fetched. Readiness is "can serve reads"; whether
+// publishes are accepted is in the body and in the storage gauges.
+func TestReadyzMeansReadsWork(t *testing.T) {
 	skipIfRoot(t)
+	defer registry.SetReadyCacheFor(0)()
 	s := newServer(t, nil)
-	if resp, body := s.get("/readyz", ""); resp.StatusCode != http.StatusOK || string(body) != "ok\n" {
-		t.Fatalf("GET /readyz: %s %q", resp.Status, body)
+	s.publish("team/api:1.0.0", "v1")
+	status, ready := readyz(t, s)
+	if status != http.StatusOK || ready.Status != "ready" || !ready.Storage.Readable || !ready.Storage.Writable || !ready.Storage.AcceptingPublishes {
+		t.Fatalf("GET /readyz on healthy storage: %d %+v", status, ready)
+	}
+	if runtime.GOOS == "linux" && (ready.Storage.FreeBytes == nil || *ready.Storage.FreeBytes == 0 || ready.Storage.TotalBytes == nil || *ready.Storage.TotalBytes < *ready.Storage.FreeBytes) {
+		t.Fatalf("free/total bytes missing from /readyz: %+v", ready.Storage)
+	}
+	for name, want := range map[string]float64{
+		"mockly_registry_storage_ready": 1, "mockly_registry_storage_readable": 1, "mockly_registry_storage_writable": 1,
+	} {
+		if got := gauge(t, s, name); got != want {
+			t.Errorf("%s = %v on healthy storage, want %v", name, got, want)
+		}
+	}
+	if runtime.GOOS == "linux" && gauge(t, s, "mockly_registry_storage_free_bytes") <= 0 {
+		t.Error("mockly_registry_storage_free_bytes is not reported")
 	}
 
+	// The volume stops taking writes.
 	if err := os.Chmod(s.storage, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(s.storage, 0o755) //nolint:errcheck
-	// The probe result is cached briefly; the registry must go unready once
-	// it expires.
-	waitFor(t, "readyz to report unwritable storage", func() bool {
-		resp, body := s.get("/readyz", "")
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			return false
+	status, ready = readyz(t, s)
+	if status != http.StatusOK {
+		t.Fatalf("GET /readyz with unwritable storage: %d, want 200 — reads still work, and a 503 here takes them down too", status)
+	}
+	if ready.Status != "degraded" || !ready.Storage.Readable || ready.Storage.Writable || ready.Storage.AcceptingPublishes {
+		t.Fatalf("GET /readyz with unwritable storage: %+v, want degraded, readable, not writable", ready)
+	}
+	for name, want := range map[string]float64{
+		"mockly_registry_storage_ready": 0, "mockly_registry_storage_readable": 1, "mockly_registry_storage_writable": 0,
+	} {
+		if got := gauge(t, s, name); got != want {
+			t.Errorf("%s = %v with unwritable storage, want %v", name, got, want)
 		}
-		if msg := errorBody(t, resp, body); !strings.Contains(msg, "not writable") {
-			t.Fatalf("readyz error = %q", msg)
-		}
-		return true
-	})
-	if _, body := s.get("/metrics", ""); !strings.Contains(string(body), "mockly_registry_storage_ready 0") {
-		t.Errorf("storage_ready gauge is not 0 while storage is unwritable")
+	}
+	// Reads do still work, and a publish is refused cleanly.
+	if resp, _ := s.get("/v1/packs/team/api/1.0.0/pack.tar.gz", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a read with unwritable storage: %s", resp.Status)
+	}
+	if resp, _ := s.get("/v1/search?q=api", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a search with unwritable storage: %s", resp.Status)
+	}
+	ref := s.ref("team/api:1.0.1")
+	_, _, err := s.client(adminToken).Publish(context.Background(), ref, buildPack(t, ref, "v2", "d"))
+	var se *pack.StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusServiceUnavailable || !strings.Contains(se.Detail, "not writable") {
+		t.Fatalf("publish with unwritable storage: %v, want a 503 saying the storage is not writable", err)
 	}
 	// Liveness is unaffected: restarting the pod wouldn't fix the volume.
 	if resp, _ := s.get("/healthz", ""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz with unwritable storage: %s", resp.Status)
 	}
 
+	// It recovers by itself.
 	if err := os.Chmod(s.storage, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "readyz to recover", func() bool {
-		resp, _ := s.get("/readyz", "")
-		return resp.StatusCode == http.StatusOK
-	})
+	if status, ready = readyz(t, s); status != http.StatusOK || ready.Status != "ready" {
+		t.Fatalf("GET /readyz after the storage recovered: %d %+v", status, ready)
+	}
+
+	// Storage that can't even be read is the one thing that is not ready.
+	if err := os.Chmod(s.storage, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	status, ready = readyz(t, s)
+	if status != http.StatusServiceUnavailable || ready.Status != "unavailable" || ready.Storage.Readable {
+		t.Fatalf("GET /readyz with unreadable storage: %d %+v, want 503 unavailable", status, ready)
+	}
+	if got := gauge(t, s, "mockly_registry_storage_readable"); got != 0 {
+		t.Errorf("mockly_registry_storage_readable = %v with unreadable storage", got)
+	}
+}
+
+// TestReadyzProbeIsCached: probes, scrapes and publishes share one look at
+// the storage directory per second, so none of them can be turned into a
+// stream of disk writes.
+func TestReadyzProbeIsCached(t *testing.T) {
+	defer registry.SetReadyCacheFor(time.Hour)()
+	s := newServer(t, nil)
+	s.get("/readyz", "")
+	before := s.srv.StorageProbes()
+	for range 25 {
+		s.get("/readyz", "")
+		s.get("/metrics", "")
+	}
+	if got := s.srv.StorageProbes() - before; got != 0 {
+		t.Fatalf("50 probes and scrapes looked at the storage directory %d more times, want 0 within the cache period", got)
+	}
+}
+
+// TestWriteProbeLeavesNothingBehind: the probe uses one fixed file name and
+// removes it, and leftovers of the older random-named probes are cleared at
+// startup.
+func TestWriteProbeLeavesNothingBehind(t *testing.T) {
+	defer registry.SetReadyCacheFor(0)()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, registry.WriteProbeName+"-1234567"), "")
+	write(t, filepath.Join(dir, registry.WriteProbeName), "")
+	s := newServer(t, func(c *registry.Config) { c.Storage = dir })
+	probes := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), registry.WriteProbeName) {
+				out = append(out, e.Name())
+			}
+		}
+		return out
+	}
+	if left := probes(); len(left) != 0 {
+		t.Fatalf("probe files left after startup: %v", left)
+	}
+	for range 20 {
+		s.get("/readyz", "")
+	}
+	if left := probes(); len(left) != 0 {
+		t.Fatalf("probe files left after 20 probes: %v", left)
+	}
+	if got := s.srv.StorageProbes(); got < 20 {
+		t.Fatalf("test premise: only %d probes ran", got)
+	}
 }
 
 // waitFor polls cond for a few seconds.
@@ -143,10 +274,18 @@ func TestAccessLog(t *testing.T) {
 	if put["status"] != float64(http.StatusCreated) || put["token"] != "admin" || put["level"] != "INFO" {
 		t.Errorf("publish line = %v", put)
 	}
-	for _, field := range []string{"bytes", "duration", "remote", "time"} {
+	for _, field := range []string{"bytes", "duration_ms", "remote", "time"} {
 		if _, ok := put[field]; !ok {
 			t.Errorf("publish line has no %q field: %v", field, put)
 		}
+	}
+	// One numeric field, in milliseconds, in both log formats (slog renders
+	// a Duration as integer nanoseconds in JSON and as "5.49ms" in text).
+	if ms, ok := put["duration_ms"].(float64); !ok || ms <= 0 || ms > 60_000 {
+		t.Errorf("duration_ms = %v, want a number of milliseconds", put["duration_ms"])
+	}
+	if _, old := put["duration"]; old {
+		t.Errorf("the access log still has a \"duration\" field: %v", put)
 	}
 	get := find(http.MethodGet, "/v1/packs/team/api/index.json")
 	if _, hasToken := get["token"]; hasToken || get["status"] != float64(http.StatusOK) || get["bytes"].(float64) <= 0 {
@@ -212,8 +351,13 @@ func TestTextLogFormatIsTheDefault(t *testing.T) {
 	var logs syncBuffer
 	s := newServerLogging(t, nil, &logs)
 	s.get("/v1/search", "")
-	if out := logs.String(); !strings.Contains(out, "msg=request") || !strings.Contains(out, "path=/v1/search") || strings.HasPrefix(out, "{") {
+	out := logs.String()
+	if !strings.Contains(out, "msg=request") || !strings.Contains(out, "path=/v1/search") || strings.HasPrefix(out, "{") {
 		t.Fatalf("default log output is not slog text:\n%s", out)
+	}
+	// The same numeric duration field as the JSON format.
+	if !regexp.MustCompile(`\bduration_ms=[0-9]+(\.[0-9]+)?(\s|$)`).MatchString(out) {
+		t.Fatalf("no numeric duration_ms field in the text log:\n%s", out)
 	}
 }
 

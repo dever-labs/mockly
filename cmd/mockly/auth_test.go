@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -218,9 +221,18 @@ func TestAuthRecoversFromACorruptStore(t *testing.T) {
 		}
 	}
 
+	backups := func() []string {
+		t.Helper()
+		found, _ := filepath.Glob(sessions + ".corrupt-*")
+		return found
+	}
+
 	corrupt()
 	if out, err := auth(t, "", "status"); err == nil || !strings.Contains(err.Error(), sessions) {
 		t.Errorf("status with a corrupt store: err = %v, want one naming %s\n%s", err, sessions, out)
+	}
+	if len(backups()) != 0 || readFile(t, sessions) != "{definitely not json" {
+		t.Fatal("`auth status` changed a store it could not read")
 	}
 
 	if out, err := auth(t, "", "logout", host); err == nil || !strings.Contains(err.Error(), "not logged in") {
@@ -228,6 +240,10 @@ func TestAuthRecoversFromACorruptStore(t *testing.T) {
 	}
 	if s, err := pack.LoadSessions(); err != nil || len(s.Sessions) != 0 {
 		t.Fatalf("logout didn't replace the corrupt store: %+v, %v", s, err)
+	}
+	// What was there is kept, as it was, next to the store.
+	if got := backups(); len(got) != 1 || readFile(t, got[0]) != "{definitely not json" {
+		t.Fatalf("copies of the corrupt store: %v, want one holding its bytes", got)
 	}
 
 	corrupt()
@@ -237,8 +253,63 @@ func TestAuthRecoversFromACorruptStore(t *testing.T) {
 	if sess := storedSession(t, host); sess == nil || sess.Token != testReadToken {
 		t.Fatalf("session after login over a corrupt store = %+v", sess)
 	}
-	if len(*warnings) < 2 || !strings.Contains((*warnings)[0], sessions) {
-		t.Errorf("warnings = %q, want one per replaced store, naming the file", *warnings)
+	if len(*warnings) < 2 || !strings.Contains((*warnings)[0], sessions) || !strings.Contains((*warnings)[0], backups()[0]) {
+		t.Errorf("warnings = %q, want one per replaced store, naming the file and its copy", *warnings)
+	}
+}
+
+// TestAuthLeavesANewerStoreAlone is the regression test for `auth login`
+// and `auth logout` rewriting a sessions.json of a version they don't know
+// in their own format — dropping every other host's credential, and
+// whatever else the newer format keeps, with no copy.
+func TestAuthLeavesANewerStoreAlone(t *testing.T) {
+	host, sessions := authRegistry(t)
+	const newer = `{"version": 7, "sessions": {"other.example": {"token": "someone-elses", "expires": "2099-01-01"}}}`
+	writeTestFile(t, sessions, newer)
+	for name, run := range map[string]func() (string, error){
+		"login":  func() (string, error) { return auth(t, testReadToken, "login", host, "--token-stdin") },
+		"logout": func() (string, error) { return auth(t, "", "logout", "other.example") },
+		"status": func() (string, error) { return auth(t, "", "status") },
+	} {
+		out, err := run()
+		if err == nil || !strings.Contains(err.Error(), "version 7") || !strings.Contains(err.Error(), "upgrade mockly") {
+			t.Errorf("auth %s with a version-7 store: err = %v, want it refused with what to do\n%s", name, err, out)
+		}
+		if got := readFile(t, sessions); got != newer {
+			t.Fatalf("auth %s modified a store of a version it doesn't know:\n%s", name, got)
+		}
+	}
+	if found, _ := filepath.Glob(sessions + ".corrupt-*"); len(found) != 0 {
+		t.Errorf("a well-formed store was treated as corrupt: %v", found)
+	}
+}
+
+// TestAuthThroughASymlinkedStore is the regression test for a symlinked
+// sessions.json being replaced by a regular file, after which `auth logout`
+// reported a credential removed that was still in the real store.
+func TestAuthThroughASymlinkedStore(t *testing.T) {
+	host, sessions := authRegistry(t)
+	real := filepath.Join(t.TempDir(), "synced", "sessions.json")
+	if err := os.MkdirAll(filepath.Dir(real), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, sessions); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if out, err := auth(t, testPublishToken, "login", host, "--token-stdin"); err != nil {
+		t.Fatalf("login: %v\n%s", err, out)
+	}
+	if !strings.Contains(readFile(t, real), testPublishToken) {
+		t.Fatalf("the token is not in the real store:\n%s", readFile(t, real))
+	}
+	if out, err := auth(t, "", "logout", host); err != nil || !strings.Contains(out, "Logged out of "+host) {
+		t.Fatalf("logout: %v\n%s", err, out)
+	}
+	if strings.Contains(readFile(t, real), testPublishToken) {
+		t.Fatalf("`auth logout` reported success, and the real store still holds the token:\n%s", readFile(t, real))
+	}
+	if fi, err := os.Lstat(sessions); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("sessions.json is no longer a symlink: %v, %v", fi, err)
 	}
 }
 
@@ -372,5 +443,192 @@ func TestAuthLoginStoresAnAbsoluteHelperPath(t *testing.T) {
 	}
 	if storedSession(t, host) != nil {
 		t.Error("a failed helper login stored a session")
+	}
+}
+
+// exitCode is the exit status run() would give err.
+func exitCode(err error) int {
+	var coded *exitCodeError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &coded):
+		return coded.code
+	}
+	return 1
+}
+
+// TestAuthStatusChecksTokensFromTheEnvironment is the regression test for
+// `auth status` exiting 0 with a rejected token in
+// MOCKLY_REGISTRY_TOKEN_<HOST> — the credential a CI job actually uses —
+// because only hosts with a stored session were looked at.
+func TestAuthStatusChecksTokensFromTheEnvironment(t *testing.T) {
+	host, _ := authRegistry(t)
+	envVar := pack.TokenEnvVar(host)
+
+	t.Setenv(envVar, "a-token-the-registry-does-not-know")
+	out, err := auth(t, "", "status")
+	if exitCode(err) != exitAuthRejected {
+		t.Fatalf("status with a rejected env-only token: exit %d (%v), want %d\n%s", exitCode(err), err, exitAuthRejected, out)
+	}
+	if !strings.Contains(out, host) || !strings.Contains(out, "✗ "+envVar+" rejected by "+host) || strings.Contains(out, "Not logged in") {
+		t.Errorf("status output for a rejected env-only token:\n%s", out)
+	}
+	if strings.Contains(out, "a-token-the-registry-does-not-know") {
+		t.Errorf("status printed the token:\n%s", out)
+	}
+
+	t.Setenv(envVar, testReadToken)
+	out, err = auth(t, "", "status")
+	if err != nil || !strings.Contains(out, "token from the environment ("+envVar+")") || !strings.Contains(out, "✓ "+envVar+" is valid, as reader") {
+		t.Fatalf("status with a valid env-only token: %v\n%s", err, out)
+	}
+	if out, err := auth(t, "", "status", "--offline"); err != nil || !strings.Contains(out, host) || !strings.Contains(out, envVar) || strings.Contains(out, "✓") {
+		t.Fatalf("status --offline with an env-only token: %v\n%s", err, out)
+	}
+
+	// A variable that is no host's variable is pointed out, not checked,
+	// and not a failure.
+	t.Setenv("MOCKLY_REGISTRY_TOKEN_PACKS-ACME", "x")
+	t.Setenv("MOCKLY_REGISTRY_TOKEN_", "x")
+	out, err = auth(t, "", "status")
+	if err != nil || !strings.Contains(out, "MOCKLY_REGISTRY_TOKEN_PACKS-ACME is set, but is not the variable of any registry host") {
+		t.Fatalf("status with a stray token variable: %v\n%s", err, out)
+	}
+}
+
+// TestAuthStatusTellsRejectedFromUnchecked: a registry that could not be
+// reached is not a registry that said no. The two are worded differently
+// and exit differently (2, not 1), so a script can tell "the token is bad"
+// from "nothing is known".
+func TestAuthStatusTellsRejectedFromUnchecked(t *testing.T) {
+	host, _ := authRegistry(t)
+	// A host nothing listens on.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := ln.Addr().String()
+	ln.Close() //nolint:errcheck,gosec
+
+	if err := pack.UpdateSessions(func(s *pack.Sessions) error {
+		s.Set(dead, &pack.Session{Token: "whatever", CreatedAt: time.Now()})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := auth(t, "", "status")
+	if exitCode(err) != exitAuthUnchecked {
+		t.Fatalf("status with an unreachable registry: exit %d (%v), want %d\n%s", exitCode(err), err, exitAuthUnchecked, out)
+	}
+	if !strings.Contains(out, "? stored token could not be checked") || strings.Contains(out, "rejected") || strings.Contains(out, "✗") {
+		t.Errorf("status output for an unreachable registry:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "none was rejected") {
+		t.Errorf("err = %v", err)
+	}
+
+	// A valid credential next to it changes nothing about that.
+	if _, err := auth(t, testReadToken, "login", host, "--token-stdin"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := auth(t, "", "status"); exitCode(err) != exitAuthUnchecked || !strings.Contains(out, "✓ stored token is valid") {
+		t.Fatalf("status with one valid and one unreachable: exit %d\n%s", exitCode(err), out)
+	}
+	// A rejected one does: that is the stronger statement.
+	t.Setenv(pack.TokenEnvVar(host), "revoked")
+	out, err = auth(t, "", "status")
+	if exitCode(err) != exitAuthRejected || !strings.Contains(err.Error(), "rejected") || !strings.Contains(err.Error(), "could not be checked") {
+		t.Fatalf("status with one rejected and one unreachable: exit %d (%v)\n%s", exitCode(err), err, out)
+	}
+	if exitAuthRejected == exitAuthUnchecked || exitAuthRejected == 0 || exitAuthUnchecked == 0 {
+		t.Fatal("the two failures must have different, non-zero exit codes")
+	}
+
+	// A helper that fails is "could not be checked" too.
+	if runtime.GOOS != "windows" {
+		t.Setenv(pack.TokenEnvVar(host), "")
+		helper := filepath.Join(t.TempDir(), "helper")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := pack.UpdateSessions(func(s *pack.Sessions) error {
+			s.Delete(dead)
+			s.Set(host, &pack.Session{CredentialHelper: helper, CreatedAt: time.Now()})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := auth(t, "", "status"); exitCode(err) != exitAuthUnchecked || !strings.Contains(out, "could not be checked") {
+			t.Fatalf("status with a failing credential helper: exit %d\n%s", exitCode(err), out)
+		}
+	}
+}
+
+// TestExitCodes: run() turns an exitCodeError into the process's exit
+// status, and every other failure into 1.
+func TestExitCodes(t *testing.T) {
+	host, _ := authRegistry(t)
+	var stderr bytes.Buffer
+	if code := run([]string{"auth", "status", "--offline"}, &stderr); code != 0 {
+		t.Fatalf("auth status --offline: exit %d\n%s", code, stderr.String())
+	}
+	t.Setenv(pack.TokenEnvVar(host), "revoked")
+	stderr.Reset()
+	if code := run([]string{"auth", "status"}, &stderr); code != exitAuthRejected || !strings.Contains(stderr.String(), "Error: 1 of 1 registry credential(s) rejected") {
+		t.Fatalf("auth status with a rejected token: exit %d\n%s", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "Usage:") {
+		t.Errorf("a failed check printed the usage text:\n%s", stderr.String())
+	}
+	t.Setenv(pack.TokenEnvVar(host), "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := ln.Addr().String()
+	ln.Close() //nolint:errcheck,gosec
+	t.Setenv(pack.TokenEnvVar(dead), "whatever")
+	stderr.Reset()
+	if code := run([]string{"auth", "status"}, &stderr); code != exitAuthUnchecked {
+		t.Fatalf("auth status with an unreachable registry: exit %d, want %d\n%s", code, exitAuthUnchecked, stderr.String())
+	}
+}
+
+// TestAuthPortsAreCanonical is the regression test for "127.0.0.1:05600"
+// and "127.0.0.1:5600" being two sessions: a port written with leading
+// zeros is the same registry, the same session and the same variable.
+func TestAuthPortsAreCanonical(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions.json")
+	t.Setenv("MOCKLY_SESSIONS_FILE", sessions)
+	const padded, host = "127.0.0.1:05600", "127.0.0.1:5600"
+	if got, err := registryHostArg(padded); err != nil || got != host {
+		t.Fatalf("registryHostArg(%q) = %q, %v; want %q", padded, got, err, host)
+	}
+	if pack.TokenEnvVar(padded) != pack.TokenEnvVar(host) {
+		t.Errorf("the two spellings have different token variables: %s and %s", pack.TokenEnvVar(padded), pack.TokenEnvVar(host))
+	}
+	if err := pack.UpdateSessions(func(s *pack.Sessions) error {
+		s.Set(padded, &pack.Session{Token: "first"})
+		s.Set(host, &pack.Session{Token: "second"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := pack.LoadSessions()
+	if err != nil || len(s.Sessions) != 1 || s.Get(padded) == nil || s.Get(padded).Token != "second" {
+		t.Fatalf("sessions after storing under both spellings: %+v, %v; want one entry", s.Sessions, err)
+	}
+	if !strings.Contains(readFile(t, sessions), `"`+host+`"`) || strings.Contains(readFile(t, sessions), "05600") {
+		t.Errorf("the store is not keyed by the canonical host:\n%s", readFile(t, sessions))
+	}
+	if out, err := auth(t, "", "status", "--offline"); err != nil || strings.Count(out, "127.0.0.1") != 1 {
+		t.Fatalf("status --offline: %v\n%s", err, out)
+	}
+	if out, err := auth(t, "", "logout", padded); err != nil || !strings.Contains(out, "Logged out of "+host) {
+		t.Fatalf("logout %s: %v\n%s", padded, err, out)
+	}
+	if storedSession(t, host) != nil {
+		t.Fatal("the session is still stored")
 	}
 }

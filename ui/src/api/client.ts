@@ -16,37 +16,55 @@ async function req<T>(path: string, options?: RequestInit): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T
 }
 
+/**
+ * What a mock or scenario is sent as: without the fields only the server
+ * sets. `source` is rejected by the API when set, and `effective_path` when
+ * it no longer describes the entry (as after editing its path).
+ */
+function writable<T extends object>(entry: T): Omit<T, 'source' | 'effective_path'> {
+  const copy: { source?: unknown; effective_path?: unknown } & T = { ...entry }
+  delete copy.source
+  delete copy.effective_path
+  return copy
+}
+
+/** "?pack=<source>" for an entry of a pack, "" for a local one. */
+const packQuery = (source?: string) => (source ? `?pack=${encodeURIComponent(source)}` : '')
+
 export const getProtocols = () => req<ProtocolInfo[]>('/protocols')
 
 export const getHTTPMocks = () => req<HTTPMock[]>('/mocks/http')
 export const createHTTPMock = (m: Omit<HTTPMock, 'id'> & { id?: string }) =>
-  req<HTTPMock>('/mocks/http', { method: 'POST', body: JSON.stringify(m) })
+  req<HTTPMock>('/mocks/http', { method: 'POST', body: JSON.stringify(writable(m)) })
 export const updateHTTPMock = (id: string, m: HTTPMock) =>
-  req<HTTPMock>(`/mocks/http/${id}`, { method: 'PUT', body: JSON.stringify(m) })
+  req<HTTPMock>(`/mocks/http/${id}`, { method: 'PUT', body: JSON.stringify(writable(m)) })
 export const deleteHTTPMock = (id: string) =>
   req<{ deleted: string }>(`/mocks/http/${id}`, { method: 'DELETE' })
 
 export const getWSMocks = () => req<WebSocketMock[]>('/mocks/websocket')
 export const createWSMock = (m: Omit<WebSocketMock, 'id'> & { id?: string }) =>
-  req<WebSocketMock>('/mocks/websocket', { method: 'POST', body: JSON.stringify(m) })
+  req<WebSocketMock>('/mocks/websocket', { method: 'POST', body: JSON.stringify(writable(m)) })
 export const updateWSMock = (id: string, m: WebSocketMock) =>
-  req<WebSocketMock>(`/mocks/websocket/${id}`, { method: 'PUT', body: JSON.stringify(m) })
+  req<WebSocketMock>(`/mocks/websocket/${id}`, { method: 'PUT', body: JSON.stringify(writable(m)) })
 export const deleteWSMock = (id: string) =>
   req<{ deleted: string }>(`/mocks/websocket/${id}`, { method: 'DELETE' })
 
 export const getGRPCMocks = () => req<GRPCMock[]>('/mocks/grpc')
 export const createGRPCMock = (m: Omit<GRPCMock, 'id'> & { id?: string }) =>
-  req<GRPCMock>('/mocks/grpc', { method: 'POST', body: JSON.stringify(m) })
+  req<GRPCMock>('/mocks/grpc', { method: 'POST', body: JSON.stringify(writable(m)) })
 export const updateGRPCMock = (id: string, m: GRPCMock) =>
-  req<GRPCMock>(`/mocks/grpc/${id}`, { method: 'PUT', body: JSON.stringify(m) })
+  req<GRPCMock>(`/mocks/grpc/${id}`, { method: 'PUT', body: JSON.stringify(writable(m)) })
 export const deleteGRPCMock = (id: string) =>
   req<{ deleted: string }>(`/mocks/grpc/${id}`, { method: 'DELETE' })
 
-export const getState = () => req<Record<string, string>>('/state')
-export const setState = (data: Record<string, string>) =>
-  req<Record<string, string>>('/state', { method: 'POST', body: JSON.stringify(data) })
-export const deleteStateKey = (key: string) =>
-  req<{ deleted: string }>(`/state/${key}`, { method: 'DELETE' })
+// State. The local config's mocks share one state; each pack has a
+// namespace of its own, addressed with ?pack=.
+export const getStateNamespaces = () => req<{ namespaces: string[] }>('/state/namespaces')
+export const getState = (pack?: string) => req<Record<string, string>>(`/state${packQuery(pack)}`)
+export const setState = (data: Record<string, string>, pack?: string) =>
+  req<Record<string, string>>(`/state${packQuery(pack)}`, { method: 'POST', body: JSON.stringify(data) })
+export const deleteStateKey = (key: string, pack?: string) =>
+  req<{ deleted: string }>(`/state/${key}${packQuery(pack)}`, { method: 'DELETE' })
 
 export const getLogs = () => req<LogEntry[]>('/logs')
 export const clearLogs = () => req<{ status: string }>('/logs', { method: 'DELETE' })
@@ -56,15 +74,17 @@ export const resetAll = () => req<{ status: string }>('/reset', { method: 'POST'
 export const getScenarios = () => req<Scenario[]>('/scenarios')
 export const getActiveScenarios = () => req<ActiveScenarios>('/scenarios/active')
 export const createScenario = (sc: Omit<Scenario, 'id'> & { id?: string }) =>
-  req<Scenario>('/scenarios', { method: 'POST', body: JSON.stringify(sc) })
+  req<Scenario>('/scenarios', { method: 'POST', body: JSON.stringify(writable(sc)) })
 export const updateScenario = (id: string, sc: Scenario) =>
-  req<Scenario>(`/scenarios/${id}`, { method: 'PUT', body: JSON.stringify(sc) })
+  req<Scenario>(`/scenarios/${id}`, { method: 'PUT', body: JSON.stringify(writable(sc)) })
 export const deleteScenario = (id: string) =>
   req<{ deleted: string }>(`/scenarios/${id}`, { method: 'DELETE' })
-export const activateScenario = (id: string) =>
-  req<{ activated: string; active: string[] }>(`/scenarios/${id}/activate`, { method: 'POST' })
-export const deactivateScenario = (id: string) =>
-  req<{ deactivated: string; active: string[] }>(`/scenarios/${id}/deactivate`, { method: 'POST' })
+// A pack's scenario (sc.source set) is addressed with ?pack=; without it the
+// API means the local scenario with that id.
+export const activateScenario = (sc: Pick<Scenario, 'id' | 'source'>) =>
+  req<{ activated: string; active: string[] }>(`/scenarios/${sc.id}/activate${packQuery(sc.source)}`, { method: 'POST' })
+export const deactivateScenario = (sc: Pick<Scenario, 'id' | 'source'>) =>
+  req<{ deactivated: string; active: string[] }>(`/scenarios/${sc.id}/deactivate${packQuery(sc.source)}`, { method: 'POST' })
 
 // Fault injection
 export const getAllFaults = () => req<Record<string, unknown>>('/fault')

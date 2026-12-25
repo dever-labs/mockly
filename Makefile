@@ -32,9 +32,9 @@ clean:
 	rm -f $(BINARY) $(BINARY).exe
 	cd $(UI_DIR) && rm -rf dist
 
-## test: Run unit and integration tests
+## test: Run unit and integration tests (every package, the CLI included)
 test:
-	go test ./internal/... -v -race -coverprofile=coverage.txt
+	go test ./... -v -race -coverprofile=coverage.txt
 
 ## test-e2e: Run end-to-end tests (builds the binary first)
 test-e2e: build-go

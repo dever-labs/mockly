@@ -34,8 +34,13 @@ Similarly for WebSocket (`/api/mocks/websocket`), gRPC (`/api/mocks/grpc`), Grap
 |---|---|---|
 | `GET` | `/api/calls/http/{mockId}` | Get call count + log entries for a mock |
 | `POST` | `/api/calls/http/{mockId}/wait` | Block until mock has been called N times (body: `{"count":N,"timeout":"5s"}`) |
-| `DELETE` | `/api/calls/http/{mockId}` | Clear log entries for mock + reset all HTTP call counts |
+| `DELETE` | `/api/calls/http/{mockId}` | Clear log entries and the call count of that mock (no other's) |
 | `DELETE` | `/api/calls/http` | Clear all HTTP log entries and reset all call counts |
+
+A `{mockId}` (and a `mock_id` or `matched_id`) is the local mock's. A mock
+from a pack is addressed with `?pack=<host/namespace/name>` as well: a pack's
+mock and a local one may share an id (a pack on a port of its own), and they
+are counted, logged, waited for, cleared and streamed to separately.
 
 ## Email inbox (SMTP)
 
@@ -96,7 +101,7 @@ See [Stream management API (push / close)](../protocols/graphql.md#stream-manage
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/streams` | List every currently open streaming connection, across all protocols |
-| `POST` | `/api/streams/push` | Push one more ad-hoc event into an open connection (by `conn_id` or `mock_id`) |
+| `POST` | `/api/streams/push` | Push one more ad-hoc event into an open connection (by `conn_id` or `mock_id`; a pack's mock with `?pack=`) |
 | `POST` | `/api/streams/close` | Close an open connection, optionally as an error |
 
 ## Scenarios

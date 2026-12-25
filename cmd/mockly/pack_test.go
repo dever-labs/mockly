@@ -54,11 +54,7 @@ func TestNewScaffoldBuilds(t *testing.T) {
 		t.Errorf("info.json description = %q, want %q", res.Info.Description, pf.Description)
 	}
 	// The tarball it wrote is a pack a registry would accept.
-	data, err := os.ReadFile(res.TarballPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pack.ReadArchive(data); err != nil {
+	if _, err := pack.InspectArchiveFile(res.TarballPath); err != nil {
 		t.Errorf("built tarball is not a valid pack: %v", err)
 	}
 }

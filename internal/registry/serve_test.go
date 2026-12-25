@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,32 +27,55 @@ import (
 // served is a registry running through Serve on a real listener.
 type served struct {
 	t       *testing.T
+	srv     *registry.Server
 	addr    string
 	storage string
+	logs    *syncBuffer // JSON
 	stop    context.CancelFunc
 	done    chan error
 }
 
 func serve(t *testing.T, mutate func(*registry.Config)) *served {
 	t.Helper()
+	return serveWith(t, mutate, nil)
+}
+
+// serveWith is serve with a chance to adjust the Server (its test hooks)
+// before it starts serving.
+func serveWith(t *testing.T, mutate func(*registry.Config), prepare func(*registry.Server)) *served {
+	t.Helper()
 	t.Setenv("TEST_ADMIN_TOKEN", adminToken)
+	t.Setenv("TEST_TEAM_TOKEN", teamToken)
 	cfg := registry.Config{
-		Storage: t.TempDir(),
-		Tokens:  []registry.TokenConfig{{Name: "admin", Env: "TEST_ADMIN_TOKEN", Publish: []string{"*"}}},
+		Storage:       t.TempDir(),
+		MetricsListen: registry.MetricsOnMain,
+		LogFormat:     "json",
+		Tokens: []registry.TokenConfig{
+			{Name: "admin", Env: "TEST_ADMIN_TOKEN", Publish: []string{"*"}},
+			{Name: "team", Env: "TEST_TEAM_TOKEN", Publish: []string{"team", "team-*"}},
+		},
 	}
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	srv, err := registry.New(cfg, nil)
+	logs := &syncBuffer{}
+	log, err := registry.NewLogger(cfg, logs)
 	if err != nil {
 		t.Fatal(err)
+	}
+	srv, err := registry.New(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepare != nil {
+		prepare(srv)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &served{t: t, addr: ln.Addr().String(), storage: cfg.Storage, stop: cancel, done: make(chan error, 1)}
+	s := &served{t: t, srv: srv, addr: ln.Addr().String(), storage: cfg.Storage, logs: logs, stop: cancel, done: make(chan error, 1)}
 	go func() { s.done <- srv.Serve(ctx, ln) }()
 	t.Cleanup(func() {
 		cancel()
@@ -62,6 +86,63 @@ func serve(t *testing.T, mutate func(*registry.Config)) *served {
 		}
 	})
 	return s
+}
+
+// url is the server's base URL.
+func (s *served) url() string { return "http://" + s.addr }
+
+// get fetches path anonymously.
+func (s *served) get(path string) (*http.Response, []byte) {
+	s.t.Helper()
+	resp, err := http.Get(s.url() + path)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	body, _ := io.ReadAll(resp.Body)
+	return resp, body
+}
+
+// metric returns the value of the metrics line starting with series, or -1
+// if there is none.
+func (s *served) metric(series string) float64 {
+	s.t.Helper()
+	_, body := s.get("/metrics")
+	return metricValue(string(body), series)
+}
+
+// metricValue finds "series value" in a Prometheus text exposition.
+func metricValue(exposition, series string) float64 {
+	for _, line := range strings.Split(exposition, "\n") {
+		if rest, ok := strings.CutPrefix(line, series+" "); ok {
+			if v, err := strconv.ParseFloat(strings.TrimSpace(rest), 64); err == nil {
+				return v
+			}
+		}
+	}
+	return -1
+}
+
+// ref parses a reference on this server.
+func (s *served) ref(str string) pack.Reference {
+	s.t.Helper()
+	r, err := pack.ParseReference(s.addr + "/" + str)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return r
+}
+
+// publish publishes a freshly built pack as ref with the admin token.
+func (s *served) publish(refStr, body string) pack.Reference {
+	s.t.Helper()
+	ref := s.ref(refStr)
+	c := pack.NewClient()
+	c.Token = func(context.Context, string) (string, error) { return adminToken, nil }
+	if _, _, err := c.Publish(context.Background(), ref, buildPack(s.t, ref, body, "d")); err != nil {
+		s.t.Fatalf("publish %s: %v", refStr, err)
+	}
+	return ref
 }
 
 // wait returns Serve's result (once: later calls get nil at cleanup).
@@ -113,16 +194,15 @@ func (s *served) uploading() bool {
 	return false
 }
 
-// TestShutdownDrainsAnUploadInFlight: after the stop signal the server
-// accepts nothing new, lets the upload in progress finish and be published,
-// and returns nil (exit 0).
-func TestShutdownDrainsAnUploadInFlight(t *testing.T) {
-	s := serve(t, nil)
-	ref, err := pack.ParseReference(s.addr + "/team/api:1.0.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tarball := buildPack(t, ref, "v1", "d")
+// TestShutdownCutsOffAnUploadInFlight: a stop signal does not wait for an
+// upload that is still arriving — one slow (or malicious) uploader would
+// otherwise turn every rollout into a wait for the whole grace period. The
+// upload is answered 503 with Retry-After at once (publishing is idempotent;
+// the client retries against the next instance), nothing of it is
+// published, and Serve returns nil: a rollout is not an error.
+func TestShutdownCutsOffAnUploadInFlight(t *testing.T) {
+	s := serve(t, func(c *registry.Config) { c.ShutdownGrace = 20 * time.Second })
+	tarball := buildPack(t, s.ref("team/api:1.0.0"), "v1", "d")
 	half := len(tarball) / 2
 
 	body, status := s.upload("team/api/1.0.0", len(tarball))
@@ -131,32 +211,23 @@ func TestShutdownDrainsAnUploadInFlight(t *testing.T) {
 	}
 	waitFor(t, "the upload to start arriving", s.uploading)
 
+	start := time.Now()
 	s.stop() // SIGTERM
-	waitFor(t, "the listener to close", func() bool {
-		conn, err := net.DialTimeout("tcp", s.addr, time.Second)
-		if err == nil {
-			conn.Close() //nolint:errcheck,gosec
-		}
-		return err != nil
-	})
-	select {
-	case err := <-s.done:
-		t.Fatalf("Serve returned (%v) with an upload still in flight", err)
-	case <-time.After(200 * time.Millisecond):
+	if err := s.wait(); err != nil {
+		t.Fatalf("Serve after a shutdown with an upload in flight: %v, want nil (exit 0)", err)
 	}
-
-	if _, err := body.Write(tarball[half:]); err != nil {
-		t.Fatal(err)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("shutdown waited %s for an upload in flight (grace period 20s): it must be cut off at once", took)
 	}
 	body.Close() //nolint:errcheck,gosec
-	if got := <-status; got != http.StatusCreated {
-		t.Fatalf("the in-flight upload finished with status %d, want 201", got)
+	if got := <-status; got != http.StatusServiceUnavailable {
+		t.Fatalf("the interrupted upload was answered %d, want 503", got)
 	}
-	if err := s.wait(); err != nil {
-		t.Fatalf("Serve after a clean drain: %v, want nil", err)
+	if _, err := os.Stat(filepath.Join(s.storage, "v1")); !os.IsNotExist(err) {
+		t.Fatalf("an interrupted upload left something published: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(s.storage, "v1", "packs", "team", "api", "1.0.0", "pack.tar.gz")); err != nil {
-		t.Fatalf("the drained upload was not published: %v", err)
+	if !strings.Contains(s.logs.String(), `"uploads_interrupted":1`) || !strings.Contains(s.logs.String(), `"msg":"shutdown complete"`) {
+		t.Errorf("the log doesn't account for the shutdown:\n%s", s.logs.String())
 	}
 	// The storage directory was released.
 	again, err := registry.New(registry.Config{Storage: s.storage}, nil)
@@ -166,31 +237,80 @@ func TestShutdownDrainsAnUploadInFlight(t *testing.T) {
 	again.Close()
 }
 
-// TestShutdownGracePeriodIsEnforced: an upload that doesn't finish within
-// shutdown_grace is cut off and Serve reports it (exit non-zero).
-func TestShutdownGracePeriodIsEnforced(t *testing.T) {
-	s := serve(t, func(c *registry.Config) { c.ShutdownGrace = 150 * time.Millisecond })
-	body, status := s.upload("team/api/1.0.0", 1<<20)
-	if _, err := body.Write(make([]byte, 64<<10)); err != nil {
+// TestShutdownAnswersInterruptedUploadsWithRetryAfter: the 503 an
+// interrupted upload gets tells the client when to try again, and the
+// interruption is counted.
+func TestShutdownAnswersInterruptedUploadsWithRetryAfter(t *testing.T) {
+	s := serve(t, func(c *registry.Config) { c.ShutdownGrace = 20 * time.Second })
+	conn, br := rawPut(t, s.addr, "/v1/packs/team/api/1.0.0", adminToken, 1<<20, false)
+	if _, err := conn.Write(make([]byte, 64<<10)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the upload to start arriving", s.uploading)
+	s.stop()
+	resp := readResponse(t, conn, br, 5*time.Second)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("interrupted upload: %s, Retry-After %q; want 503 with Retry-After", resp.Status, resp.Header.Get("Retry-After"))
+	}
+	if err := s.wait(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if got := metricValue(gatherMetrics(t, s.srv), `mockly_registry_transfers_aborted_total{direction="upload",reason="shutdown"}`); got != 1 {
+		t.Errorf("transfers_aborted_total{upload,shutdown} = %v, want 1", got)
+	}
+}
+
+// TestShutdownClosesDownloadsAfterTheGracePeriod: a download still running
+// when the grace period ends has its connection closed, and Serve still
+// returns nil — within the grace period, give or take.
+func TestShutdownClosesDownloadsAfterTheGracePeriod(t *testing.T) {
+	s := serve(t, func(c *registry.Config) { c.ShutdownGrace = 300 * time.Millisecond })
+	bigVersion(t, s.storage, "team/big", "1.0.0", 48<<20)
+	// A client that asks for the tarball and then reads nothing.
+	conn, err := net.Dial("tcp", s.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close() //nolint:errcheck
+	if _, err := io.WriteString(conn, "GET /v1/packs/team/big/1.0.0/pack.tar.gz HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the download to be in progress", func() bool { return s.srv.OpenConnections() == 1 })
+	time.Sleep(100 * time.Millisecond)
 
 	start := time.Now()
 	s.stop()
-	err := s.wait()
-	if err == nil || !strings.Contains(err.Error(), "grace period") {
-		t.Fatalf("Serve with an upload stuck past the grace period: err = %v", err)
+	if err := s.wait(); err != nil {
+		t.Fatalf("Serve with a download stuck past the grace period: %v, want nil (exit 0)", err)
 	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("shutdown took %s with a 150ms grace period", took)
+	if took := time.Since(start); took < 250*time.Millisecond || took > 5*time.Second {
+		t.Fatalf("shutdown took %s with a 300ms grace period and a stuck download", took)
 	}
-	body.Close() //nolint:errcheck,gosec // the client gives up on the rest
-	if got := <-status; got == http.StatusCreated {
-		t.Fatal("the cut-off upload was reported as published")
+	if !strings.Contains(s.logs.String(), "closed the connections still open after the grace period") {
+		t.Errorf("no warning about the connections that were closed:\n%s", s.logs.String())
 	}
-	if _, err := os.Stat(filepath.Join(s.storage, "v1")); !os.IsNotExist(err) {
-		t.Fatalf("a cut-off upload left something published: %v", err)
+}
+
+// TestShutdownWithIdleConnectionsIsImmediate: keep-alive connections with
+// nothing in flight don't hold a shutdown up.
+func TestShutdownWithIdleConnectionsIsImmediate(t *testing.T) {
+	s := serve(t, func(c *registry.Config) { c.ShutdownGrace = 20 * time.Second })
+	client := &http.Client{Transport: &http.Transport{}}
+	for range 3 {
+		resp, err := client.Get(s.url() + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec
+		resp.Body.Close()              //nolint:errcheck,gosec
+	}
+	start := time.Now()
+	s.stop()
+	if err := s.wait(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("shutdown with only idle connections took %s", took)
 	}
 }
 

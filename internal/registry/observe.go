@@ -2,14 +2,15 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -66,12 +67,16 @@ func NewLogger(cfg Config, w io.Writer) (*slog.Logger, error) {
 // metrics are the registry's Prometheus collectors, on a registry of their
 // own rather than the process-global default.
 type metrics struct {
-	registry  *prometheus.Registry
-	requests  *prometheus.CounterVec
-	duration  *prometheus.HistogramVec
-	publishes *prometheus.CounterVec
-	pulls     *prometheus.CounterVec
-	uploads   prometheus.Gauge
+	registry     *prometheus.Registry
+	requests     *prometheus.CounterVec
+	duration     *prometheus.HistogramVec
+	publishes    *prometheus.CounterVec
+	pulls        *prometheus.CounterVec
+	lookups      *prometheus.CounterVec
+	aborted      *prometheus.CounterVec
+	throttled    *prometheus.CounterVec
+	connRejected prometheus.Counter
+	uploads      prometheus.Gauge
 }
 
 func newMetrics() *metrics {
@@ -94,32 +99,83 @@ func newMetrics() *metrics {
 			Name: "mockly_registry_mirror_pulls_total",
 			Help: "Pull-throughs of a version from the upstream registry, by result.",
 		}, []string{"result"}),
+		lookups: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mockly_registry_mirror_index_lookups_total",
+			Help: "Upstream index.json lookups by a mirror, by result (found, not_found, error, throttled).",
+		}, []string{"result"}),
+		aborted: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mockly_registry_transfers_aborted_total",
+			Help: "Transfers the server cut off, by direction (upload, download) and reason (idle: no bytes for 60s; slow: below min_transfer_rate; duration: over max_upload_duration; shutdown).",
+		}, []string{"direction", "reason"}),
+		throttled: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mockly_registry_uploads_throttled_total",
+			Help: "Publishes answered 429 because every upload slot was taken, by the limit that was hit (token: max_concurrent_uploads_per_token; server: max_concurrent_uploads).",
+		}, []string{"limit"}),
+		connRejected: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "mockly_registry_connections_rejected_total",
+			Help: "Connections closed on arrival because max_connections were already open on the main listener.",
+		}),
 		uploads: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "mockly_registry_uploads_in_flight",
-			Help: "Publish uploads currently being received.",
+			Help: "Publishes holding an upload slot (being received or stored).",
 		}),
 	}
-	m.registry.MustRegister(m.requests, m.duration, m.publishes, m.pulls, m.uploads)
+	m.registry.MustRegister(m.requests, m.duration, m.publishes, m.pulls, m.lookups, m.aborted, m.throttled, m.connRejected, m.uploads)
 	return m
 }
 
-// watchReadiness exports the storage readiness probe as a gauge, evaluated
-// on scrape.
-func (m *metrics) watchReadiness(writable func() error) {
-	m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-		Name: "mockly_registry_storage_ready",
-		Help: "1 if the storage directory is writable (what /readyz reports), else 0.",
-	}, func() float64 {
-		if writable() != nil {
-			return 0
-		}
+func boolGauge(ok bool) float64 {
+	if ok {
 		return 1
-	}))
+	}
+	return 0
+}
+
+// watchServer exports what is read from the Server on scrape: the state of
+// its storage (looked at most once per readyCacheFor) and what it holds.
+func (m *metrics) watchServer(s *Server) {
+	gauge := func(name, help string, value func() float64) {
+		m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help}, value))
+	}
+	gauge("mockly_registry_storage_ready",
+		"1 if the registry is fully operational: its storage directory can be read and written and has at least min_free_bytes free, so reads are served and publishes are accepted. 0 means degraded: see mockly_registry_storage_readable (reads, which is what /readyz reports), mockly_registry_storage_writable and mockly_registry_storage_free_bytes for which part.",
+		func() float64 { return boolGauge(s.storageStatus().acceptsPublishes()) })
+	gauge("mockly_registry_storage_readable",
+		"1 if the storage directory can be read, so packs can be served. This is what GET /readyz reports with its status code.",
+		func() float64 { return boolGauge(s.storageStatus().readErr == nil) })
+	gauge("mockly_registry_storage_writable",
+		"1 if a file can be created in the storage directory. 0 on a read-only or completely full volume: publishes are refused, reads still work.",
+		func() float64 { return boolGauge(s.storageStatus().writeErr == nil) })
+	gauge("mockly_registry_storage_free_bytes",
+		"Bytes available to the registry on the volume holding the storage directory (0 where that can't be measured). Publishes are refused with 507 below min_free_bytes.",
+		func() float64 { return float64(s.storageStatus().free) })
+	gauge("mockly_registry_storage_total_bytes",
+		"Size in bytes of the volume holding the storage directory (0 where that can't be measured).",
+		func() float64 { return float64(s.storageStatus().total) })
+	gauge("mockly_registry_storage_min_free_bytes",
+		"The configured min_free_bytes (0 if the check is disabled).",
+		func() float64 { return float64(s.cfg.minFreeBytes()) })
+	gauge("mockly_registry_stored_bytes",
+		"Total size in bytes of the stored pack tarballs (what max_storage_bytes limits).",
+		func() float64 { return float64(s.usage.totalBytes()) })
+	gauge("mockly_registry_packs",
+		"Packs stored.",
+		func() float64 { return float64(len(s.summaries.all())) })
+	gauge("mockly_registry_versions",
+		"Pack versions stored (as listed by the packs' indexes).",
+		func() float64 { return float64(s.summaries.versions.Load()) })
+	gauge("mockly_registry_connections_open",
+		"Connections open on the main listener (at most max_connections).",
+		func() float64 {
+			if l := s.listener.Load(); l != nil {
+				return float64(l.open.Load())
+			}
+			return 0
+		})
 }
 
 // MetricsHandler serves the registry's metrics in the Prometheus text
-// format. It is mounted at GET /metrics on the main listener, or on
-// metrics_listen alone when that is configured.
+// format. Where it is mounted, if anywhere, is decided by metrics_listen.
 func (s *Server) MetricsHandler() http.Handler {
 	return promhttp.HandlerFor(s.metrics.registry, promhttp.HandlerOpts{})
 }
@@ -128,42 +184,59 @@ func (s *Server) MetricsHandler() http.Handler {
 
 // handleHealth is the liveness probe: the process is up and serving.
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, "ok\n")
 }
 
-// readyProbe remembers the last storage write probe for readyCacheFor, so
-// probes (and scrapes) can't be turned into a stream of disk writes.
-type readyProbe struct {
-	mu  sync.Mutex
-	at  time.Time
-	err error
+// ReadyResponse is the body of GET /readyz.
+type ReadyResponse struct {
+	// Status is "ready" (reads are served and publishes accepted),
+	// "degraded" (reads are served, publishes are refused) or "unavailable"
+	// (the storage directory can't be read; the response is a 503).
+	Status  string       `json:"status"`
+	Storage ReadyStorage `json:"storage"`
 }
 
-// storageWritable reports whether a file can be created in the storage
-// directory right now (give or take readyCacheFor).
-func (s *Server) storageWritable() error {
-	p := &s.ready
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.at.IsZero() || time.Since(p.at) >= readyCacheFor {
-		p.err = probeWritable(s.cfg.Storage)
-		p.at = time.Now()
-	}
-	return p.err
+// ReadyStorage is the storage part of a ReadyResponse.
+type ReadyStorage struct {
+	Readable bool `json:"readable"`
+	Writable bool `json:"writable"`
+	// AcceptingPublishes is Readable, Writable and at least MinFreeBytes
+	// free.
+	AcceptingPublishes bool `json:"accepting_publishes"`
+	// FreeBytes and TotalBytes are omitted where they can't be measured.
+	FreeBytes    *uint64 `json:"free_bytes,omitempty"`
+	TotalBytes   *uint64 `json:"total_bytes,omitempty"`
+	MinFreeBytes uint64  `json:"min_free_bytes"`
 }
 
-// handleReady is the readiness probe: 200 only while the storage directory
-// is writable, since a registry that can't store a publish (or a mirrored
-// version) shouldn't receive traffic.
+// handleReady is the readiness probe. Its status code answers one question:
+// can this registry serve reads? That is 200 for as long as the storage
+// directory can be read — including while the volume is full or read-only,
+// when publishes are refused but every pack is still there to be fetched;
+// taking the only replica out of service then would turn a publish outage
+// into a total one. Whether publishes are accepted is in the body (and in
+// the mockly_registry_storage_* metrics), for people and alerts.
 func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
-	if err := s.storageWritable(); err != nil {
-		s.log.Error("storage is not writable", "storage", s.cfg.Storage, "err", err)
-		writeError(w, http.StatusServiceUnavailable, "storage is not writable")
-		return
+	st := s.storageStatus()
+	resp := ReadyResponse{Status: "ready", Storage: ReadyStorage{
+		Readable:           st.readErr == nil,
+		Writable:           st.writeErr == nil,
+		AcceptingPublishes: st.acceptsPublishes(),
+		MinFreeBytes:       s.cfg.minFreeBytes(),
+	}}
+	if st.spaceKnown {
+		resp.Storage.FreeBytes, resp.Storage.TotalBytes = &st.free, &st.total
 	}
-	w.Header().Set("Content-Type", "text/plain")
-	_, _ = io.WriteString(w, "ok\n")
+	status := http.StatusOK
+	switch {
+	case st.readErr != nil:
+		resp.Status, status = "unavailable", http.StatusServiceUnavailable
+		s.log.Error("storage is not readable", "storage", s.cfg.Storage, "err", st.readErr)
+	case !st.acceptsPublishes():
+		resp.Status = "degraded"
+	}
+	writeJSON(w, status, resp)
 }
 
 // ── request instrumentation ─────────────────────────────────────────────
@@ -179,11 +252,30 @@ var knownMethods = map[string]bool{
 	http.MethodDelete: true, http.MethodPatch: true, http.MethodOptions: true,
 }
 
-// statusWriter records the status and size of a response.
+// errTooSlow is returned by a response write (or an upload read) cut off for
+// running below the minimum transfer rate.
+var errTooSlow = errors.New("transfer below the minimum rate")
+
+// statusWriter records the status and size of a response, and holds the
+// client to the transfer rules while it is being written: every write gets
+// a fresh deadline (so a client that stops reading is cut off after the
+// idle timeout instead of holding the response, its buffers and its file
+// descriptors for as long as it likes), and a client that does keep reading,
+// but slower than the minimum rate, is cut off too.
 type statusWriter struct {
 	http.ResponseWriter
+	rc     *http.ResponseController
+	rules  timings
 	status int
 	bytes  int64
+	// abort is why the response was cut off ("" if it wasn't): "idle" or
+	// "slow".
+	abort string
+
+	// waited and moved are the time spent inside writes that had to wait
+	// for the client, and the bytes written, in the current rate window.
+	waited time.Duration
+	moved  int64
 }
 
 func (w *statusWriter) WriteHeader(status int) {
@@ -197,9 +289,38 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	if w.abort != "" {
+		return 0, errTooSlow
+	}
+	start := time.Now()
+	_ = w.rc.SetWriteDeadline(start.Add(w.rules.idle))
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += int64(n)
-	return n, err
+	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			w.abort = "idle"
+		}
+		return n, err
+	}
+	// Writes the kernel takes at once say nothing about the client; only
+	// time spent blocked on it counts towards the rate.
+	if w.rules.minRate <= 0 {
+		return n, nil
+	}
+	w.moved += int64(n)
+	if took := time.Since(start); took >= time.Millisecond {
+		w.waited += took
+	}
+	if w.waited >= w.rules.rateWindow {
+		if float64(w.moved) < float64(w.rules.minRate)*w.waited.Seconds() {
+			w.abort = "slow"
+			// Whatever net/http still tries to flush fails at once.
+			_ = w.rc.SetWriteDeadline(time.Unix(1, 0))
+			return n, errTooSlow
+		}
+		w.waited, w.moved = 0, 0
+	}
+	return n, nil
 }
 
 // Unwrap lets http.ResponseController reach the connection's deadlines.
@@ -222,17 +343,37 @@ func (h *headerRecorder) Write(p []byte) (int, error) { return len(p), nil }
 
 // instrument wraps the API: it authenticates the request once (handlers read
 // the result with requestToken), answers requests no route matches in the
-// API's own JSON error shape instead of net/http's text/plain, and records
-// the access log line and the request metrics.
+// API's own JSON error shape instead of net/http's text/plain, applies the
+// response rules (see statusWriter) and the headers every response carries,
+// and records the access log line and the request metrics.
 func (s *Server) instrument(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w}
+		rc := http.NewResponseController(w)
+		// A keep-alive connection still carries the write deadline of its
+		// previous response; nothing of this one has been written yet.
+		_ = rc.SetWriteDeadline(time.Time{})
+		if r.ContentLength != 0 {
+			// A request body is only ever read by a publish, which sets its
+			// own deadlines as it reads. Any other body — and the body of a
+			// publish refused before reading it — is something net/http
+			// drains after the handler; without a deadline a client could
+			// hold the connection open by trickling it.
+			_ = rc.SetReadDeadline(start.Add(s.rules.bodyWait))
+		}
+		sw := &statusWriter{ResponseWriter: w, rc: rc, rules: s.rules}
+		// Nothing served here is meant to be interpreted by a browser as
+		// anything but what its Content-Type says.
+		sw.Header().Set("X-Content-Type-Options", "nosniff")
 		tok := s.authenticate(r)
 		r = r.WithContext(context.WithValue(r.Context(), tokenKey{}, tok))
 
 		route := "unmatched"
-		if h, pattern := mux.Handler(r); pattern == "" {
+		if len(r.RequestURI) > maxRequestTarget {
+			// Before anything parses or matches it.
+			route = "too_long"
+			writeError(sw, http.StatusRequestURITooLong, fmt.Sprintf("the request target is over %d bytes", maxRequestTarget))
+		} else if h, pattern := mux.Handler(r); pattern == "" {
 			// No route: net/http's own 404, or 405 with an Allow header.
 			rec := &headerRecorder{header: http.Header{}}
 			h.ServeHTTP(rec, r)
@@ -262,22 +403,36 @@ func (s *Server) instrument(mux *http.ServeMux) http.Handler {
 		status := strconv.Itoa(sw.status)
 		s.metrics.requests.WithLabelValues(method, route, status).Inc()
 		s.metrics.duration.WithLabelValues(method, route, status).Observe(elapsed.Seconds())
+		if sw.abort != "" {
+			s.metrics.aborted.WithLabelValues("download", sw.abort).Inc()
+			resetOnClose(r.Context())
+		}
 
 		level := slog.LevelInfo
 		if probeRoutes[route] {
 			level = slog.LevelDebug
 		}
+		path := r.URL.Path
+		if len(path) > 512 {
+			path = path[:512] + "…"
+		}
 		attrs := []slog.Attr{
 			slog.String("method", r.Method),
-			slog.String("path", r.URL.Path),
+			slog.String("path", path),
 			slog.Int("status", sw.status),
 			slog.Int64("bytes", sw.bytes),
-			slog.Duration("duration", elapsed),
+			// A number of milliseconds in both log formats (slog would
+			// render a Duration as "5.49ms" in text and as integer
+			// nanoseconds in JSON).
+			slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),
 			slog.String("remote", s.remoteAddr(r)),
 		}
 		if tok != nil {
 			// The token's configured name — never the token.
 			attrs = append(attrs, slog.String("token", tok.name))
+		}
+		if sw.abort != "" {
+			attrs = append(attrs, slog.String("aborted", sw.abort))
 		}
 		s.log.LogAttrs(r.Context(), level, "request", attrs...)
 	})

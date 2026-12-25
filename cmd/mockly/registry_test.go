@@ -30,6 +30,7 @@ func serveConfig(t *testing.T, args ...string) (*registry.Config, error) {
 	f.tokenEnv, _ = flags.GetString("token-env")
 	f.logFormat, _ = flags.GetString("log-format")
 	f.logLevel, _ = flags.GetString("log-level")
+	f.metricsListen, _ = flags.GetString("metrics-listen")
 	f.private, _ = flags.GetBool("private")
 	return f.config(flags.Changed)
 }
@@ -114,6 +115,25 @@ tokens:
 	}
 	if got := cfg.Tokens[1]; got.Name != "ADMIN_TOKEN" || got.Env != "ADMIN_TOKEN" || strings.Join(got.Publish, ",") != "*" {
 		t.Errorf("--token-env token = %+v", got)
+	}
+
+	// --metrics-listen: off unless asked for, and the flag wins over the file.
+	if cfg, err := serveConfig(t); err != nil || cfg.MetricsListen != "" {
+		t.Errorf("metrics_listen without a flag or a file: %q, %v; want none (metrics are not served)", cfg.MetricsListen, err)
+	}
+	if cfg, err := serveConfig(t, "--config", file); err != nil || cfg.MetricsListen != "127.0.0.1:7001" {
+		t.Errorf("metrics_listen from the file: %q, %v", cfg.MetricsListen, err)
+	}
+	for _, value := range []string{"main", ":9090"} {
+		if cfg, err := serveConfig(t, "--config", file, "--metrics-listen", value); err != nil || cfg.MetricsListen != value {
+			t.Errorf("--metrics-listen %s over the file: %q, %v", value, cfg.MetricsListen, err)
+		}
+	}
+	// The limits come from the file alone.
+	writeTestFile(t, file, "storage: /x\nmax_connections: 64\nmax_concurrent_uploads: 3\nmax_concurrent_uploads_per_token: 1\nmax_upload_duration: 90s\nmin_free_bytes: 1Gi\nmax_versions_per_pack: 50\n")
+	if cfg, err := serveConfig(t, "--config", file); err != nil || cfg.MaxConnections != 64 || cfg.MaxConcurrentUploads != 3 || cfg.MaxConcurrentUploadsPerToken != 1 ||
+		cfg.MaxUploadDuration != 90*time.Second || cfg.MinFreeBytes != 1<<30 || cfg.MaxVersionsPerPack != 50 {
+		t.Errorf("limits from the file: %+v, %v", cfg, err)
 	}
 
 	// A bad file is an error, not an empty config.

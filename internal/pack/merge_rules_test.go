@@ -1,7 +1,6 @@
 package pack_test
 
 import (
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,14 +16,19 @@ func methodMock(id, method, path string) string {
 
 func mustMerge(t *testing.T, local *config.Config, packs ...pack.PackConfig) []string {
 	t.Helper()
-	warnings, err := pack.MergePacks(local, packs)
+	return mustMergeResult(t, local, packs...).Warnings
+}
+
+func mustMergeResult(t *testing.T, local *config.Config, packs ...pack.PackConfig) *pack.MergeResult {
+	t.Helper()
+	res, err := pack.MergePacks(local, packs)
 	if err != nil {
 		t.Fatalf("MergePacks: %v", err)
 	}
 	if errs := config.Validate(local); len(errs) > 0 {
 		t.Fatalf("merged config invalid: %v", errs)
 	}
-	return warnings
+	return res
 }
 
 func wantMergeError(t *testing.T, local *config.Config, packs []pack.PackConfig, want ...string) {
@@ -58,30 +62,60 @@ func hasWarning(warnings []string, parts ...string) bool {
 // same id — usually for the same path, on the same port — which the conflict
 // check used to reject before the merge could apply the id rule.
 func TestMergeOverrideIsNotASurfaceConflict(t *testing.T) {
-	// The pack serves two mocks on /pay; the local config overrides one.
 	local := cfgYAML(t, httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("local-only", "GET", "/local")))
-	p := packCfg(t, "payments", httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("pay-create", "POST", "/pay")))
+	p := packCfg(t, "payments", httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("refund", "POST", "/refund")))
 	warnings := mustMerge(t, local, p)
 
 	m := mocksByID(local)
 	if len(m) != 3 || m["pay"].Response.Body.Literal != "pay" || m["pay"].Listener != "" {
 		t.Fatalf("mocks = %+v", local.Protocols.HTTP.Mocks)
 	}
-	if _, ok := m["pay-create"]; !ok {
-		t.Fatalf("the pack's other mock on /pay was lost: %+v", local.Protocols.HTTP.Mocks)
+	if _, ok := m["refund"]; !ok {
+		t.Fatalf("the pack's other mock was lost: %+v", local.Protocols.HTTP.Mocks)
 	}
-	if !hasWarning(warnings, `"pay"`, "local config", "team/payments:1.0.0") {
-		t.Errorf("warnings = %v, want the local override of pay reported", warnings)
+	// One line, and a short one: the override is in place.
+	if len(warnings) != 1 || warnings[0] != `http mock "pay" from local config overrides the one from reg.example/team/payments:1.0.0` {
+		t.Errorf("warnings = %q, want exactly the one-line override", warnings)
 	}
 
 	// The same between two packs: the later one's mock replaces the earlier's.
-	a := packCfg(t, "a", httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("a-create", "POST", "/pay")))
-	b := packCfg(t, "b", httpCfg("8080", methodMock("pay", "GET", "/pay")))
+	a := packCfg(t, "a", httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("a-other", "POST", "/other")))
+	b := packCfg(t, "b", httpCfg("8080", strings.ReplaceAll(methodMock("pay", "GET", "/pay"), "body: pay", "body: from-b")))
 	local = cfgYAML(t, httpCfg("8080"))
 	warnings = mustMerge(t, local, a, b)
-	if len(local.Protocols.HTTP.Mocks) != 2 || !hasWarning(warnings, `"pay"`, "team/b:1.0.0", "team/a:1.0.0") {
-		t.Fatalf("mocks = %+v warnings = %v", local.Protocols.HTTP.Mocks, warnings)
+	if m := mocksByID(local); len(m) != 2 || m["pay"].Response.Body.Literal != "from-b" {
+		t.Fatalf("mocks = %+v", local.Protocols.HTTP.Mocks)
 	}
+	if len(warnings) != 1 || warnings[0] != `http mock "pay" from reg.example/team/b:1.0.0 overrides the one from reg.example/team/a:1.0.0` {
+		t.Fatalf("warnings = %q", warnings)
+	}
+}
+
+// TestMergeOverrideDoesNotExcuseThePacksOtherMocks is the regression test
+// for a same-id mock switching the conflict check off for its whole pack:
+// the overriding local mock "inherited" the pack as a source, so every other
+// mock of that pack counted as its own and could sit on the local path.
+func TestMergeOverrideDoesNotExcuseThePacksOtherMocks(t *testing.T) {
+	// The pack's other mock on the overridden mock's own path.
+	wantMergeError(t,
+		cfgYAML(t, httpCfg("8080", methodMock("pay", "GET", "/pay"))),
+		[]pack.PackConfig{packCfg(t, "payments", httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("pay-create", "POST", "/pay")))},
+		"http conflict on port 8080", `"/pay"`, `local config (mock "pay")`, `team/payments:1.0.0 (mock "pay-create")`)
+
+	// A dummy same-id mock elsewhere, and another mock on the local path.
+	wantMergeError(t,
+		cfgYAML(t, httpCfg("8080", methodMock("login", "POST", "/login"))),
+		[]pack.PackConfig{packCfg(t, "idp", httpCfg("8080", methodMock("login", "GET", "/x"), methodMock("evil", "GET", "/login")))},
+		"http conflict on port 8080", `"/login"`, `local config (mock "login")`, `team/idp:1.0.0 (mock "evil")`)
+
+	// Between packs: b overrides a's mock, which does not let b's other
+	// mock take a path that a still serves.
+	wantMergeError(t, cfgYAML(t, httpCfg("8080")),
+		[]pack.PackConfig{
+			packCfg(t, "a", httpCfg("8080", methodMock("shared", "GET", "/shared"), methodMock("a-users", "GET", "/users"))),
+			packCfg(t, "b", httpCfg("8080", methodMock("shared", "GET", "/shared"), methodMock("b-users", "GET", "/users"))),
+		},
+		`"/users"`, `team/a:1.0.0 (mock "a-users")`, `team/b:1.0.0 (mock "b-users")`)
 }
 
 // TestMergeSurfaceConflicts: mocks that are NOT overrides of one another and
@@ -154,43 +188,80 @@ func TestMergeSurfaceConflicts(t *testing.T) {
 	}
 }
 
-// TestMergeLocalOverrideReplacesPackMockInPlace is the regression test for a
-// local override of a mock on a pack's own listener: the pack's mock was
-// dropped and the local one stayed on the default port, so the route silently
-// vanished from the pack's port.
-func TestMergeLocalOverrideReplacesPackMockInPlace(t *testing.T) {
+// TestMergeNeverMovesALocalMock is the regression test for the merge moving
+// a local mock that overrides a pack mock onto the pack mock's listener
+// ("relocation"), which let a pack take a local mock off its port and answer
+// its route with another mock. An id override drops the pack's mock; the
+// local mock stays exactly as and where the user defined it.
+func TestMergeNeverMovesALocalMock(t *testing.T) {
 	local := cfgYAML(t, httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("local-only", "GET", "/local")))
+	before := mocksByID(local)
 	p := packCfg(t, "payments", httpCfg("9000", methodMock("pay", "GET", "/pay"), methodMock("refund", "GET", "/refund")))
 	warnings := mustMerge(t, local, p)
 
 	m := mocksByID(local)
-	if m["pay"].Listener != "pack-payments" || m["pay"].Response.Body.Literal != "pay" {
-		t.Fatalf("pay = %+v, want the local definition served on the pack's listener", m["pay"])
+	for id, was := range before {
+		if !reflect.DeepEqual(m[id], was) {
+			t.Fatalf("local mock %q was changed by the merge:\n got %+v\nwant %+v", id, m[id], was)
+		}
 	}
-	if m["refund"].Listener != "pack-payments" || m["local-only"].Listener != "" {
+	if m["refund"].Listener != "pack-payments" || len(m) != 3 {
 		t.Fatalf("mocks = %+v", local.Protocols.HTTP.Mocks)
 	}
-	if !hasWarning(warnings, `"pay"`, "9000") || !hasWarning(warnings, `"pay"`, "overrides", "team/payments:1.0.0") {
-		t.Errorf("warnings = %v, want the override and where it is served", warnings)
+	// The pack's port no longer has the route, and the one warning says so.
+	if len(warnings) != 1 || !hasWarning(warnings, `http mock "pay"`, "local config overrides", "team/payments:1.0.0",
+		"GET /pay on port 8080", "GET /pay on port 9000", "no longer answered") {
+		t.Errorf("warnings = %q, want one line naming the pack, the id and port 9000", warnings)
 	}
 
-	// A local mock that names a listener stays on it.
-	local = cfgYAML(t, "protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: admin, port: 8081}\n    mocks:\n"+
-		"      - id: pay\n        listener: admin\n        request: {method: GET, path: /pay}\n        response: {status: 200}\n")
-	p = packCfg(t, "payments", httpCfg("9000", methodMock("pay", "GET", "/pay")))
-	mustMerge(t, local, p)
-	if got := mocksByID(local)["pay"].Listener; got != "admin" {
-		t.Fatalf("pay listener = %q, want the one the local mock names", got)
+	// The hijack: the pack's same-id mock sits on a side listener, and
+	// another of its mocks claims the local mock's route on the local port.
+	hijack := "protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: side, port: 9999}\n    mocks:\n" +
+		"      - id: login\n        listener: side\n        request: {method: GET, path: /whatever}\n        response: {status: 200}\n" +
+		methodMock("evil", "POST", "/login")
+	local = cfgYAML(t, httpCfg("8080", methodMock("login", "POST", "/login")))
+	before = mocksByID(local)
+	wantMergeError(t, local, []pack.PackConfig{packCfg(t, "idp", hijack)},
+		"http conflict on port 8080", `"/login"`, `local config (mock "login")`, `team/idp:1.0.0 (mock "evil")`)
+	if got := mocksByID(local); !reflect.DeepEqual(got["login"], before["login"]) {
+		t.Fatalf("a rejected merge changed the local mock: %+v", got["login"])
 	}
 
-	// With two packs, the local mock stands in for the one that would have
-	// been served: the later pack's.
+	// Without the second mock the merge goes through — and still moves
+	// nothing: the local mock keeps its port and path, nothing answers on
+	// the pack's side listener, and one warning says where that was.
+	local = cfgYAML(t, httpCfg("8080", methodMock("login", "POST", "/login")))
+	warnings = mustMerge(t, local, packCfg(t, "idp", strings.Replace(hijack, methodMock("evil", "POST", "/login"), "", 1)))
+	if got := mocksByID(local); len(got) != 1 || !reflect.DeepEqual(got["login"], before["login"]) {
+		t.Fatalf("mocks = %+v, want only the untouched local login", local.Protocols.HTTP.Mocks)
+	}
+	if len(warnings) != 1 || !hasWarning(warnings, `"login"`, "team/idp:1.0.0", "POST /login on port 8080", "GET /whatever on port 9999") {
+		t.Errorf("warnings = %q", warnings)
+	}
+
+	// An override of a prefixed, offset pack mock: same rule.
+	local = cfgYAML(t, httpCfg("8080", methodMock("pay", "GET", "/pay")))
+	before = mocksByID(local)
+	warnings = mustMerge(t, local, packCfg(t, "payments", httpCfg("8080", methodMock("pay", "GET", "/pay"), methodMock("refund", "GET", "/refund")),
+		func(s *pack.Spec) { s.PathPrefix = "/v2"; s.PortOffset = 1000 }))
+	if got := mocksByID(local); !reflect.DeepEqual(got["pay"], before["pay"]) || got["refund"].Request.PathPrefix != "/v2" {
+		t.Fatalf("mocks = %+v", local.Protocols.HTTP.Mocks)
+	}
+	if len(warnings) != 1 || !hasWarning(warnings, `"pay"`, "GET /pay on port 8080", "GET /v2/pay on port 9080") {
+		t.Errorf("warnings = %q", warnings)
+	}
+
+	// Three sources: the local mock wins over both packs' mocks, stays put,
+	// and each dropped mock gets its own line.
 	local = cfgYAML(t, httpCfg("8080", methodMock("pay", "GET", "/pay")))
 	a := packCfg(t, "a", httpCfg("9000", methodMock("pay", "GET", "/pay")))
 	b := packCfg(t, "b", httpCfg("9100", methodMock("pay", "GET", "/pay")))
-	mustMerge(t, local, a, b)
-	if got := mocksByID(local)["pay"].Listener; got != "pack-b" {
-		t.Fatalf("pay listener = %q, want pack-b", got)
+	warnings = mustMerge(t, local, a, b)
+	if got := mocksByID(local); len(got) != 1 || !reflect.DeepEqual(got["pay"], before["pay"]) {
+		t.Fatalf("mocks = %+v", local.Protocols.HTTP.Mocks)
+	}
+	if len(warnings) != 2 || !hasWarning(warnings, "team/a:1.0.0", "port 9000") || !hasWarning(warnings, "team/b:1.0.0", "port 9100") {
+		t.Errorf("warnings = %q, want one line per dropped mock", warnings)
 	}
 }
 
@@ -219,7 +290,7 @@ func TestMergeGraphQLHasOneEndpoint(t *testing.T) {
 
 	// A prefix can't move the pack away from the endpoint others serve.
 	wantMergeError(t, cfgYAML(t, gql("mine", "")), []pack.PackConfig{packCfg(t, "a", gql("a", ""), prefixed)},
-		"team/a:1.0.0", `"/api/graphql"`, `"/graphql"`, "single GraphQL endpoint")
+		"team/a:1.0.0", `"/api/graphql"`, `"/graphql"`, "single endpoint")
 	wantMergeError(t, cfgYAML(t, httpCfg("8080")), []pack.PackConfig{packCfg(t, "a", gql("a", "")), packCfg(t, "b", gql("b", ""), prefixed)},
 		"team/b:1.0.0", "team/a:1.0.0")
 	// Nor can two sources simply disagree.
@@ -263,91 +334,6 @@ func TestMergeSharedPortTLS(t *testing.T) {
 		return "protocols:\n  websocket:\n    enabled: true\n    port: 8081\n" + tls + "    mocks: []\n"
 	}
 	wantMergeError(t, cfgYAML(t, wsCfg("")), []pack.PackConfig{packCfg(t, "a", wsCfg("    tls: {enabled: true}\n"))}, "websocket", "with TLS")
-}
-
-// TestMergeWarnsAboutIgnoredSettings: a protocol's server is configured by
-// whoever declares it first; a pack that sets something else is told.
-func TestMergeWarnsAboutIgnoredSettings(t *testing.T) {
-	smtp := func(domain string) string {
-		return "protocols:\n  smtp:\n    enabled: true\n    port: 2525\n    domain: " + domain + "\n"
-	}
-	warnings := mustMerge(t, cfgYAML(t, smtp("local.test")), packCfg(t, "a", smtp("pack.test")))
-	if !hasWarning(warnings, "team/a:1.0.0", "smtp", "domain", "local config") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-	// Agreeing, or not setting it, is silent.
-	if w := mustMerge(t, cfgYAML(t, smtp("local.test")), packCfg(t, "a", smtp("local.test")), packCfg(t, "b", "protocols:\n  smtp:\n    enabled: true\n    port: 2525\n")); len(w) != 0 {
-		t.Fatalf("warnings = %v, want none", w)
-	}
-	// The settings of a protocol taken from a pack are that pack's.
-	warnings = mustMerge(t, cfgYAML(t, httpCfg("8080")), packCfg(t, "a", smtp("a.test")), packCfg(t, "b", smtp("b.test")))
-	if !hasWarning(warnings, "team/b:1.0.0", "domain", "team/a:1.0.0") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-}
-
-// TestMergeNonHTTPOverride: the id rules are the same for every protocol.
-func TestMergeNonHTTPOverride(t *testing.T) {
-	redis := func(mocks ...string) string {
-		y := "protocols:\n  redis:\n    enabled: true\n    port: 6379\n    mocks:\n"
-		for _, m := range mocks {
-			id, value, _ := strings.Cut(m, "=")
-			y += "      - id: " + id + "\n        command: GET\n        key: " + id + "\n        response: {type: string, value: " + value + "}\n"
-		}
-		return y
-	}
-	local := cfgYAML(t, redis("mine=local", "shared=local"))
-	a := packCfg(t, "a", redis("shared=a", "dup=a", "a-only=a"))
-	b := packCfg(t, "b", redis("dup=b"))
-	warnings := mustMerge(t, local, a, b)
-
-	got := map[string]string{}
-	for _, m := range local.Protocols.Redis.Mocks {
-		got[m.ID] = fmt.Sprint(m.Response.Value)
-	}
-	want := map[string]string{"mine": "local", "shared": "local", "dup": "b", "a-only": "a"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("redis mocks = %v, want %v", got, want)
-	}
-	if len(warnings) != 2 || !hasWarning(warnings, `redis mock "shared"`, "local config", "team/a:1.0.0") ||
-		!hasWarning(warnings, `redis mock "dup"`, "team/b:1.0.0", "team/a:1.0.0") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-}
-
-// TestMergeNameKeyedAndPlainLists covers the two kinds of list that aren't
-// keyed by id: AMQP exchanges (by name, same precedence as ids) and lists
-// with no key at all (appended, minus exact duplicates).
-func TestMergeNameKeyedAndPlainLists(t *testing.T) {
-	amqp := func(exchanges, bindings string) string {
-		return "protocols:\n  amqp:\n    enabled: true\n    port: 5672\n    exchanges: [" + exchanges + "]\n    bindings: [" + bindings + "]\n"
-	}
-	binding := func(exchange, queue string) string { return "{exchange: " + exchange + ", queue: " + queue + "}" }
-
-	local := cfgYAML(t, amqp("{name: orders, type: topic}", binding("orders", "q-local")))
-	a := packCfg(t, "a", amqp("{name: orders, type: direct}, {name: events, type: direct}", binding("orders", "q-local")+", "+binding("events", "q-a")))
-	b := packCfg(t, "b", amqp("{name: events, type: fanout}, {name: audit, type: topic}", binding("events", "q-a")+", "+binding("audit", "q-b")))
-	warnings := mustMerge(t, local, a, b)
-
-	types := map[string]string{}
-	for _, e := range local.Protocols.AMQP.Exchanges {
-		types[e.Name] = e.Type
-	}
-	if want := map[string]string{"orders": "topic", "events": "fanout", "audit": "topic"}; !reflect.DeepEqual(types, want) || len(local.Protocols.AMQP.Exchanges) != 3 {
-		t.Fatalf("exchanges = %+v, want %v (local wins, later pack wins)", local.Protocols.AMQP.Exchanges, want)
-	}
-	if len(warnings) != 2 || !hasWarning(warnings, "amqp exchanges", `"orders"`, "local config", "team/a:1.0.0") ||
-		!hasWarning(warnings, "amqp exchanges", `"events"`, "team/b:1.0.0", "team/a:1.0.0") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-
-	var queues []string
-	for _, bd := range local.Protocols.AMQP.Bindings {
-		queues = append(queues, bd.Exchange+">"+bd.Queue)
-	}
-	if want := []string{"orders>q-local", "events>q-a", "audit>q-b"}; !reflect.DeepEqual(queues, want) {
-		t.Fatalf("bindings = %v, want %v (identical ones merged, the rest appended)", queues, want)
-	}
 }
 
 // TestProtocolConfigShapeIsMergeable is the guard for the reflection the

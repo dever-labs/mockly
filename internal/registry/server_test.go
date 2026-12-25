@@ -33,6 +33,10 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if storage := os.Getenv(lockHelperEnv); storage != "" {
+		lockHelperMain(storage)
+		return
+	}
 	// Never read the developer's real session store.
 	dir, err := os.MkdirTemp("", "mockly-registry-test-")
 	if err != nil {
@@ -65,7 +69,8 @@ func newServerLogging(t *testing.T, mutate func(*registry.Config), logw io.Write
 	t.Setenv("TEST_TEAM_TOKEN", teamToken)
 	t.Setenv("TEST_READ_TOKEN", readToken)
 	cfg := registry.Config{
-		Storage: t.TempDir(),
+		Storage:       t.TempDir(),
+		MetricsListen: registry.MetricsOnMain,
 		Tokens: []registry.TokenConfig{
 			{Name: "admin", Env: "TEST_ADMIN_TOKEN", Publish: []string{"*"}},
 			{Name: "team", Env: "TEST_TEAM_TOKEN", Publish: []string{"team", "team-*"}},
@@ -805,5 +810,60 @@ func TestBearerSchemeIsCaseInsensitive(t *testing.T) {
 		if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") == "" {
 			t.Errorf("Authorization %q: %s, want 401 with a challenge", header, resp.Status)
 		}
+	}
+}
+
+// TestPublishAnswersEveryReaderRejectionWith400: the stricter readers from
+// the registry client (exact-case, unique keys; bounded depth, counts and
+// strings; info.json at most 2 MiB; ASCII file names; one spelling per
+// version) refuse an upload as an invalid pack — 400 with the reader's own
+// message, never a 500 — and leave the tag free.
+func TestPublishAnswersEveryReaderRejectionWith400(t *testing.T) {
+	s := newServer(t, nil)
+	const (
+		okManifest = `{"schema_version":1,"name":"team/api","tag":"1.0.0","entrypoint":"mockly.yaml","footprint":{}}`
+		okInfo     = `{"schema_version":1,"name":"team/api","tag":"1.0.0"}`
+		entrypoint = "protocols: {}\n"
+	)
+	withFile := func(name, content string) []byte {
+		return tarGz(t, [][2]string{
+			{"manifest.json", okManifest},
+			{"info.json", okInfo},
+			{"CHECKSUMS.sha256", hexSHA256(entrypoint) + "  mockly.yaml\n" + hexSHA256(content) + "  " + name + "\n"},
+			{"mockly.yaml", entrypoint},
+			{name, content},
+		})
+	}
+	tags := make([]string, 65)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("%q", fmt.Sprint("t", i))
+	}
+	for _, tc := range []struct {
+		name, tag string
+		tarball   []byte
+		want      string
+	}{
+		{"duplicate key", "1.0.0", packWithMetadata(t, `{"schema_version":1,"name":"team/api","name":"team/api","tag":"1.0.0","entrypoint":"mockly.yaml","footprint":{}}`, okInfo), "more than once"},
+		{"case twin key", "1.0.0", packWithMetadata(t, okManifest, `{"schema_version":1,"name":"team/api","Name":"x","tag":"1.0.0"}`), "info.json"},
+		{"nested too deep", "1.0.0", packWithMetadata(t, okManifest, `{"schema_version":1,"name":"team/api","tag":"1.0.0","x":`+strings.Repeat("[", 40)+strings.Repeat("]", 40)+`}`), "nested more than 16 levels deep"},
+		{"too many tags", "1.0.0", packWithMetadata(t, okManifest, `{"schema_version":1,"name":"team/api","tag":"1.0.0","tags":[`+strings.Join(tags, ",")+`]}`), "tags has too many entries"},
+		{"info.json over 2 MiB", "1.0.0", packWithMetadata(t, okManifest, `{"schema_version":1,"name":"team/api","tag":"1.0.0","description":"`+strings.Repeat("d", 3<<20)+`"}`), "info.json"},
+		{"non-ASCII file name", "1.0.0", withFile("bodies/café.json", "{}"), "caf"},
+		{"build metadata", "1.0.0+build.1", packWithMetadata(t, okManifest, okInfo), "build metadata"},
+		{"leading zero", "01.0.0", packWithMetadata(t, okManifest, okInfo), "01.0.0"},
+		{"ten digits", "1234567890.0.0", packWithMetadata(t, okManifest, okInfo), "1234567890.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := s.do(http.MethodPut, "/v1/packs/team/api/"+url.PathEscape(tc.tag), bytes.NewReader(tc.tarball), map[string]string{"Authorization": "Bearer " + adminToken})
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("%s, want 400 (body %.300s)", resp.Status, body)
+			}
+			if msg := errorBody(t, resp, body); !strings.Contains(msg, tc.want) {
+				t.Fatalf("error %q does not carry the reader's message (%q)", msg, tc.want)
+			}
+		})
+	}
+	if resp, body := s.do(http.MethodPut, "/v1/packs/team/api/1.0.0", bytes.NewReader(packWithMetadata(t, okManifest, okInfo)), map[string]string{"Authorization": "Bearer " + adminToken}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("publishing 1.0.0 after the rejections: %s %s", resp.Status, body)
 	}
 }

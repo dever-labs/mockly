@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dever-labs/mockly/internal/pack"
 	"github.com/dever-labs/mockly/internal/registry"
 )
 
@@ -28,8 +29,8 @@ any registry; these commands are for operating one.`,
 // registryServeFlags are the `registry serve` flags that override or extend
 // a registry.yaml.
 type registryServeFlags struct {
-	configPath, listen, storage, upstream, tokenEnv, logFormat, logLevel string
-	private                                                              bool
+	configPath, listen, storage, upstream, tokenEnv, logFormat, logLevel, metricsListen string
+	private                                                                             bool
 }
 
 // config builds the server configuration: the --config file if given, with
@@ -57,6 +58,9 @@ func (f registryServeFlags) config(changed func(name string) bool) (*registry.Co
 	}
 	if changed("log-level") {
 		cfg.LogLevel = f.logLevel
+	}
+	if changed("metrics-listen") {
+		cfg.MetricsListen = f.metricsListen
 	}
 	if f.upstream != "" {
 		// Only the URL: the config file's token_env, namespaces and the rest
@@ -102,11 +106,20 @@ command line wins over the file. The most common fields:
   upstream:                          # optional: pull-through mirror
     url: https://mockly-packs.dever.dk
 
-Also served: GET /healthz (liveness), GET /readyz (200 while storage is
-writable) and GET /metrics (Prometheus).
+Also served: GET /healthz (liveness) and GET /readyz (200 for as long as
+packs can be served; its JSON body says whether publishes are accepted too).
+GET /metrics (Prometheus) is served only where metrics_listen says: nowhere by
+default, "main" for the registry's own listener, or an address such as ":9090"
+for a listener of its own (which then serves /healthz and /readyz as well).
 
-SIGTERM and SIGINT stop accepting connections and let in-flight requests
-finish (shutdown_grace, default 30s); a clean drain exits 0.
+Limits, all in registry.yaml (see configs/registry.example.yaml):
+max_connections, max_concurrent_uploads (and ..._per_token), max_upload_duration,
+min_transfer_rate, min_free_bytes, max_storage_bytes, max_namespace_bytes,
+max_versions_per_pack.
+
+SIGTERM and SIGINT stop accepting connections, cut off uploads that are still
+arriving (they are answered 503 and retried by the client) and give downloads
+in progress shutdown_grace (default 30s) to finish. The exit status is 0.
 
 Examples:
   mockly registry serve --storage ./registry --token-env REGISTRY_TOKEN
@@ -117,10 +130,18 @@ Examples:
 			if err != nil {
 				return err
 			}
+			// Before anything is logged about the configuration: a config
+			// that is wrong is reported as that, and nothing else.
+			if err := cfg.Validate(); err != nil {
+				return err
+			}
 			log, err := registry.NewLogger(*cfg, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
+			// The storage layer's warnings (a directory that could not be
+			// fsynced, say) go to the same log, in the same format.
+			pack.Warning = func(msg string) { log.Warn(msg) }
 			if f.tokenEnv != "" {
 				log.Info("--token-env: accepting the token held in this environment variable for publishing to every namespace; "+
 					"it is named after the variable in logs and whoami", "env", f.tokenEnv, "token", f.tokenEnv, "publish", "*")
@@ -145,6 +166,7 @@ Examples:
 	cmd.Flags().BoolVar(&f.private, "private", false, "Require a token for reads and search too")
 	cmd.Flags().StringVar(&f.logFormat, "log-format", "text", "Log format: text or json")
 	cmd.Flags().StringVar(&f.logLevel, "log-level", "info", "Log level: debug, info, warn or error")
+	cmd.Flags().StringVar(&f.metricsListen, "metrics-listen", "", `Where to serve /metrics: "main" (on --listen) or an address of its own such as ":9090"; not served by default`)
 	return cmd
 }
 

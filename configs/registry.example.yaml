@@ -28,6 +28,13 @@ storage: /var/lib/mockly-registry
 # false: anyone can read and search; only publishing needs a token.
 # true:  every read and search needs a valid token too. Default false.
 # /healthz, /readyz and /metrics never need one.
+#
+# /readyz answers 200 for as long as packs can be served (the storage
+# directory can be read) — also while the volume is full or read-only and
+# publishes are refused, so a publish outage never takes reads down with it.
+# Its JSON body says which: {"status": "ready" | "degraded" | "unavailable",
+# "storage": {"readable", "writable", "accepting_publishes", "free_bytes",
+# "total_bytes", "min_free_bytes"}}.
 private: false
 
 # "text" (default) or "json". JSON writes one object per line with "time",
@@ -46,15 +53,63 @@ log_level: info
 # client chose to send). Default false.
 trust_proxy: true
 
-# How long in-flight requests (an upload, say) get to finish after SIGTERM
-# before the server gives up and exits non-zero. Default 30s. Keep the pod's
+# What happens on SIGTERM/SIGINT: nothing new is accepted; uploads being
+# received are cut off at once and answered 503 with Retry-After (publishing
+# is idempotent and `mockly publish` retries); downloads in progress get this
+# long to finish, after which their connections are closed. The server exits
+# 0 either way — a rollout is not an error. Default 30s. Keep the pod's
 # terminationGracePeriodSeconds above it.
 shutdown_grace: 30s
 
-# Serve GET /metrics (Prometheus text format, no authentication) on this
-# separate address instead of on `listen`, so metrics aren't reachable
-# through the public hostname. Omit it to serve /metrics on `listen`.
+# Where GET /metrics (Prometheus text format, no authentication) is served:
+# - omitted: nowhere. This is the default: metrics are not exposed at all.
+# - "main": on `listen`, next to the registry API (and so through whatever
+#  exposes the registry).
+# - an address, e.g. ":9090": on a listener of its own. That listener also
+#  serves /healthz and /readyz, so probes and scrapes can use a port that
+#  isn't published with the registry and isn't subject to max_connections.
 metrics_listen: ":9090"
+
+# Connections open on `listen` at once; further ones are closed as soon as
+# they are accepted (counted in mockly_registry_connections_rejected_total).
+# Default 1024; -1 for no limit.
+max_connections: 1024
+
+# Publishes in progress at once — in total, and per token, so one publisher
+# can't take every slot. A publish over either limit gets 429 with
+# Retry-After before any of the upload is read (`mockly publish` waits and
+# retries). Defaults 8 and 2; -1 for no limit.
+max_concurrent_uploads: 8
+max_concurrent_uploads_per_token: 2
+
+# The longest one upload may take from its first byte to its last (408
+# beyond that). Default 10m; -1 for no limit. Independently of it, an upload
+# or a download that moves no byte for 60s is cut off.
+max_upload_duration: 10m
+
+# The slowest an upload or a download may run, in bytes per second, averaged
+# over 30s spent waiting for the client: a client that keeps a transfer open
+# by trickling bytes is cut off. A plain number of bytes, or with a unit
+# (K, M, G; Ki, Mi, Gi). Default 16Ki (the largest pack still gets through in
+# about an hour); -1 disables the rule.
+min_transfer_rate: 16Ki
+
+# Free space the storage volume must keep. A publish that would leave less
+# is refused with 507 before it is read, so the volume never fills up
+# completely; reads keep working, /readyz stays 200 (with "status":
+# "degraded" in its body) and mockly_registry_storage_ready goes to 0.
+# Default 256Mi; -1 disables the check.
+min_free_bytes: 256Mi
+
+# Optional quotas (0, the default, means no cap). The byte quotas count the
+# stored pack.tar.gz files; a publish that would exceed one is refused with
+# 507. max_namespace_bytes applies to every namespace alike, and is what
+# stops a token limited to one namespace from filling the volume.
+# max_versions_per_pack refuses a further version of a pack with 400 (a
+# pack's index.json is capped at 4MiB in any case, roughly 30,000 versions).
+max_storage_bytes: 0
+max_namespace_bytes: 0
+max_versions_per_pack: 0
 
 # Bearer tokens accepted for publishing (and for reading, when `private` is
 # true). The token itself never appears here: give the name of an environment
@@ -89,7 +144,8 @@ tokens:
 # A pack name belongs to one side only. A pack published here is never looked
 # up on, merged with or pulled from the upstream, and a pack the upstream has
 # can't be published to here (409). Publishing a new name asks the upstream
-# first and is refused (503) while the upstream can't be reached.
+# first and is refused (503) while the upstream can't be reached. Redirects
+# from the upstream are never followed.
 #   upstream:
 #     # Base URL of the upstream registry: scheme://host[:port], no path.
 #     url: https://mockly-packs.dever.dk
@@ -101,6 +157,14 @@ tokens:
 #     # How long an upstream index.json answer (including "no such pack") is
 #     # reused before the upstream is asked again. Default 1m.
 #     index_ttl: 1m
+#     # How often the upstream may be asked about pack names this mirror
+#     # knows nothing about (what a client requesting made-up names causes),
+#     # per second; requests over the limit get 429. Packs already mirrored
+#     # are not affected. Default 20; -1 for no limit.
+#     max_lookups_per_second: 20
+#     # Upstream index requests in progress at once. Default 8; -1 for no
+#     # limit.
+#     max_concurrent_lookups: 8
 #     # Environment variable holding a token for the upstream, if it needs
 #     # one. Requires an https (or loopback) url, and either `private: true`
 #     # here or allow_anonymous_proxy below.

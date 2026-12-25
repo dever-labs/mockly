@@ -153,6 +153,12 @@ type recordingUpstream struct {
 	ts           *httptest.Server
 	down         atomic.Bool
 	tarballDelay time.Duration
+	// override, if set, gets every request first and reports whether it
+	// answered it.
+	override atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
+	// tarballs is the number of tarball requests in progress, and
+	// maxTarballs the most there were at once.
+	tarballs, maxTarballs atomic.Int32
 
 	mu    sync.Mutex
 	paths []string
@@ -171,13 +177,29 @@ func recordUpstream(t *testing.T, up *testServer) *recordingUpstream {
 			http.Error(w, "upstream is down", http.StatusServiceUnavailable)
 			return
 		}
-		if r.tarballDelay > 0 && strings.HasSuffix(req.URL.Path, "/pack.tar.gz") {
+		if fn := r.override.Load(); fn != nil && (*fn)(w, req) {
+			return
+		}
+		if strings.HasSuffix(req.URL.Path, "/pack.tar.gz") {
+			n := r.tarballs.Add(1)
+			defer r.tarballs.Add(-1)
+			for {
+				seen := r.maxTarballs.Load()
+				if n <= seen || r.maxTarballs.CompareAndSwap(seen, n) {
+					break
+				}
+			}
 			time.Sleep(r.tarballDelay)
 		}
 		up.ts.Config.Handler.ServeHTTP(w, req)
 	}))
 	t.Cleanup(r.ts.Close)
 	return r
+}
+
+// handle installs fn as the override.
+func (r *recordingUpstream) handle(fn func(http.ResponseWriter, *http.Request) bool) {
+	r.override.Store(&fn)
 }
 
 // count returns how many recorded request paths contain substr.

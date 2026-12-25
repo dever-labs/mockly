@@ -23,6 +23,11 @@ import (
 // an outbound HTTP call.
 func startTestServerWithWebhooks(t *testing.T, mocks []config.HTTPMock, wh *webhook.Sender) string {
 	t.Helper()
+	return startTestServerWithWebhooksAndScenarios(t, mocks, wh, scenarios.New(nil))
+}
+
+func startTestServerWithWebhooksAndScenarios(t *testing.T, mocks []config.HTTPMock, wh *webhook.Sender, sc *scenarios.Store) string {
+	t.Helper()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -32,7 +37,7 @@ func startTestServerWithWebhooks(t *testing.T, mocks []config.HTTPMock, wh *webh
 	_ = ln.Close()
 
 	cfg := &config.HTTPConfig{Enabled: true, Port: port, Mocks: mocks}
-	srv := httpserver.New(cfg, state.New(), scenarios.New(nil), logger.New(100), wh)
+	srv := httpserver.New(cfg, state.New(), sc, logger.New(100), wh)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

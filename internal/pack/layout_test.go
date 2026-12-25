@@ -270,7 +270,7 @@ func TestLayoutImportStoresUpstreamBytesVerified(t *testing.T) {
 		"garbage manifest":     {ref, []byte("{"), info, tb},
 		"manifest no digest":   {ref, bytes.Replace(manifest, []byte(`"tarball"`), []byte(`"x_tarball"`), 1), info, tb},
 	} {
-		if err := dst.Import(tc.ref, tc.manifest, tc.info, tc.tarball, published); err == nil {
+		if err := importBytes(t, dst, tc.ref, tc.manifest, tc.info, tc.tarball, published); err == nil {
 			t.Errorf("%s: import accepted", name)
 		}
 	}
@@ -278,7 +278,7 @@ func TestLayoutImportStoresUpstreamBytesVerified(t *testing.T) {
 		t.Fatalf("rejected imports wrote files: %v", err)
 	}
 
-	if err := dst.Import(ref, manifest, info, tb, published); err != nil {
+	if err := importBytes(t, dst, ref, manifest, info, tb, published); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []string{"manifest.json", "info.json", "pack.tar.gz"} {
@@ -292,7 +292,7 @@ func TestLayoutImportStoresUpstreamBytesVerified(t *testing.T) {
 		t.Fatalf("index after import: %+v, %v", ix, err)
 	}
 	// Idempotent.
-	if err := dst.Import(ref, manifest, info, tb, published); err != nil {
+	if err := importBytes(t, dst, ref, manifest, info, tb, published); err != nil {
 		t.Fatalf("re-import: %v", err)
 	}
 }
@@ -374,8 +374,8 @@ func TestLayoutPublishLeavesACompleteReadableVersionDir(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if strings.Join(names, " ") != "1.0.0 index.json" {
-		t.Fatalf("pack dir holds %v, want just the version and the index (no temp leftovers)", names)
+	if strings.Join(names, " ") != ".publish.lock 1.0.0 index.json" {
+		t.Fatalf("pack dir holds %v, want just the version, the index and the write lock (no temp leftovers)", names)
 	}
 	// A static file server running as another user must be able to read it.
 	if fi, _ := os.Stat(filepath.Join(dir, "1.0.0")); fi.Mode().Perm() != 0o755 {
@@ -406,8 +406,13 @@ func TestLayoutPublishVersionDirIsAuthoritative(t *testing.T) {
 	if _, err := l.Publish(ref, buildTarball(t, ref, "two"), time.Now()); !errors.Is(err, pack.ErrVersionExists) {
 		t.Fatalf("different content for an unindexed version dir: err = %v, want ErrVersionExists", err)
 	}
-	if _, err := os.Stat(indexPath); !os.IsNotExist(err) {
-		t.Fatal("a rejected publish wrote index.json")
+	// The rejected publish still put the stored version back in the index:
+	// reads are repaired by the first write that notices.
+	if ix := readIndex(t, l, "team/api"); len(ix.Versions) != 1 || ix.Versions[0].SHA256 != first.Tarball.SHA256 {
+		t.Fatalf("index after a rejected publish = %+v, want the stored 1.0.0 re-listed", ix)
+	}
+	if err := os.Remove(indexPath); err != nil {
+		t.Fatal(err)
 	}
 
 	again, err := l.Publish(ref, tb, time.Now())
@@ -649,10 +654,10 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 		pad := func(doc []byte, n int) []byte { // valid JSON, just too big
 			return append(bytes.TrimSuffix(bytes.TrimSpace(doc), []byte("}")), []byte(`,"x":"`+strings.Repeat("p", n)+`"}`)...)
 		}
-		if err := l.Import(ref, pad(manifest, 256<<10), info, tb, time.Now()); err == nil || !strings.Contains(err.Error(), "limit") {
+		if err := importBytes(t, l, ref, pad(manifest, 256<<10), info, tb, time.Now()); err == nil || !strings.Contains(err.Error(), "limit") {
 			t.Errorf("oversized manifest.json: err = %v", err)
 		}
-		if err := l.Import(ref, manifest, pad(info, 4<<20), tb, time.Now()); err == nil || !strings.Contains(err.Error(), "limit") {
+		if err := importBytes(t, l, ref, manifest, pad(info, 4<<20), tb, time.Now()); err == nil || !strings.Contains(err.Error(), "limit") {
 			t.Errorf("oversized info.json: err = %v", err)
 		}
 		if entries, _ := os.ReadDir(l.Root); len(entries) != 0 {
@@ -668,7 +673,7 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 			{Namespace: "team", Name: "api", Tag: "../1.0.0"},
 			{Namespace: "team", Name: "api", Tag: "^1.0.0"},
 		} {
-			if err := l.Import(bad, manifest, info, tb, time.Now()); err == nil {
+			if err := importBytes(t, l, bad, manifest, info, tb, time.Now()); err == nil {
 				t.Errorf("Import(%+v) accepted", bad)
 			}
 		}
@@ -679,22 +684,22 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 
 	t.Run("case-insensitive tags and immutability", func(t *testing.T) {
 		l := pack.Layout{Root: t.TempDir()}
-		if err := l.Import(ref, manifest, info, tb, time.Now()); err != nil {
+		if err := importBytes(t, l, ref, manifest, info, tb, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		upper := mustRef(t, "reg.example/team/api:1.0.0-RC1")
 		um, ui, utb := importFiles(t, upper, "one")
-		if err := l.Import(upper, um, ui, utb, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
+		if err := importBytes(t, l, upper, um, ui, utb, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
 			t.Fatalf("case-colliding tag: err = %v, want ErrVersionExists", err)
 		}
 		// Different bytes for the stored tag, and different served metadata
 		// for the same tarball, are both refused.
 		m2, i2, tb2 := importFiles(t, ref, "two")
-		if err := l.Import(ref, m2, i2, tb2, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
+		if err := importBytes(t, l, ref, m2, i2, tb2, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
 			t.Fatalf("different tarball: err = %v, want ErrVersionExists", err)
 		}
 		reformatted := append(bytes.TrimSpace(manifest), '\n', '\n')
-		if err := l.Import(ref, reformatted, info, tb, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
+		if err := importBytes(t, l, ref, reformatted, info, tb, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
 			t.Fatalf("different manifest bytes: err = %v, want ErrVersionExists", err)
 		}
 		if ix := readIndex(t, l, "team/api"); len(ix.Versions) != 1 {
@@ -704,7 +709,7 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 
 	t.Run("version directory is authoritative and repaired", func(t *testing.T) {
 		l := pack.Layout{Root: t.TempDir()}
-		if err := l.Import(ref, manifest, info, tb, time.Now()); err != nil {
+		if err := importBytes(t, l, ref, manifest, info, tb, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		dir := filepath.Join(l.Root, "v1/packs/team/api")
@@ -714,19 +719,20 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 			t.Fatal(err)
 		}
 		m2, i2, tb2 := importFiles(t, ref, "two")
-		if err := l.Import(ref, m2, i2, tb2, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
+		if err := importBytes(t, l, ref, m2, i2, tb2, time.Now()); !errors.Is(err, pack.ErrVersionExists) {
 			t.Fatalf("different bytes with no index entry: err = %v, want ErrVersionExists", err)
 		}
-		if err := l.Import(ref, manifest, info, tb, time.Now()); err != nil {
+		if err := importBytes(t, l, ref, manifest, info, tb, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if ix := readIndex(t, l, "team/api"); ix.Latest != ref.Tag {
 			t.Fatalf("index not repaired: %+v", ix)
 		}
-		// Nothing is left behind next to the version directory.
+		// Nothing is left behind next to the version directory (but the
+		// pack's lock file, which stays).
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), ".") {
+			if strings.HasPrefix(e.Name(), ".") && e.Name() != pack.PackLockName {
 				t.Errorf("leftover temp entry %s", e.Name())
 			}
 		}
@@ -752,7 +758,7 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 				defer wg.Done()
 				var err error
 				if n%2 == 0 {
-					err = l.Import(p.ref, p.manifest, p.info, p.tarball, time.Now())
+					err = importBytes(t, l, p.ref, p.manifest, p.info, p.tarball, time.Now())
 				} else {
 					_, err = l.Publish(p.ref, p.tarball, time.Now())
 				}
@@ -766,4 +772,16 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 			t.Fatalf("index lists %d of %d versions written concurrently: %v", len(ix.Versions), len(tags), ix.Tags())
 		}
 	})
+}
+
+// importBytes is Layout.ImportFile for a tarball held in memory: it is
+// staged to a file first, as a mirror stages what it downloads.
+func importBytes(t *testing.T, l pack.Layout, ref pack.Reference, manifest, info, tarball []byte, publishedAt time.Time) error {
+	t.Helper()
+	// Outside the layout, so a test can assert what an import wrote to it.
+	staged := filepath.Join(t.TempDir(), "pull")
+	if err := os.WriteFile(staged, tarball, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return l.ImportFile(ref, manifest, info, staged, publishedAt)
 }

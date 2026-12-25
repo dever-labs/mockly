@@ -29,6 +29,9 @@ type testRegistry struct {
 	requests []string
 	auth     []string
 	status   int // if non-zero, every request returns this status
+	// onRequest, if set, is called with the path of every request before it
+	// is answered.
+	onRequest func(path string)
 }
 
 func newTestRegistry(t *testing.T) *testRegistry {
@@ -39,8 +42,11 @@ func newTestRegistry(t *testing.T) *testRegistry {
 		r.mu.Lock()
 		r.requests = append(r.requests, req.URL.Path)
 		r.auth = append(r.auth, req.Header.Get("Authorization"))
-		status := r.status
+		status, onRequest := r.status, r.onRequest
 		r.mu.Unlock()
+		if onRequest != nil {
+			onRequest(req.URL.Path)
+		}
 		if status != 0 {
 			w.WriteHeader(status)
 			return
@@ -66,8 +72,14 @@ func (r *testRegistry) ref(s string) pack.Reference {
 // publishes it as namespace/name:tag.
 func (r *testRegistry) publish(nameTag, body string, port int) {
 	r.t.Helper()
+	r.publishPack(nameTag, body, port, "description: test pack\n")
+}
+
+// publishPack is publish with the pack.yaml given.
+func (r *testRegistry) publishPack(nameTag, body string, port int, packYAML string) {
+	r.t.Helper()
 	dir := r.t.TempDir()
-	writeFile(r.t, filepath.Join(dir, "pack.yaml"), "description: test pack\n")
+	writeFile(r.t, filepath.Join(dir, "pack.yaml"), packYAML)
 	writeFile(r.t, filepath.Join(dir, "mockly.yaml"), fmt.Sprintf(`
 protocols:
   http:
@@ -307,7 +319,7 @@ func TestFrozenFetchesMissingCacheAndVerifiesManifest(t *testing.T) {
 	}
 	writeFile(t, mpath, strings.Replace(string(data), "8080", "8181", 1))
 	_, _, err = installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
-	if err == nil || !strings.Contains(err.Error(), "integrity mismatch") {
+	if err == nil || !strings.Contains(err.Error(), "changed on the registry") || !strings.Contains(err.Error(), "manifest.json") {
 		t.Fatalf("tampered manifest: err = %v", err)
 	}
 }
@@ -408,7 +420,7 @@ func TestTokenFromEnvIsSentAsBearer(t *testing.T) {
 }
 
 func TestTokenEnvVarAndBaseURL(t *testing.T) {
-	if got := pack.TokenEnvVar("mockly-registry.acme.internal:5000"); got != "MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL_5000" {
+	if got := pack.TokenEnvVar("mockly-registry.acme.internal:5000"); got != "MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL___5000" {
 		t.Fatalf("TokenEnvVar = %s", got)
 	}
 	for host, want := range map[string]string{
@@ -547,7 +559,7 @@ func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
 	pinned := *lock.Find(reg.host + "/team/api")
 
 	reg.republish("team/api:1.0.0", "replaced", 8080)
-	replaced, err := os.ReadFile(reg.versionFile("team/api:1.0.0", pack.TarballName))
+	replacedManifest, err := os.ReadFile(reg.versionFile("team/api:1.0.0", "manifest.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +570,8 @@ func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: accepted different content for a locked version", name)
 		}
-		for _, want := range []string{reg.host + "/team/api:1.0.0", "changed on the registry", pinned.Integrity, pack.DigestBytes(replaced)} {
+		for _, want := range []string{reg.host + "/team/api:1.0.0", "changed on the registry", "manifest.json",
+			pinned.ManifestIntegrity, pack.DigestBytes(replacedManifest), "delete this pack's entry from mockly.lock"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: error does not mention %q: %v", name, want, err)
 			}
@@ -571,6 +584,14 @@ func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
 	// An edited tag that re-resolves to the version already pinned.
 	check("locked, edited tag", specs(reg.ref("team/api:~1.0.0")), pack.InstallOptions{})
 	check("locked, edited to exact", specs(reg.ref("team/api:1.0.0")), pack.InstallOptions{})
+	// The pack is still in the cache from the first install, so a plain or
+	// frozen run doesn't ask the registry at all. On a machine with an
+	// empty cache it does, and must say the same thing.
+	warm := os.Getenv("MOCKLY_CACHE_DIR")
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	check("locked, cold cache", sp, pack.InstallOptions{})
+	check("frozen, cold cache", sp, pack.InstallOptions{Mode: pack.ModeFrozen})
+	t.Setenv("MOCKLY_CACHE_DIR", warm)
 
 	// Moving to a genuinely new version is still fine.
 	reg.publish("team/api:1.1.0", "newer", 8080)

@@ -45,19 +45,65 @@ type Reference struct {
 	MockID string
 }
 
+// Length caps of the reference grammar. Each part ends up as a path segment
+// on a registry's disk and in the local build store, where a name longer
+// than the filesystem allows would otherwise surface as an I/O error
+// (ENAMETOOLONG) instead of an invalid reference. 128 is Docker's limit for
+// a tag, and far more than a readable name or version needs.
+const (
+	maxSegmentLen = 128 // a namespace or a name
+	maxTagLen     = 128 // a tag as written, including a ^ or ~ range prefix
+)
+
+// cappedRegexp is a regexp that additionally refuses strings longer than max
+// bytes. Every use of the grammar gets the length cap by construction.
+type cappedRegexp struct {
+	re  *regexp.Regexp
+	max int
+}
+
+func (c cappedRegexp) MatchString(s string) bool {
+	return len(s) <= c.max && c.re.MatchString(s)
+}
+
 var (
 	// segmentRe validates a namespace or name segment: lowercase alphanumeric
-	// runs separated by single ., _ or - (the Docker repository grammar).
-	segmentRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	// runs separated by single ., _ or - (the Docker repository grammar), at
+	// most maxSegmentLen long.
+	segmentRe = cappedRegexp{regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`), maxSegmentLen}
 	// hostnameRe validates a registry hostname: dot-separated labels of
 	// letters, digits and inner hyphens (the Docker domain grammar).
 	hostnameRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
-	// semverRe is the official semver.org 2.0.0 grammar (MAJOR.MINOR.PATCH
-	// with optional -prerelease and +build).
-	semverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
-		`(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?` +
-		`(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
+	// semverRe is the grammar of a pack version: semver.org 2.0.0
+	// MAJOR.MINOR.PATCH with an optional -prerelease, at most maxTagLen
+	// long, with two restrictions.
+	//
+	// No build metadata ("+build"). Semver says two versions differing only
+	// in build metadata have the same precedence, so "1.0.0" and
+	// "1.0.0+aaa" would be two tags — two directories on a registry, two
+	// different tarballs — that every range and "latest" has to treat as one
+	// version, and which of them a client got would be an accident of
+	// ordering. A pack version is its tag: one spelling per version.
+	//
+	// Bounded numbers. MAJOR, MINOR and PATCH have at most 9 digits and a
+	// numeric prerelease identifier at most 18, so every number fits an
+	// int64 (and the first three an int32) in any implementation; semver
+	// itself puts no bound on them, and "99999999999999999999.0.0" compares
+	// differently depending on who parses it. As in semver, numbers have no
+	// leading zeros.
+	semverRe = cappedRegexp{regexp.MustCompile(`^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})` +
+		`(?:-((?:0|[1-9]\d{0,17}|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d{0,17}|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$`), maxTagLen}
 )
+
+// truncateForError shortens an over-long (rejected) part of a reference so
+// an error message quoting it stays readable.
+func truncateForError(s string) string {
+	const keep = 64
+	if len(s) <= keep {
+		return s
+	}
+	return fmt.Sprintf("%s… (%d characters)", s[:keep], len(s))
+}
 
 // defaultHost returns the host used for references with no host segment.
 func defaultHost() string {
@@ -115,8 +161,23 @@ func validateHost(host string) error {
 	return nil
 }
 
-// isSemver reports whether s is a valid semver 2.0.0 version.
+// isSemver reports whether s is a valid pack version (see semverRe): what a
+// published tag, a lock's resolved_tag and the base of a range must be.
 func isSemver(s string) bool { return semverRe.MatchString(s) }
+
+var tenDigitsRe = regexp.MustCompile(`\d{10}`)
+
+// tagProblem says what is wrong with a version that isSemver refuses, for
+// the two cases that deserve more than "invalid".
+func tagProblem(version string) string {
+	switch {
+	case strings.Contains(version, "+"):
+		return "build metadata (\"+...\") is not allowed in a pack version: versions differing only in build metadata would be the same version"
+	case tenDigitsRe.MatchString(strings.SplitN(version, "-", 2)[0]):
+		return "a version number may have at most 9 digits"
+	}
+	return ""
+}
 
 // ParseReference parses a Docker/OCI-style pack reference. A missing host is
 // filled from defaultHost(); a missing tag is left empty (meaning latest).
@@ -168,6 +229,11 @@ func ParseReference(s string) (Reference, error) {
 		}
 	}
 
+	for what, seg := range map[string]string{"namespace": namespace, "name": name} {
+		if len(seg) > maxSegmentLen {
+			return Reference{}, fmt.Errorf("pack: %s %q is %d characters long, over the limit of %d", what, truncateForError(seg), len(seg), maxSegmentLen)
+		}
+	}
 	if !segmentRe.MatchString(namespace) {
 		return Reference{}, fmt.Errorf("pack: invalid namespace %q in reference %q", namespace, s)
 	}
@@ -182,20 +248,35 @@ func ParseReference(s string) (Reference, error) {
 	return ref, nil
 }
 
+// RefHasHost reports whether a reference string names its registry host
+// itself, as opposed to leaving it to the default.
+func RefHasHost(s string) bool {
+	return isHostSegment(strings.Split(strings.TrimSpace(s), "/")[0])
+}
+
 // validateTag checks an as-written tag: empty/latest are fine; a ^/~ prefix
 // marks a range whose remainder must be semver; anything else must be an exact
 // semver version. Range resolution against a registry index happens later.
 func validateTag(tag, orig string) error {
+	if len(tag) > maxTagLen {
+		return fmt.Errorf("pack: tag %q is %d characters long, over the limit of %d", truncateForError(tag), len(tag), maxTagLen)
+	}
 	switch {
 	case tag == "" || tag == LatestTag:
 		return nil
 	case strings.HasPrefix(tag, "^"), strings.HasPrefix(tag, "~"):
 		if base := tag[1:]; !isSemver(base) {
+			if why := tagProblem(base); why != "" {
+				return fmt.Errorf("pack: invalid range tag %q in reference %q: %s", tag, orig, why)
+			}
 			return fmt.Errorf("pack: invalid range tag %q in reference %q (expected %c<major.minor.patch>)", tag, orig, tag[0])
 		}
 		return nil
 	default:
 		if !isSemver(tag) {
+			if why := tagProblem(tag); why != "" {
+				return fmt.Errorf("pack: invalid tag %q in reference %q: %s", tag, orig, why)
+			}
 			return fmt.Errorf("pack: invalid tag %q in reference %q (expected exact semver, ^range or ~range)", tag, orig)
 		}
 		return nil

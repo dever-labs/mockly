@@ -7,6 +7,7 @@ import {
 import type { Scenario } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { PackBadge } from '../components/PackBadge'
 
 const emptyScenario = (): Omit<Scenario, 'id'> => ({
   name: 'new-scenario',
@@ -63,9 +64,11 @@ export function ScenariosPage() {
 
       <div className="space-y-2 mt-4">
         {scenarios.map((sc) => {
-          const isActive = active.has(sc.id)
+          // In the active list a pack's scenario is "<source>/<id>".
+          const qualified = sc.source ? `${sc.source}/${sc.id}` : sc.id
+          const isActive = active.has(qualified)
           return (
-            <div key={sc.id} className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
+            <div key={`${sc.source ?? ''}|${sc.id}`} className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
               <div className="flex items-center gap-3">
                 <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${isActive ? 'text-green-400 bg-green-900/30' : 'text-zinc-500 bg-zinc-800'}`}>
                   {isActive ? 'active' : 'inactive'}
@@ -75,12 +78,19 @@ export function ScenariosPage() {
                 <span className="flex-1" />
                 <span className="text-xs text-zinc-500">{sc.patches?.length ?? 0} patches</span>
                 {isActive ? (
-                  <Button size="sm" variant="danger" onClick={() => deactivate.mutate(sc.id)}>Deactivate</Button>
+                  <Button size="sm" variant="danger" onClick={() => deactivate.mutate(sc)}>Deactivate</Button>
                 ) : (
-                  <Button size="sm" onClick={() => activate.mutate(sc.id)}>Activate</Button>
+                  <Button size="sm" onClick={() => activate.mutate(sc)}>Activate</Button>
                 )}
-                <Button size="sm" variant="ghost" onClick={() => setEditing(sc)}>Edit</Button>
-                <Button size="sm" variant="danger" onClick={() => remove.mutate(sc.id)}>✕</Button>
+                {/* A pack's scenario can be switched on and off, not changed. */}
+                {sc.source ? (
+                  <PackBadge source={sc.source} />
+                ) : (
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => setEditing(sc)}>Edit</Button>
+                    <Button size="sm" variant="danger" onClick={() => remove.mutate(sc.id)}>✕</Button>
+                  </>
+                )}
               </div>
               {sc.description && <p className="text-xs text-zinc-500 mt-2">{sc.description}</p>}
             </div>

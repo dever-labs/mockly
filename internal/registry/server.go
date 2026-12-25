@@ -13,9 +13,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/dever-labs/mockly/internal/pack"
@@ -30,11 +33,6 @@ const (
 	// the storage directory so nothing depends on a writable /tmp, and is
 	// emptied at startup.
 	stagingDirName = "_staging"
-	// transferIdleTimeout is how long an upload may go without delivering a
-	// byte before it is abandoned. Uploads have no total time limit.
-	transferIdleTimeout = 60 * time.Second
-	// readyCacheFor is how long one storage write probe answers /readyz.
-	readyCacheFor = time.Second
 )
 
 // Server is a pack registry. Create one with New and release it with Close
@@ -47,16 +45,29 @@ type Server struct {
 	log     *slog.Logger
 	now     func() time.Time
 	metrics *metrics
-	lock    *pack.FileLock
+	// lock is the storage lock. It is nil only for a server that started on
+	// storage it could not write (a full or read-only volume): such a
+	// server serves reads and never writes.
+	lock  *pack.FileLock
+	rules timings
 
-	// mu serialises everything that changes what the storage directory
-	// holds: publishes, mirror imports and origin markers. It is also what
-	// bounds memory: a pack is only ever read into memory to be validated
-	// while holding it, so one at a time.
-	mu sync.Mutex
+	// packs serialises everything that changes what is stored for one pack
+	// name — a publish, a mirror import, an origin marker — per pack: two
+	// packs never wait for each other. Nothing holds a tarball in memory
+	// (uploads and pulls are validated as streams from the staging
+	// directory), so no global lock is needed to bound memory either.
+	packs keyedMutex
 
 	summaries summaryCache
-	ready     readyProbe
+	usage     usage
+	probe     storageProbe
+	slots     uploadSlots
+	receiving receiving
+	listener  atomic.Pointer[limitListener]
+	// spaceReserved is the bytes the uploads in flight may still write to
+	// the volume (their declared sizes), counted against min_free_bytes
+	// when another upload asks to start.
+	spaceReserved atomic.Int64
 
 	// ctx ends when the server is closed; background work (mirror pulls)
 	// derives from it and is waited for.
@@ -66,9 +77,14 @@ type Server struct {
 	closeOnce sync.Once
 }
 
-// New validates cfg, takes exclusive ownership of the storage directory and
-// returns a Server. It fails if another registry process holds the storage
-// or the directory can't be written. A nil logger discards logs.
+// New validates cfg, takes exclusive ownership of the storage directory,
+// repairs what a crashed predecessor left behind and returns a Server. It
+// fails if another registry process holds the storage, or if the directory
+// can't be written because of how it is set up (wrong owner, wrong path).
+// A volume that is full or mounted read-only is different: the server
+// starts, logs the fact at error level, serves reads and refuses publishes
+// — an outage of publishing must not become an outage of fetching. A nil
+// logger discards logs.
 func New(cfg Config, log *slog.Logger) (*Server, error) {
 	tokens, err := cfg.validate()
 	if err != nil {
@@ -82,8 +98,22 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, fmt.Errorf("registry: storage: %w", err)
 	}
 	cfg.Storage = storage
+	readOnly := func(what string, err error) bool {
+		if !storageUnusable(err) {
+			return false
+		}
+		if probeReadable(storage) != nil {
+			return false
+		}
+		log.Error("storage can't be written: serving reads only, every publish will be refused", "storage", storage, "while", what, "err", err)
+		return true
+	}
+	degraded := false
 	if err := os.MkdirAll(storage, 0o755); err != nil { //nolint:gosec // served publicly by design
-		return nil, fmt.Errorf("registry: creating storage: %w", err)
+		if !readOnly("creating it", err) {
+			return nil, fmt.Errorf("registry: creating storage: %w", err)
+		}
+		degraded = true
 	}
 
 	// Two processes on one storage directory (a second replica on the same
@@ -91,10 +121,12 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	// rewrites and lose versions. Fail loudly instead.
 	lockPath := filepath.Join(storage, lockFileName)
 	lock, err := pack.TryLockFile(lockPath)
-	if errors.Is(err, pack.ErrLocked) {
+	switch {
+	case errors.Is(err, pack.ErrLocked):
 		return nil, fmt.Errorf("registry: storage %s is in use by another registry process (it holds %s); only one may run per storage directory", storage, lockPath)
-	}
-	if err != nil {
+	case err != nil && readOnly("taking the storage lock", err):
+		lock, degraded = nil, true
+	case err != nil:
 		return nil, fmt.Errorf("registry: storage %s is not writable: %w", storage, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -108,38 +140,103 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		ctx:     ctx,
 		cancel:  cancel,
 		metrics: newMetrics(),
+		rules: timings{
+			idle:       transferIdleTimeout,
+			rateWindow: transferRateWindow,
+			minRate:    cfg.minTransferRate(),
+			maxUpload:  cfg.maxUploadDuration(),
+			bodyWait:   readHeaderTimeout,
+		},
+		slots: uploadSlots{max: cfg.maxUploads(), perToken: cfg.maxUploadsPerToken()},
+		usage: usage{maxTotal: int64(cfg.MaxStorageBytes), maxPerNS: int64(cfg.MaxNamespaceBytes)},
 	}
-	s.metrics.watchReadiness(s.storageWritable)
-	if err := s.prepareStorage(); err != nil {
+	if lock != nil {
+		if err := s.prepareStorage(); err != nil {
+			if !readOnly("preparing it", err) {
+				s.Close()
+				return nil, err
+			}
+			degraded = true
+		}
+	}
+	if err := s.summaries.load(s.layout); err != nil {
 		s.Close()
-		return nil, err
+		return nil, fmt.Errorf("registry: listing stored packs: %w", err)
 	}
+	if err := s.usage.load(storage); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("registry: measuring stored packs: %w", err)
+	}
+	s.metrics.watchServer(s)
 	if cfg.Upstream != nil {
 		s.mirror = newMirror(s, *cfg.Upstream)
+	}
+	if st := s.storageStatus(); !degraded && st.lowSpace {
+		log.Error("storage is below min_free_bytes: publishes will be refused until space is freed",
+			"storage", storage, "free_bytes", st.free, "min_free_bytes", cfg.minFreeBytes())
 	}
 	return s, nil
 }
 
-// prepareStorage records the lock holder, proves the directory is writable
-// and resets the staging directory. The server already holds the lock, so
-// anything in staging was left by a process that is gone.
+// prepareStorage records the lock holder, resets the staging directory,
+// proves the directory is writable and repairs the stored packs. The server
+// already holds the lock, so anything in staging — and any temporary file
+// anywhere — was left by a process that is gone.
 func (s *Server) prepareStorage() error {
 	if f := s.lock.File(); f != nil {
 		if err := f.Truncate(0); err == nil {
 			_, _ = f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
 		}
 	}
-	if err := probeWritable(s.cfg.Storage); err != nil {
-		return fmt.Errorf("registry: storage %s is not writable: %w", s.cfg.Storage, err)
-	}
+	removeStaleProbes(s.cfg.Storage)
+	// Clearing comes first: on a volume that filled up, it is what frees
+	// the space the rest needs.
 	staging := s.stagingDir()
 	if err := os.RemoveAll(staging); err != nil {
 		return fmt.Errorf("registry: clearing %s: %w", staging, err)
 	}
-	if err := os.Mkdir(staging, 0o700); err != nil {
-		return fmt.Errorf("registry: creating %s: %w", staging, err)
+	if n, err := s.layout.CleanTemps(); err != nil {
+		s.log.Warn("removing leftover temporary files", "err", err)
+	} else if n > 0 {
+		s.log.Info("removed leftover temporary files", "count", n)
 	}
-	return nil
+	var failed error
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		failed = fmt.Errorf("registry: creating %s: %w", staging, err)
+	} else if err := probeWritable(s.cfg.Storage); err != nil {
+		failed = fmt.Errorf("registry: storage %s is not writable: %w", s.cfg.Storage, err)
+	}
+	// Every pack's index is made to agree with its version directories, so
+	// reads are repaired too and not only the next publish to each pack.
+	// (Also on a volume that can't be written: the report is still worth
+	// having, and each pack that can't be repaired is logged.)
+	reports, err := s.layout.ReconcileAll()
+	if err != nil {
+		s.log.Error("reconciling storage", "err", err)
+	}
+	for i := range reports {
+		s.logReconciled(&reports[i])
+	}
+	return failed
+}
+
+// logReconciled reports what a reconcile of one pack found: at error level
+// when versions the index lists are missing from disk (they resolve but
+// can't be downloaded until they are published again) or when the index
+// stated another digest than a version's tarball has (it was corrected:
+// clients that pinned the index's digest now get a mismatch — the storage
+// was changed behind the registry's back), at warn level when something
+// else had to be repaired.
+func (s *Server) logReconciled(r *pack.ReconcileReport) {
+	if !r.Notable() {
+		return
+	}
+	level := slog.LevelWarn
+	if len(r.Missing) > 0 || len(r.Corrected) > 0 {
+		level = slog.LevelError
+	}
+	s.log.Log(s.ctx, level, "reconciled pack", "pack", r.Pack, "report", r.String(),
+		"indexed", len(r.Added), "missing", len(r.Missing), "corrected", len(r.Corrected), "incomplete", len(r.Incomplete), "index_rewritten", r.Rewritten)
 }
 
 func (s *Server) stagingDir() string { return filepath.Join(s.cfg.Storage, stagingDirName) }
@@ -150,6 +247,9 @@ func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		s.cancel()
 		s.bg.Wait()
+		if s.lock == nil {
+			return
+		}
 		if err := s.lock.Unlock(); err != nil {
 			s.log.Warn("releasing the storage lock", "err", err)
 		}
@@ -161,7 +261,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
-	if s.cfg.MetricsListen == "" {
+	if s.cfg.metricsOnMain() {
 		mux.Handle("GET /metrics", s.MetricsHandler())
 	}
 	mux.HandleFunc("GET /v1/packs/{namespace}/{name}/index.json", s.readable(s.handleIndex))
@@ -172,14 +272,25 @@ func (s *Server) Handler() http.Handler {
 	return s.instrument(mux)
 }
 
+// OpsHandler returns what the separate metrics listener serves: /metrics,
+// and the same /healthz and /readyz as the main listener, so probes and
+// scrapes can use a port that isn't exposed with the registry and isn't
+// subject to its connection cap.
+func (s *Server) OpsHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", s.MetricsHandler())
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /readyz", s.handleReady)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	})
+}
+
 // Run listens on the configured address and serves until ctx is cancelled,
 // then shuts down gracefully.
 func (s *Server) Run(ctx context.Context) error {
-	addr := s.cfg.Listen
-	if addr == "" {
-		addr = DefaultListen
-	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp", s.cfg.listenAddr())
 	if err != nil {
 		s.Close()
 		return err
@@ -187,51 +298,74 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.Serve(ctx, ln)
 }
 
-// Serve serves on ln (and on metrics_listen, when configured) until ctx is
-// cancelled, then stops accepting connections and gives in-flight requests
-// the shutdown grace period to finish. A clean drain returns nil; an error
-// means the server failed, or requests were still running when the grace
-// period ended. Serve closes the Server before returning.
+// Serve serves on ln (and on metrics_listen, when it is an address) until
+// ctx is cancelled, then shuts down:
+//
+//   - nothing new is accepted, and idle connections are closed;
+//   - uploads being received are cut off at once and answered 503 with
+//     Retry-After — publishing is idempotent, the client retries, and one
+//     slow upload must not hold every rollout for the whole grace period;
+//     an upload that is already in and being stored is finished;
+//   - mirror pulls in progress are cancelled (the next request for the
+//     version starts one again);
+//   - downloads in progress get shutdown_grace to finish, after which their
+//     connections are closed, with a warning in the log.
+//
+// A shutdown is not an error: Serve returns nil once it is done, however it
+// went. It returns an error only if a listener failed. Serve closes the
+// Server before returning.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer s.Close()
 	// net/http's own complaints (TLS handshake failures and the like) go
 	// through the same logger, in the same format, as everything else.
 	errorLog := slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)
+	limited := &limitListener{Listener: ln, max: int64(s.cfg.maxConnections()), rejected: s.metrics.connRejected.Inc}
+	s.listener.Store(limited)
 	srv := &http.Server{
 		Handler: s.Handler(),
-		// Headers must arrive promptly; bodies (uploads) are instead held to
-		// an idle timeout by handlePublish, so a large pack on a slow link
-		// isn't cut off by a fixed limit.
-		ReadHeaderTimeout: 10 * time.Second,
-		WriteTimeout:      30 * time.Minute,
-		IdleTimeout:       2 * time.Minute,
+		// Headers must arrive promptly. Bodies and responses have no fixed
+		// time limit — a large pack on a slow link is fine — and are held
+		// to the transfer rules instead: see statusWriter (responses) and
+		// uploadBody (uploads).
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       keepAliveTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          errorLog,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, c)
+		},
 	}
 	servers := []*http.Server{srv}
 	errc := make(chan error, 2)
 	go func() {
 		if s.cfg.TLS != nil {
-			errc <- srv.ServeTLS(ln, s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
+			errc <- srv.ServeTLS(limited, s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
 		} else {
-			errc <- srv.Serve(ln)
+			errc <- srv.Serve(limited)
 		}
 	}()
 	metricsAddr := ""
-	if s.cfg.MetricsListen != "" {
-		mln, err := net.Listen("tcp", s.cfg.MetricsListen)
+	if addr := s.cfg.metricsAddr(); addr != "" {
+		mln, err := net.Listen("tcp", addr)
 		if err != nil {
 			srv.Close() //nolint:errcheck,gosec // already failing
 			return fmt.Errorf("registry: metrics_listen: %w", err)
 		}
 		metricsAddr = mln.Addr().String()
-		mux := http.NewServeMux()
-		mux.Handle("GET /metrics", s.MetricsHandler())
-		msrv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: time.Minute, ErrorLog: errorLog}
+		msrv := &http.Server{
+			Handler: s.OpsHandler(), ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: time.Minute,
+			WriteTimeout: time.Minute, IdleTimeout: keepAliveTimeout, MaxHeaderBytes: maxHeaderBytes, ErrorLog: errorLog,
+		}
 		servers = append(servers, msrv)
 		go func() { errc <- msrv.Serve(mln) }()
 	}
-	s.log.Info("registry listening", "addr", ln.Addr().String(), "metrics_addr", metricsAddr, "storage", s.cfg.Storage,
-		"mirror_of", s.upstreamURL(), "private", s.cfg.Private, "tls", s.cfg.TLS != nil, "tokens", len(s.tokens))
+	metricsOn := metricsAddr
+	if s.cfg.metricsOnMain() {
+		metricsOn = MetricsOnMain
+	}
+	s.log.Info("registry listening", "addr", ln.Addr().String(), "metrics_addr", metricsAddr, "metrics", metricsOn, "storage", s.cfg.Storage,
+		"mirror_of", s.upstreamURL(), "private", s.cfg.Private, "tls", s.cfg.TLS != nil, "tokens", len(s.tokens),
+		"max_connections", s.cfg.maxConnections(), "max_concurrent_uploads", s.cfg.maxUploads())
 
 	select {
 	case err := <-errc:
@@ -242,26 +376,33 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	case <-ctx.Done():
 	}
 
-	grace := s.cfg.ShutdownGrace
-	if grace == 0 {
-		grace = DefaultShutdownGrace
-	}
-	s.log.Info("shutting down", "grace", grace.String())
+	grace := s.cfg.shutdownGrace()
+	interrupted := s.receiving.shutdown()
+	s.log.Info("shutting down", "grace", grace.String(), "uploads_interrupted", interrupted)
+	// Mirror pulls and upstream lookups stop now; requests waiting on them
+	// are answered at once.
+	s.cancel()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
-	var failed error
+	var wg sync.WaitGroup
+	var cut atomic.Bool
 	for _, sv := range servers {
-		if err := sv.Shutdown(shutdownCtx); err != nil {
-			sv.Close() //nolint:errcheck,gosec // the grace period is over
-			if failed == nil {
-				failed = fmt.Errorf("registry: shutdown: requests were still in flight after the %s grace period: %w", grace, err)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := sv.Shutdown(shutdownCtx); err != nil {
+				cut.Store(true)
+				sv.Close() //nolint:errcheck,gosec // the grace period is over
 			}
-		}
+		}()
 	}
-	if failed == nil {
-		s.log.Info("shutdown complete")
+	wg.Wait()
+	if cut.Load() {
+		// A rollout is not an error: whoever was still downloading retries.
+		s.log.Warn("shutdown: closed the connections still open after the grace period", "grace", grace.String())
 	}
-	return failed
+	s.log.Info("shutdown complete")
+	return nil
 }
 
 func (s *Server) upstreamURL() string {
@@ -371,9 +512,56 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Serve the stored file itself: byte-for-byte what a static host
-	// pointed at the same storage would serve.
-	s.serveFile(w, r, s.layout.VersionFile(ref, "", ""), "application/json")
+	s.serveLocalIndex(w, r, ref)
+}
+
+// serveLocalIndex serves a pack's stored index.json itself: byte-for-byte
+// what a static host pointed at the same storage would serve. An index that
+// is visibly damaged — empty, or not one JSON object from its first byte to
+// its last (a truncated write) — is reconciled from the version directories
+// first, so a damaged file costs one repair instead of failing every read
+// until the next publish or restart.
+func (s *Server) serveLocalIndex(w http.ResponseWriter, r *http.Request, ref pack.Reference) {
+	p := s.layout.VersionFile(ref, "", "")
+	if s.lock != nil && indexLooksDamaged(p) {
+		unlock := s.packs.lock(ref.Repository())
+		report, err := s.layout.Reconcile(ref.Namespace, ref.Name)
+		if err != nil {
+			s.log.Error("reconciling a damaged index", "pack", ref.Repository(), "err", err)
+		} else {
+			s.logReconciled(report)
+			s.summaries.refresh(s.layout, ref)
+		}
+		unlock()
+	}
+	s.serveFile(w, r, p, "application/json")
+}
+
+// indexLooksDamaged reports whether the index.json at p exists and is not,
+// at a glance, a JSON object: it costs two one-byte reads, not a parse.
+func indexLooksDamaged(p string) bool {
+	f, err := os.Open(p) //nolint:gosec // p is built from grammar-validated segments under storage
+	if err != nil {
+		return false // missing is not damaged: there is no such pack
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if fi.Size() < 2 {
+		return true
+	}
+	var first [1]byte
+	if _, err := f.ReadAt(first[:], 0); err != nil || first[0] != '{' {
+		return true
+	}
+	// The last byte that isn't whitespace, within the final few.
+	tail := make([]byte, min(fi.Size(), 16))
+	if _, err := f.ReadAt(tail, fi.Size()-int64(len(tail))); err != nil {
+		return true
+	}
+	return !strings.HasSuffix(strings.TrimRight(string(tail), " \t\r\n"), "}")
 }
 
 var versionFiles = map[string]string{
@@ -425,6 +613,16 @@ func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
 		case status == http.StatusOK, status == http.StatusNotFound:
 			writeError(w, http.StatusNotFound, "no such version")
 			return
+		case status == http.StatusTooManyRequests:
+			throttled(w)
+			return
+		case status == http.StatusInsufficientStorage:
+			writeError(w, status, "the registry can't store this version right now (its storage is full or not writable)")
+			return
+		case status == http.StatusServiceUnavailable:
+			w.Header().Set("Retry-After", retryAfterBusy)
+			writeError(w, status, "the request was cancelled; try again")
+			return
 		default:
 			// The cause (and the upstream's address) is in the server log.
 			writeError(w, status, "the upstream registry is unavailable; try again later")
@@ -437,12 +635,17 @@ func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
+	if file == pack.TarballName {
+		// A download, never something to render: the name is built from
+		// grammar-validated segments ([a-z0-9._-] and a semver tag).
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-%s.tar.gz"`, ref.Namespace, ref.Name, ref.Tag))
+	}
 	s.serveFile(w, r, s.layout.VersionFile(ref, ref.Tag, file), contentType)
 }
 
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p, contentType string) {
 	f, err := os.Open(p) //nolint:gosec // p is built from grammar-validated segments under storage
-	if errors.Is(err, os.ErrNotExist) {
+	if notThere(err) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -456,8 +659,22 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p, contentTyp
 		s.internalError(w, "stat "+filepath.Base(p), err)
 		return
 	}
+	if !fi.Mode().IsRegular() {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
 	w.Header().Set("Content-Type", contentType)
 	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+// notThere reports whether err from opening a path means nothing can exist
+// under that name: it doesn't exist, a parent is not a directory, or the
+// name is longer than the filesystem allows. (The reference grammar caps
+// segments well below any filesystem's limit; this is the safety net that
+// keeps a name the grammar lets through from becoming a 500 and an error
+// log line per anonymous request.)
+func notThere(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // ── search ──────────────────────────────────────────────────────────────
@@ -465,77 +682,26 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p, contentTyp
 // SearchResponse is the body of GET /v1/search. Total counts every match;
 // Results is the page selected by the offset and limit parameters.
 type SearchResponse struct {
-	Results []pack.PackSummary `json:"results"`
-	Total   int                `json:"total"`
+	Results []pack.IndexSummary `json:"results"`
+	Total   int                 `json:"total"`
 }
 
 const (
 	defaultSearchLimit = 50
 	maxSearchLimit     = 200
+	// maxSearchQuery and maxSearchTerms bound the work one (anonymous)
+	// search can ask for: every term is matched against every pack.
+	maxSearchQuery = 256
+	maxSearchTerms = 8
 )
-
-// summaryCache holds every stored pack's search entry in memory, so a search
-// doesn't re-read the storage directory. Publishes and mirror imports
-// invalidate it; the next search rebuilds it. Nothing else writes the
-// storage directory while the server holds its lock.
-type summaryCache struct {
-	mu    sync.Mutex
-	gen   uint64 // bumped by every invalidation
-	valid bool
-	items []searchItem
-}
-
-type searchItem struct {
-	summary pack.PackSummary
-	hay     string // lower-cased text the query terms are matched against
-}
-
-func (c *summaryCache) invalidate() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.gen++
-	c.valid = false
-}
-
-// packSummaries returns the cached search entries, rebuilding them from
-// storage if a publish or import happened since they were built.
-func (s *Server) packSummaries() ([]searchItem, error) {
-	c := &s.summaries
-	c.mu.Lock()
-	if c.valid {
-		items := c.items
-		c.mu.Unlock()
-		return items, nil
-	}
-	gen := c.gen
-	c.mu.Unlock()
-
-	all, err := s.layout.Summaries()
-	if err != nil {
-		return nil, err
-	}
-	items := make([]searchItem, len(all))
-	for i, p := range all {
-		fields := append(append([]string{p.Name, p.Description, p.Owner}, p.Tags...), p.Protocols...)
-		items[i] = searchItem{summary: p, hay: strings.ToLower(strings.Join(fields, " "))}
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// A write that landed while storage was being read may or may not be in
-	// items; leave the cache invalid so the next search reads again.
-	if c.gen == gen {
-		c.items, c.valid = items, true
-	}
-	return items, nil
-}
 
 // handleSearch matches every whitespace-separated term of q (case-
 // insensitively) against each pack's name, description, owner, tags and
-// protocols. An empty q lists everything. Results are sorted by name and
+// protocols. An empty q lists everything. q may be at most 256 bytes and
+// eight distinct terms (400 beyond that). Results are sorted by name and
 // paged with offset (default 0) and limit (default 50, at most 200). A
 // mirror searches what it has stored (its own publishes plus mirrored
-// versions), not the upstream.
+// versions), not the upstream. Searches are answered from memory.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, offset := defaultSearchLimit, 0
@@ -555,15 +721,24 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		offset = n
 	}
-	terms := strings.Fields(strings.ToLower(q.Get("q")))
-
-	all, err := s.packSummaries()
-	if err != nil {
-		s.internalError(w, "listing packs", err)
+	query := q.Get("q")
+	if len(query) > maxSearchQuery {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("q must be at most %d bytes", maxSearchQuery))
 		return
 	}
-	resp := SearchResponse{Results: []pack.PackSummary{}}
-	for _, item := range all {
+	var terms []string
+	for _, term := range strings.Fields(strings.ToLower(query)) {
+		if !slices.Contains(terms, term) {
+			terms = append(terms, term)
+		}
+	}
+	if len(terms) > maxSearchTerms {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("q must have at most %d terms", maxSearchTerms))
+		return
+	}
+
+	resp := SearchResponse{Results: []pack.IndexSummary{}}
+	for _, item := range s.summaries.all() {
 		if !matches(item.hay, terms) {
 			continue
 		}
@@ -605,18 +780,4 @@ func unauthorized(w http.ResponseWriter, msg string) {
 func (s *Server) internalError(w http.ResponseWriter, what string, err error) {
 	s.log.Error(what, "err", err)
 	writeError(w, http.StatusInternalServerError, "internal error")
-}
-
-// probeWritable proves dir can be written by creating and removing a file.
-func probeWritable(dir string) error {
-	f, err := os.CreateTemp(dir, ".write-probe-*")
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	if err := f.Close(); err != nil {
-		os.Remove(name) //nolint:errcheck,gosec // already failing
-		return err
-	}
-	return os.Remove(name)
 }

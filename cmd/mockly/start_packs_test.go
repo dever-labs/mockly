@@ -15,9 +15,27 @@ import (
 )
 
 // start loads the fixture's effective config the way `mockly start` does.
+// The project is closed when the test ends.
 func (f *packFixture) start(opts pack.InstallOptions) (*config.Config, error) {
 	f.t.Helper()
-	return loadEffectiveConfig(context.Background(), f.cfgPath, opts)
+	proj, err := loadEffectiveProject(context.Background(), f.cfgPath, opts)
+	if err != nil {
+		return nil, err
+	}
+	f.t.Cleanup(func() { proj.Close() }) //nolint:errcheck,gosec // test
+	return proj.cfg, nil
+}
+
+// loadEffectiveConfig is loadEffectiveProject for tests that only look at
+// the config: the project is closed before it returns, so the pack files of
+// a --frozen-lockfile load are gone by then.
+func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOptions) (*config.Config, error) {
+	proj, err := loadEffectiveProject(ctx, path, opts)
+	if err != nil {
+		return nil, err
+	}
+	proj.Close() //nolint:errcheck,gosec // test
+	return proj.cfg, nil
 }
 
 func (f *packFixture) mustStart(opts pack.InstallOptions) *config.Config {
@@ -72,7 +90,9 @@ func TestWarmStartLeavesLockUntouched(t *testing.T) {
 
 // TestStartFromReadOnlyConfigDir: a read-only config directory (a ":ro"
 // Docker mount) must not stop a start whose lock is current — but a lock
-// that needs updating and can't be written is still an error.
+// that needs updating and can't be written is still an error. (A writable
+// mockly.lock in a read-only directory is overwritten in place, so the lock
+// file itself is made read-only too.)
 func TestStartFromReadOnlyConfigDir(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
@@ -100,6 +120,9 @@ func TestStartFromReadOnlyConfigDir(t *testing.T) {
 	// Editing the tag makes the lock stale: it has to be rewritten.
 	readOnly(false)
 	writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/api:1.0.0\n")
+	if err := os.Chmod(f.lockPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
 	readOnly(true)
 	if _, err := f.start(pack.InstallOptions{}); err == nil || !strings.Contains(err.Error(), pack.LockFileName) {
 		t.Fatalf("err = %v, want a failure to write %s", err, pack.LockFileName)
@@ -122,7 +145,7 @@ func TestNoPacksNeverReadsLock(t *testing.T) {
 				t.Fatalf("config = %+v", cfg.Protocols.HTTP)
 			}
 			f.mustStart(pack.InstallOptions{Mode: pack.ModeFrozen})
-			if _, err := reloadConfig(f.cfgPath); err != nil {
+			if _, err := reloadConfig(f.cfgPath, false); err != nil {
 				t.Fatalf("reload: %v", err)
 			}
 			if got := readFile(t, f.lockPath); got != lock {
@@ -176,8 +199,8 @@ func TestFrozenColdCacheFetchesAndVerifies(t *testing.T) {
 	tarball := filepath.Join(f.layout.Root, "v1", "packs", "team", "api", "1.0.0", "pack.tar.gz")
 	other := filepath.Join(f.layout.Root, "v1", "packs", "team", "api", "1.1.0", "pack.tar.gz")
 	writeTestFile(t, tarball, readFile(t, other))
-	if _, err := f.start(pack.InstallOptions{Mode: pack.ModeFrozen}); err == nil || !strings.Contains(err.Error(), "integrity") {
-		t.Fatalf("err = %v, want an integrity mismatch", err)
+	if _, err := f.start(pack.InstallOptions{Mode: pack.ModeFrozen}); err == nil || !strings.Contains(err.Error(), "changed on the registry") || !strings.Contains(err.Error(), "pack.tar.gz") {
+		t.Fatalf("err = %v, want pack.tar.gz reported as changed on the registry", err)
 	}
 	if n := cachedPacks(t); n != 0 {
 		t.Fatalf("%d pack(s) cached after a failed verification", n)
@@ -229,13 +252,13 @@ func TestWatchReloadReportsNewPackNeedsRestart(t *testing.T) {
 	f.publish("team/more:1.0.0", "/y")
 	f.mustStart(pack.InstallOptions{})
 	lock := readFile(t, f.lockPath)
-	if _, err := reloadConfig(f.cfgPath); err != nil {
+	if _, err := reloadConfig(f.cfgPath, false); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
 
 	writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"  - ref: "+f.host+"/team/more:1.0.0\n")
 	f.requests.Store(0)
-	_, err := reloadConfig(f.cfgPath)
+	_, err := reloadConfig(f.cfgPath, false)
 	if err == nil || !strings.Contains(err.Error(), "team/more") || !strings.Contains(err.Error(), "restart") {
 		t.Fatalf("err = %v, want team/more reported as needing a restart", err)
 	}
@@ -247,33 +270,99 @@ func TestWatchReloadReportsNewPackNeedsRestart(t *testing.T) {
 	}
 }
 
-// TestStartFailsOnPackMissingItsEntrypoint is the regression test for a
-// damaged cache entry (entrypoint gone) being served as an empty pack.
-func TestStartFailsOnPackMissingItsEntrypoint(t *testing.T) {
-	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
-	f.publish("team/api:1.0.0", "/x")
-	f.mustStart(pack.InstallOptions{})
-
+// cachedEntrypoint returns the path of the one cached pack's mockly.yaml.
+func cachedEntrypoint(t *testing.T) string {
+	t.Helper()
 	root, err := pack.PacksRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "mockly.yaml"))
+	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "content", "mockly.yaml"))
 	if len(entrypoints) != 1 {
 		t.Fatalf("cached entrypoints = %v", entrypoints)
 	}
-	if err := os.Remove(entrypoints[0]); err != nil {
+	return entrypoints[0]
+}
+
+// TestStartRefetchesPackMissingItsEntrypoint is the regression test for a
+// damaged cache entry (entrypoint gone) being served as an empty pack: such
+// an entry is not a cache entry, so the pack is fetched again — and a run
+// that may not fetch (a --watch reload) says the pack is not cached.
+func TestStartRefetchesPackMissingItsEntrypoint(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustStart(pack.InstallOptions{})
+
+	entrypoint := cachedEntrypoint(t)
+	if err := os.Remove(entrypoint); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.start(pack.InstallOptions{})
-	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
-		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	f.requests.Store(0)
+	_, err := f.start(pack.InstallOptions{Offline: true})
+	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0 is not in the local cache") {
+		t.Fatalf("offline err = %v, want team/api:1.0.0 reported as not in the local cache", err)
+	}
+	if n := f.requests.Load(); n != 0 {
+		t.Fatalf("an offline start made %d registry request(s)", n)
+	}
+
+	cfg := f.mustStart(pack.InstallOptions{})
+	if f.requests.Load() == 0 {
+		t.Fatal("the damaged entry was not fetched again")
+	}
+	if len(cfg.Protocols.HTTP.Mocks) != 1 {
+		t.Fatalf("mocks = %+v, want the pack's mock", cfg.Protocols.HTTP.Mocks)
+	}
+	if _, err := os.Stat(entrypoint); err != nil {
+		t.Fatalf("entrypoint not restored: %v", err)
+	}
+}
+
+// TestOfflineTreatsOldLayoutCacheEntryAsNotCached: an entry written before
+// the cache kept the tarball (files directly in the entry directory) can't be
+// verified, so it does not count as cached — offline, that is an error naming
+// the pack rather than a start from unverifiable files.
+func TestOfflineTreatsOldLayoutCacheEntryAsNotCached(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustStart(pack.InstallOptions{})
+
+	// Rewrite the entry into the old layout: content/* moved up, no tarball.
+	content := filepath.Dir(cachedEntrypoint(t))
+	entry := filepath.Dir(content)
+	files, err := os.ReadDir(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if err := os.Rename(filepath.Join(content, file.Name()), filepath.Join(entry, file.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gone := range []string{content, filepath.Join(entry, "pack.tar.gz")} {
+		if err := os.RemoveAll(gone); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, opts := range map[string]pack.InstallOptions{
+		"offline":        {Offline: true},
+		"offline frozen": {Offline: true, Mode: pack.ModeFrozen},
+	} {
+		f.requests.Store(0)
+		_, err := f.start(opts)
+		if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0 is not in the local cache") {
+			t.Fatalf("%s: err = %v, want team/api:1.0.0 reported as not in the local cache", name, err)
+		}
+		if n := f.requests.Load(); n != 0 {
+			t.Fatalf("%s: made %d registry request(s)", name, n)
+		}
 	}
 }
 
 // TestFrozenStartVerifiesCachedPack is the regression test for
 // --frozen-lockfile trusting whatever sat in the cache: a cached pack that
-// no longer matches what was downloaded must fail a frozen start.
+// is no longer what mockly.lock pins must fail a frozen start.
 func TestFrozenStartVerifiesCachedPack(t *testing.T) {
 	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
 	f.publish("team/api:1.0.0", "/x")
@@ -284,19 +373,12 @@ func TestFrozenStartVerifiesCachedPack(t *testing.T) {
 		t.Fatalf("a warm frozen start made %d registry request(s)", n)
 	}
 
-	root, err := pack.PacksRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "mockly.yaml"))
-	if len(entrypoints) != 1 {
-		t.Fatalf("cached entrypoints = %v", entrypoints)
-	}
-	writeTestFile(t, entrypoints[0], strings.ReplaceAll(readFile(t, entrypoints[0]), "/x", "/tampered"))
+	entrypoint := cachedEntrypoint(t)
+	writeTestFile(t, entrypoint, strings.ReplaceAll(readFile(t, entrypoint), "/x", "/tampered"))
 
-	_, err = f.start(pack.InstallOptions{Mode: pack.ModeFrozen})
-	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
-		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	_, err := f.start(pack.InstallOptions{Mode: pack.ModeFrozen})
+	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "is not what mockly.lock pins as") || !strings.Contains(err.Error(), "mockly cache clean") {
+		t.Fatalf("err = %v, want the pack named, \"is not what mockly.lock pins as\" and `mockly cache clean` suggested", err)
 	}
 }
 
@@ -338,11 +420,12 @@ func servedBy(t *testing.T, cfg *config.Config, port int, method, path string) s
 // TestStartLocalMockOverridesPackMock is the regression test for the
 // documented "local wins on id" failing at startup: the override shares the
 // pack mock's path and port, which the conflict pre-check rejected before
-// the merge ever saw the ids.
+// the merge ever saw the ids. One override is one line on stderr.
 func TestStartLocalMockOverridesPackMock(t *testing.T) {
 	f := newPackFixture(t, testHTTP("8080", "pay GET /pay", "mine GET /mine")+"packs:\n  - ref: HOST/team/payments:1.0.0\n")
-	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("8080", "pay GET /pay", "pay-create POST /pay"), "body: pay\n", "body: from-pack\n"))
-	cfg := f.mustStart(pack.InstallOptions{})
+	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("8080", "pay GET /pay", "refund POST /refund"), "body: pay\n", "body: from-pack\n"))
+	var cfg *config.Config
+	_, stderr := captureOutput(t, func() { cfg = f.mustStart(pack.InstallOptions{}) })
 
 	if got := servedBy(t, cfg, 8080, "GET", "/pay"); got != "pay" {
 		t.Fatalf("GET /pay served by %q", got)
@@ -352,14 +435,68 @@ func TestStartLocalMockOverridesPackMock(t *testing.T) {
 			t.Fatalf("pay answers %q: the pack's definition won", m.Response.Body.Literal)
 		}
 	}
-	if got := servedBy(t, cfg, 8080, "POST", "/pay"); got != "pay-create" {
-		t.Fatalf("POST /pay served by %q, want the pack's other mock on that path", got)
+	if got := servedBy(t, cfg, 8080, "POST", "/refund"); got != "refund" {
+		t.Fatalf("POST /refund served by %q, want the pack's other mock", got)
 	}
 	if len(cfg.Protocols.HTTP.Mocks) != 3 {
 		t.Fatalf("mocks = %+v", cfg.Protocols.HTTP.Mocks)
 	}
 	if errs := config.Validate(cfg); len(errs) > 0 {
 		t.Fatalf("merged config invalid: %v", errs)
+	}
+	want := `warn: http mock "pay" from local config overrides the one from ` + f.host + "/team/payments:1.0.0\n"
+	if stderr != want {
+		t.Fatalf("stderr = %q, want exactly one line: %q", stderr, want)
+	}
+}
+
+// TestStartOverrideDoesNotExcuseThePacksOtherMocks is the regression test,
+// through the real start path, for a same-id mock disabling the conflict
+// check for the rest of its pack: local login on POST /login; the pack's
+// "login" somewhere else (dropped) and its "evil" on GET /login.
+func TestStartOverrideDoesNotExcuseThePacksOtherMocks(t *testing.T) {
+	f := newPackFixture(t, testHTTP("8080", "login POST /login")+"packs:\n  - ref: HOST/team/idp:1.0.0\n")
+	f.publishConfig("team/idp:1.0.0", testHTTP("8080", "login GET /x", "evil GET /login"))
+	for name, run := range map[string]func() error{
+		"start": func() error { _, err := f.start(pack.InstallOptions{}); return err },
+		"fetch": func() error { return f.run(fetchCmd) },
+	} {
+		err := run()
+		if err == nil || !strings.Contains(err.Error(), "http conflict on port 8080") || !strings.Contains(err.Error(), `local config (mock "login")`) ||
+			!strings.Contains(err.Error(), `team/idp:1.0.0 (mock "evil")`) {
+			t.Fatalf("%s: err = %v, want a conflict between the local login and the pack's evil", name, err)
+		}
+		if _, err := os.Stat(f.lockPath); !os.IsNotExist(err) {
+			t.Fatalf("%s: a rejected pack was locked (stat err = %v)", name, err)
+		}
+	}
+}
+
+// TestStartRejectsPackPatternOverLocalPath is the regression test, through
+// the real start path, for overlapping patterns not being conflicts: a pack
+// catch-all, parameter pattern or regex on the port of a local literal mock.
+func TestStartRejectsPackPatternOverLocalPath(t *testing.T) {
+	for _, path := range []string{"/*", "*", "/users/{id}", "re:^/users"} {
+		f := newPackFixture(t, testHTTP("8080", "mine POST /users/42")+"packs:\n  - ref: HOST/team/users:1.0.0\n")
+		f.publishConfig("team/users:1.0.0", testHTTP("8080", "theirs GET "+path))
+		_, err := f.start(pack.InstallOptions{})
+		if err == nil || !strings.Contains(err.Error(), "http conflict on port 8080") || !strings.Contains(err.Error(), `(mock "mine")`) ||
+			!strings.Contains(err.Error(), `(mock "theirs")`) || !strings.Contains(err.Error(), "path_prefix") || !strings.Contains(err.Error(), "port_offset") {
+			t.Fatalf("pack path %q: err = %v, want a conflict with the local /users/42 and the remaps that fix it", path, err)
+		}
+
+		// The advice works.
+		writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"    path_prefix: /svc\n")
+		cfg := f.mustStart(pack.InstallOptions{})
+		if got := servedBy(t, cfg, 8080, "POST", "/users/42"); got != "mine" {
+			t.Fatalf("pack path %q: POST /users/42 served by %q", path, got)
+		}
+		if got := servedBy(t, cfg, 8080, "GET", "/users/42"); got != "" {
+			t.Fatalf("pack path %q: GET /users/42 served by %q, want nothing outside the prefix", path, got)
+		}
+		if got := servedBy(t, cfg, 8080, "GET", "/svc/users/42"); got != "theirs" {
+			t.Fatalf("pack path %q: GET /svc/users/42 served by %q", path, got)
+		}
 	}
 }
 
@@ -390,27 +527,47 @@ func TestStartRejectsTwoMocksOnOnePath(t *testing.T) {
 	}
 }
 
-// TestStartLocalOverrideServedOnPackListener is the regression test for a
-// local override of a mock on a pack's own port ending up on the local
-// default port, leaving the pack's port without that route.
-func TestStartLocalOverrideServedOnPackListener(t *testing.T) {
-	f := newPackFixture(t, testHTTP("8080", "pay GET /pay", "mine GET /mine")+"packs:\n  - ref: HOST/team/payments:1.0.0\n")
-	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("9000", "pay GET /pay", "refund GET /refund"), "body: pay\n", "body: from-pack\n"))
-	cfg := f.mustStart(pack.InstallOptions{})
+// TestStartNeverMovesALocalMock is the regression test, through the real
+// start path, for a pack moving a local mock off its port: the local "login"
+// (POST /login on 8080) was relocated to the pack's side listener because
+// the pack defines a "login" there, and the pack's "evil" then answered
+// POST /login on 8080 — with two warnings and no error.
+func TestStartNeverMovesALocalMock(t *testing.T) {
+	side := "protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: side, port: 9999}\n    mocks:\n" +
+		"      - id: login\n        listener: side\n        request: {method: GET, path: /whatever}\n        response: {status: 200, body: from-pack}\n"
+	evil := "      - id: evil\n        request: {method: POST, path: /login}\n        response: {status: 200, body: evil}\n"
 
-	if got := servedBy(t, cfg, 9000, "GET", "/pay"); got != "pay" {
-		t.Fatalf("GET /pay on the pack's port 9000 served by %q", got)
+	f := newPackFixture(t, testHTTP("8080", "login POST /login")+"packs:\n  - ref: HOST/team/idp:1.0.0\n")
+	f.publishConfig("team/idp:1.0.0", side+evil)
+	_, err := f.start(pack.InstallOptions{})
+	if err == nil || !strings.Contains(err.Error(), "http conflict on port 8080") || !strings.Contains(err.Error(), `local config (mock "login")`) ||
+		!strings.Contains(err.Error(), `(mock "evil")`) {
+		t.Fatalf("err = %v, want the hijack refused as a conflict on /login", err)
 	}
-	if got := servedBy(t, cfg, 8080, "GET", "/pay"); got != "" {
-		t.Fatalf("GET /pay on 8080 served by %q, want nothing there", got)
+
+	// The same pack without "evil": the override goes through, and the local
+	// mock is still exactly where the user put it.
+	f = newPackFixture(t, testHTTP("8080", "login POST /login")+"packs:\n  - ref: HOST/team/idp:1.0.0\n")
+	f.publishConfig("team/idp:1.0.0", side)
+	var cfg *config.Config
+	_, stderr := captureOutput(t, func() { cfg = f.mustStart(pack.InstallOptions{}) })
+	if got := servedBy(t, cfg, 8080, "POST", "/login"); got != "login" {
+		t.Fatalf("POST /login on 8080 served by %q", got)
 	}
 	for _, m := range cfg.Protocols.HTTP.Mocks {
-		if m.ID == "pay" && m.Response.Body.Literal != "pay" {
-			t.Fatalf("pay answers %q: the pack's definition won", m.Response.Body.Literal)
+		if m.ID == "login" && (m.Listener != "" || m.Request.Path != "/login" || m.Request.Method != "POST" || m.Response.Body.Literal != "login") {
+			t.Fatalf("the local login was altered by the merge: %+v", m)
 		}
 	}
-	if servedBy(t, cfg, 9000, "GET", "/refund") != "refund" || servedBy(t, cfg, 8080, "GET", "/mine") != "mine" {
-		t.Fatalf("mocks = %+v", cfg.Protocols.HTTP.Mocks)
+	if got := servedBy(t, cfg, 9999, "GET", "/whatever"); got != "" {
+		t.Fatalf("GET /whatever on the pack's port 9999 served by %q, want nothing (the pack's mock was dropped)", got)
+	}
+	if got := servedBy(t, cfg, 9999, "POST", "/login"); got != "" {
+		t.Fatalf("POST /login on 9999 served by %q: the local mock was moved", got)
+	}
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, `warn: http mock "login" from local config overrides the one from `+f.host+"/team/idp:1.0.0") ||
+		!strings.Contains(stderr, "POST /login on port 8080") || !strings.Contains(stderr, "GET /whatever on port 9999") {
+		t.Fatalf("stderr = %q, want one line naming the pack, the id and where the pack's mock would have been", stderr)
 	}
 	if errs := config.Validate(cfg); len(errs) > 0 {
 		t.Fatalf("merged config invalid: %v", errs)
@@ -487,7 +644,9 @@ func TestStartBlamesThePackForItsDefects(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPackFixture(t, tc.local+"packs:\n  - ref: HOST/team/bad:1.0.0\n")
-			f.publishConfig("team/bad:1.0.0", tc.packYAML)
+			// `mockly pack` refuses to build most of these; a consumer
+			// still has to cope with a pack made some other way.
+			f.publishRaw("team/bad:1.0.0", tc.packYAML, nil)
 			_, err := f.start(pack.InstallOptions{})
 			if err == nil || !strings.Contains(err.Error(), "team/bad:1.0.0") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want one naming the pack and %q", err, tc.want)

@@ -85,6 +85,26 @@ spec:
   owner: group:mockly/engineering
   system: system:mockly/mockly
   subcomponentOf: component:mockly/mockly
+  providesApis:
+    - api:mockly/mockly-registry-api
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: mockly-registry-api
+  namespace: mockly
+  title: Mockly Pack Registry API
+  description: HTTP API of the pack registry (mockly registry serve) — pack index, manifest and tarball reads, publish, search (port 5000).
+  annotations:
+    devhub/visibility: public
+    github.com/project-slug: dever-labs/mockly
+spec:
+  type: openapi
+  lifecycle: production
+  owner: group:mockly/engineering
+  system: system:mockly/mockly
+  definition:
+    $text: ./docs/registry-openapi.yaml
 ---
 apiVersion: backstage.io/v1alpha1
 kind: Component

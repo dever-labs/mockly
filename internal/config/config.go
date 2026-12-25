@@ -55,7 +55,8 @@ type Config struct {
 	// files (e.g. one per external service being mocked) instead of living
 	// in a single monolithic config. Only processed on the top-level file
 	// passed to Load; an included file's own Include field is ignored, so
-	// include chains can't form (accidentally or otherwise).
+	// include chains can't form (accidentally or otherwise). An included
+	// file may not declare Packs: that is an error (see mergeIncludes).
 	Include []string `yaml:"include,omitempty" json:"include,omitempty"`
 	// Packs lists distributable mock packs this config pulls in from a
 	// registry, by fully-qualified reference ([host/]namespace/name:tag). Each
@@ -1857,6 +1858,16 @@ func mergeIncludes(cfg *Config, baseDir, mainAbs string, patterns []string, opts
 			inc, err := loadFile(m, opts)
 			if err != nil {
 				return fmt.Errorf("include %q: %w", m, err)
+			}
+			// packs: belongs to the project, not to one of its files:
+			// mockly.lock sits next to the top-level config, `mockly fetch
+			// --save` edits that file, and the order of the list decides
+			// which pack wins. A list in an included file used to be
+			// dropped without a word — and with it every mock of those
+			// packs, and the --frozen-lockfile check.
+			if len(inc.Packs) > 0 {
+				return fmt.Errorf("include %q: it declares packs:, which is only allowed in the top-level config (%s) — declare packs in the top-level config: move the %d entr%s there",
+					m, mainAbs, len(inc.Packs), map[bool]string{true: "y", false: "ies"}[len(inc.Packs) == 1])
 			}
 			mergeIncludedConfig(cfg, inc)
 		}

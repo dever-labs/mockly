@@ -62,7 +62,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		base := strings.TrimSuffix(up.URL, "/")
 		c := pack.NewClient()
 		c.BaseURL = func(string) string { return base }
-		c.Token = func(string) (string, error) {
+		c.Token = func(context.Context, string) (string, error) {
 			if up.TokenEnv == "" {
 				return "", nil
 			}

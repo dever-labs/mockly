@@ -93,6 +93,17 @@ type resolved struct {
 //     pre-checked is the footprint that gets installed), and extract it into
 //     the cache.
 func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, opts InstallOptions) ([]Installed, *LockFile, error) {
+	// Before any request can carry a token: no env-var token may be
+	// ambiguous between two of the hosts this project talks to.
+	if !opts.Offline {
+		hosts := []string{defaultHost()}
+		for _, s := range specs {
+			hosts = append(hosts, s.Ref.Host)
+		}
+		if err := TokenEnvConflict(hosts); err != nil {
+			return nil, nil, err
+		}
+	}
 	if lock == nil {
 		if opts.Mode == ModeFrozen {
 			return nil, nil, (*LockFile)(nil).CheckDrift(nil)

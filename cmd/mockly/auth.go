@@ -88,7 +88,7 @@ Examples:
 
 			checkToken := sess.Token
 			if sess.CredentialHelper != "" {
-				t, err := pack.RunCredentialHelper(sess.CredentialHelper, host)
+				t, err := pack.RunCredentialHelper(cmd.Context(), sess.CredentialHelper, host)
 				if err != nil {
 					return err
 				}

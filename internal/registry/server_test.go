@@ -74,7 +74,7 @@ func newServer(t *testing.T, mutate func(*registry.Config)) *testServer {
 // client talks to this server with the given token ("" = anonymous).
 func (s *testServer) client(token string) *pack.Client {
 	c := pack.NewClient()
-	c.Token = func(string) (string, error) { return token, nil }
+	c.Token = func(context.Context, string) (string, error) { return token, nil }
 	return c
 }
 
@@ -142,7 +142,7 @@ func write(t *testing.T, p, content string) {
 func install(t *testing.T, ref pack.Reference, token string) ([]pack.Installed, *pack.LockFile, error) {
 	t.Helper()
 	c := pack.NewClient()
-	c.Token = func(string) (string, error) { return token, nil }
+	c.Token = func(context.Context, string) (string, error) { return token, nil }
 	in := &pack.Installer{Client: c}
 	return in.Install(context.Background(), []pack.Spec{{Ref: ref}}, nil, pack.InstallOptions{})
 }

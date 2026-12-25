@@ -3,6 +3,8 @@ package pack
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,11 +61,20 @@ type Client struct {
 	// DefaultBaseURL; tests override it.
 	BaseURL func(host string) string
 	// Token returns a bearer token for host, or "" for anonymous access.
-	// Defaults to ResolveToken (env var, then the stored session).
-	Token func(host string) (string, error)
-	// IdleTimeout aborts a transfer when no response body bytes arrive for
-	// this long. Zero means the default (60s).
+	// Defaults to ResolveToken (env var, then the stored session). The
+	// Client asks once per host and remembers the answer for its lifetime,
+	// so a credential helper runs once per command, not once per request; a
+	// 401 for a remembered token makes it ask one more time (a short-lived
+	// token may have expired) before giving up.
+	Token func(ctx context.Context, host string) (string, error)
+	// IdleTimeout aborts a transfer that makes no progress for this long —
+	// no response body bytes arriving, or no request body bytes accepted by
+	// the connection during an upload. Zero means the default (60s).
 	IdleTimeout time.Duration
+
+	tokenMu   sync.Mutex
+	tokens    map[string]string // host -> the token Token returned
+	refreshed map[string]bool   // hosts already re-asked after a 401
 }
 
 // NewClient returns a Client whose HTTP client honours
@@ -114,9 +126,35 @@ func effectivePort(u *url.URL) string {
 	return "80"
 }
 
-// errStalled is the cancellation cause set when a download makes no progress
+// errStalled is the cancellation cause set when a transfer makes no progress
 // for the client's idle timeout.
 var errStalled = errors.New("transfer stalled")
+
+// uploadReader is a request body that keeps timer armed while the transport
+// is sending it: the transport only asks for the next chunk once the
+// connection has taken the previous one, so a Read re-arms the timer and a
+// connection that stops accepting bytes lets it fire (cancelling the
+// request). Reaching the end of the body, or closing it, disarms the timer.
+type uploadReader struct {
+	r     io.ReadCloser
+	timer *time.Timer
+	d     time.Duration
+}
+
+func (u *uploadReader) Read(p []byte) (int, error) {
+	n, err := u.r.Read(p)
+	if err != nil {
+		u.timer.Stop()
+	} else {
+		u.timer.Reset(u.d)
+	}
+	return n, err
+}
+
+func (u *uploadReader) Close() error {
+	u.timer.Stop()
+	return u.r.Close()
+}
 
 // idleTimeoutReader re-arms timer on every read that delivers bytes; the
 // timer firing cancels the request, which unblocks the pending read.
@@ -157,10 +195,12 @@ func isLoopbackHost(hostport string) bool {
 }
 
 // TokenEnvVar returns the env var name checked for host's bearer token.
+// Distinct hosts can share a name (every non-alphanumeric character becomes
+// "_"); see TokenEnvConflict.
 func TokenEnvVar(host string) string {
 	var b strings.Builder
 	b.WriteString(registryTokenEnvPrefix)
-	for _, r := range strings.ToUpper(host) {
+	for _, r := range strings.ToUpper(NormalizeHost(host)) {
 		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 		} else {
@@ -234,22 +274,70 @@ func (c *Client) FetchTarball(ctx context.Context, ref Reference, tag string) ([
 	return c.get(ctx, ref, c.packURL(ref, tag, TarballName), MaxTarballBytes)
 }
 
+// DownloadTarball streams pack.tar.gz for an exact tag into w instead of
+// holding it in memory, and returns its sha256 (hex) and size. The caller
+// must compare the digest with the one it expects before trusting what was
+// written; on error w may have received a partial tarball.
+func (c *Client) DownloadTarball(ctx context.Context, ref Reference, tag string, w io.Writer) (string, int64, error) {
+	url := c.packURL(ref, tag, TarballName)
+	h := sha256.New()
+	counter := &countingWriter{}
+	body, status, err := c.do(ctx, request{
+		method: http.MethodGet, url: url, host: ref.Host, limit: MaxTarballBytes,
+		sink: io.MultiWriter(w, h, counter),
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	switch status {
+	case http.StatusOK:
+		return hex.EncodeToString(h.Sum(nil)), counter.n, nil
+	case http.StatusNotFound:
+		return "", 0, fmt.Errorf("pack: %s: %w", url, ErrNotFound)
+	default:
+		return "", 0, statusError(url, ref.Host, status, body)
+	}
+}
+
 // Publish uploads a built pack.tar.gz as ref (which must carry an exact tag)
 // with PUT /v1/packs/{namespace}/{name}/{tag}. It returns the manifest the
 // registry now serves, and whether this call created the version (false when
-// identical bytes were already published — publishing is idempotent).
-// Different bytes for an existing tag fail with ErrVersionExists.
+// identical bytes were already published — publishing is idempotent). A 409
+// from the registry — different bytes for an existing tag, or a mirror
+// refusing a name that belongs to its upstream — is an error matching
+// ErrVersionExists that carries the registry's explanation.
 func (c *Client) Publish(ctx context.Context, ref Reference, tarball []byte) (*Manifest, bool, error) {
+	return c.publish(ctx, ref, int64(len(tarball)), func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(tarball)), nil
+	})
+}
+
+// PublishFile is Publish for a tarball on disk, streamed from the file
+// rather than read into memory. The upload has no total time limit — only
+// the idle timeout, so a large pack on a slow link gets through and one that
+// stops moving is given up on.
+func (c *Client) PublishFile(ctx context.Context, ref Reference, path string) (*Manifest, bool, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if fi.Size() > MaxTarballBytes {
+		return nil, false, fmt.Errorf("pack: %s is %d bytes, over the %d-byte limit", path, fi.Size(), MaxTarballBytes)
+	}
+	return c.publish(ctx, ref, fi.Size(), func() (io.ReadCloser, error) {
+		return os.Open(path) //nolint:gosec // the caller's tarball
+	})
+}
+
+func (c *Client) publish(ctx context.Context, ref Reference, size int64, open func() (io.ReadCloser, error)) (*Manifest, bool, error) {
 	if !ref.IsExact() {
 		return nil, false, fmt.Errorf("pack: publish needs an exact version tag (host/namespace/name:1.2.3), got %q", ref)
 	}
 	url := c.packURL(ref, ref.Tag)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(tarball))
-	if err != nil {
-		return nil, false, err
-	}
-	req.Header.Set("Content-Type", "application/gzip")
-	body, status, err := c.do(req, ref.Host, maxManifestBytes)
+	body, status, err := c.do(ctx, request{
+		method: http.MethodPut, url: url, host: ref.Host, limit: maxManifestBytes,
+		body: open, size: size, contentType: "application/gzip",
+	})
 	if err != nil {
 		return nil, false, err
 	}
@@ -261,11 +349,23 @@ func (c *Client) Publish(ctx context.Context, ref Reference, tarball []byte) (*M
 		}
 		return m, status == http.StatusCreated, nil
 	case http.StatusConflict:
-		return nil, false, fmt.Errorf("%w: %s (versions are immutable — bump the tag and rebuild)", ErrVersionExists, ref)
+		return nil, false, &conflictError{ref: ref, detail: errorDetail(status, body)}
 	default:
-		return nil, false, c.statusError(url, ref.Host, status, body)
+		return nil, false, statusError(url, ref.Host, status, body)
 	}
 }
+
+// conflictError is a registry's 409 to a publish, worded by the registry.
+type conflictError struct {
+	ref    Reference
+	detail string
+}
+
+func (e *conflictError) Error() string {
+	return fmt.Sprintf("pack: %s refused %s: %s", e.ref.Host, e.ref, e.detail)
+}
+
+func (e *conflictError) Is(target error) bool { return target == ErrVersionExists }
 
 // Identity is who a registry token belongs to and what it may publish.
 type Identity struct {
@@ -281,14 +381,7 @@ var ErrNoWhoAmI = errors.New("registry does not support token verification")
 // the client's own token lookup.
 func (c *Client) WhoAmI(ctx context.Context, host, token string) (*Identity, error) {
 	url := c.BaseURL(host) + "/v1/auth/whoami"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	body, status, err := c.do(req, host, maxManifestBytes)
+	body, status, err := c.do(ctx, request{method: http.MethodGet, url: url, host: host, limit: maxManifestBytes, token: token})
 	if err != nil {
 		return nil, err
 	}
@@ -302,16 +395,12 @@ func (c *Client) WhoAmI(ctx context.Context, host, token string) (*Identity, err
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
 		return nil, ErrNoWhoAmI
 	default:
-		return nil, c.statusError(url, host, status, body)
+		return nil, statusError(url, host, status, body)
 	}
 }
 
 func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	body, status, err := c.do(req, ref.Host, limit)
+	body, status, err := c.do(ctx, request{method: http.MethodGet, url: url, host: ref.Host, limit: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -321,76 +410,214 @@ func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("pack: %s: %w", url, ErrNotFound)
 	default:
-		return nil, c.statusError(url, ref.Host, status, body)
+		return nil, statusError(url, ref.Host, status, body)
 	}
 }
 
-// do sends req (adding the User-Agent and, unless already set, host's bearer
-// token) and reads at most limit bytes of the response body. The body read is
-// subject to the idle timeout whatever the method, so a stalled download and
-// a stalled publish response are both caught.
-func (c *Client) do(req *http.Request, host string, limit int64) ([]byte, int, error) {
-	ctx, cancel := context.WithCancelCause(req.Context())
-	defer cancel(nil)
-	req = req.WithContext(ctx)
-	req.Header.Set("User-Agent", "mockly")
-	if req.Header.Get("Authorization") == "" && c.Token != nil {
-		tok, err := c.Token(host)
-		if err != nil {
+// request is one registry call.
+type request struct {
+	method, url string
+	// host is the registry host whose token authenticates the call.
+	host string
+	// token, when set, is sent as-is instead of the host's resolved token.
+	token string
+	// body opens the request body (again for each attempt); nil for none.
+	body        func() (io.ReadCloser, error)
+	size        int64
+	contentType string
+	// limit caps the response body.
+	limit int64
+	// sink, when set, receives a 200 response's body instead of it being
+	// returned.
+	sink io.Writer
+}
+
+// resolveToken returns host's token, asking c.Token the first time only.
+func (c *Client) resolveToken(ctx context.Context, host string) (string, error) {
+	if c.Token == nil {
+		return "", nil
+	}
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if tok, ok := c.tokens[host]; ok {
+		return tok, nil
+	}
+	tok, err := c.Token(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	if c.tokens == nil {
+		c.tokens = map[string]string{}
+	}
+	c.tokens[host] = tok
+	return tok, nil
+}
+
+// refreshToken is called when the registry answered 401 to rejected, the
+// remembered token for host. It asks c.Token again — once per host for the
+// Client's lifetime — and reports whether a different token is now available.
+func (c *Client) refreshToken(ctx context.Context, host, rejected string) (string, bool) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if cur := c.tokens[host]; cur != rejected {
+		return cur, cur != "" // another request already refreshed it
+	}
+	if c.refreshed[host] {
+		return "", false
+	}
+	if c.refreshed == nil {
+		c.refreshed = map[string]bool{}
+	}
+	c.refreshed[host] = true
+	tok, err := c.Token(ctx, host)
+	if err != nil || tok == "" || tok == rejected {
+		return "", false
+	}
+	c.tokens[host] = tok
+	return tok, true
+}
+
+// do sends rq with the User-Agent and host's bearer token, and reads at most
+// rq.limit bytes of the response body.
+func (c *Client) do(ctx context.Context, rq request) ([]byte, int, error) {
+	tok, resolved := rq.token, false
+	if tok == "" {
+		var err error
+		if tok, err = c.resolveToken(ctx, rq.host); err != nil {
 			return nil, 0, err
 		}
-		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+		resolved = true
+	}
+	body, status, err := c.send(ctx, rq, tok)
+	if err == nil && status == http.StatusUnauthorized && resolved && tok != "" {
+		if fresh, ok := c.refreshToken(ctx, rq.host, tok); ok {
+			return c.send(ctx, rq, fresh)
 		}
 	}
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("pack: %s %s: %w", req.Method, req.URL, err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
+	return body, status, err
+}
+
+// send makes one attempt at rq. Both directions are subject to the idle
+// timeout, whatever the method: a publish whose upload stops moving and a
+// download whose body stops arriving are both cancelled with errStalled.
+func (c *Client) send(ctx context.Context, rq request, tok string) ([]byte, int, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	idle := c.IdleTimeout
 	if idle <= 0 {
 		idle = defaultIdleTimeout
 	}
+	// Created disarmed: the upload arms it once the transport starts reading
+	// the request body, the download once the response headers are in.
 	timer := time.AfterFunc(idle, func() { cancel(errStalled) })
+	timer.Stop()
 	defer timer.Stop()
+
+	req, err := http.NewRequestWithContext(ctx, rq.method, rq.url, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	if rq.body != nil {
+		open := func() (io.ReadCloser, error) {
+			rc, err := rq.body()
+			if err != nil {
+				return nil, err
+			}
+			return &uploadReader{r: rc, timer: timer, d: idle}, nil
+		}
+		if req.Body, err = open(); err != nil {
+			return nil, 0, err
+		}
+		req.GetBody = open // lets net/http replay the body across a 307/308
+		req.ContentLength = rq.size
+		req.Header.Set("Content-Type", rq.contentType)
+		// Let the registry refuse (401, 403, 409, 413) before the body is
+		// sent, rather than racing its answer against the upload.
+		req.Header.Set("Expect", "100-continue")
+	}
+	req.Header.Set("User-Agent", "mockly")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+
+	stalled := func(doing string, err error) error {
+		if errors.Is(context.Cause(ctx), errStalled) {
+			return fmt.Errorf("pack: %s %s: %w (no progress for %s)", doing, req.URL, errStalled, idle)
+		}
+		return fmt.Errorf("pack: %s %s: %w", doing, req.URL, err)
+	}
+
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, 0, stalled(req.Method, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	timer.Reset(idle)
 	body := &idleTimeoutReader{r: resp.Body, timer: timer, d: idle}
 
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
-	if err != nil {
-		if errors.Is(context.Cause(ctx), errStalled) {
-			return nil, 0, fmt.Errorf("pack: reading %s: %w (no data for %s)", req.URL, errStalled, idle)
+	if rq.sink != nil && resp.StatusCode == http.StatusOK {
+		n, err := io.Copy(rq.sink, io.LimitReader(body, rq.limit+1))
+		if err != nil {
+			return nil, 0, stalled("reading", err)
 		}
-		return nil, 0, fmt.Errorf("pack: reading %s: %w", req.URL, err)
+		if n > rq.limit {
+			return nil, 0, fmt.Errorf("pack: %s is larger than the %d-byte limit", req.URL, rq.limit)
+		}
+		return nil, resp.StatusCode, nil
 	}
-	if int64(len(data)) > limit {
+
+	data, err := io.ReadAll(io.LimitReader(body, rq.limit+1))
+	if err != nil {
+		return nil, 0, stalled("reading", err)
+	}
+	if int64(len(data)) > rq.limit {
 		if resp.StatusCode != http.StatusOK {
-			data = data[:limit]
+			data = data[:rq.limit]
 		} else {
-			return nil, 0, fmt.Errorf("pack: %s is larger than the %d-byte limit", req.URL, limit)
+			return nil, 0, fmt.Errorf("pack: %s is larger than the %d-byte limit", req.URL, rq.limit)
 		}
 	}
 	return data, resp.StatusCode, nil
 }
 
-// statusError turns a non-success response into an actionable error, using
-// the registry's {"error": "..."} body when it sent one.
-func (c *Client) statusError(url, host string, status int, body []byte) error {
-	detail := http.StatusText(status)
+// StatusError is a registry's non-success answer to a request.
+type StatusError struct {
+	URL    string
+	Host   string
+	Status int
+	// Detail is the registry's own {"error": "..."} message, or the status
+	// text when it sent none.
+	Detail string
+}
+
+// Error is actionable for the common cases: what to run for a 401, and that
+// the token (not its absence) is the problem for a 403.
+func (e *StatusError) Error() string {
+	switch e.Status {
+	case http.StatusUnauthorized:
+		return fmt.Sprintf("pack: %s: %d %s — %s requires authentication; run `mockly auth login %s` or set %s",
+			e.URL, e.Status, e.Detail, e.Host, e.Host, TokenEnvVar(e.Host))
+	case http.StatusForbidden:
+		return fmt.Sprintf("pack: %s: %d %s — your %s token isn't allowed to do this", e.URL, e.Status, e.Detail, e.Host)
+	default:
+		return fmt.Sprintf("pack: %s: unexpected status %d: %s", e.URL, e.Status, e.Detail)
+	}
+}
+
+// errorDetail extracts the registry's {"error": "..."} message from a
+// response body, falling back to the status text.
+func errorDetail(status int, body []byte) string {
 	var e struct {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(body, &e) == nil && e.Error != "" {
-		detail = e.Error
+		return e.Error
 	}
-	switch status {
-	case http.StatusUnauthorized:
-		return fmt.Errorf("pack: %s: %d %s — %s requires authentication; run `mockly auth login %s` or set %s",
-			url, status, detail, host, host, TokenEnvVar(host))
-	case http.StatusForbidden:
-		return fmt.Errorf("pack: %s: %d %s — your %s token isn't allowed to do this", url, status, detail, host)
-	default:
-		return fmt.Errorf("pack: %s: unexpected status %d: %s", url, status, detail)
-	}
+	return http.StatusText(status)
+}
+
+func statusError(url, host string, status int, body []byte) error {
+	return &StatusError{URL: url, Host: host, Status: status, Detail: errorDetail(status, body)}
 }

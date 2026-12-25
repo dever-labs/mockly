@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -26,11 +30,22 @@ func publishCmd() *cobra.Command {
                                         built with "mockly pack -o")
   mockly publish <source-dir> -t <ref>  builds the directory first, then uploads
 
-The tag must be an exact version. The tarball is validated locally (size,
-contents, and that it was built for this reference) before anything is sent.
-Published versions are immutable: publishing identical bytes again is a no-op,
-different bytes for an existing tag fail. Restricted registries need
-"mockly auth login <host>" first (or the MOCKLY_REGISTRY_TOKEN_<HOST> env var).
+An argument that reads as a pack reference (namespace/name[:tag], with or
+without a host) is taken as one. To publish a file or directory whose path
+reads like that, write it as a path: ./payments/api, not payments/api.
+
+The tag must be an exact version. Before anything is sent the tarball is put
+through everything the registry will check (size, contents, that it was built
+for this reference) and loaded the way a consumer's mockly will load it: a
+published version is immutable, so one that can't be used would burn its tag.
+Publishing identical bytes again is a no-op; different bytes for an existing
+tag fail. Restricted registries need "mockly auth login <host>" first (or the
+MOCKLY_REGISTRY_TOKEN_<HOST> env var; "mockly auth status" shows its exact
+name).
+
+A registry that is busy (429) or restarting (503) is retried for a while. An
+upload is never redirected: a registry that answers with a redirect is an
+error naming where it pointed.
 
 Examples:
   mockly pack ./payments-api -t acme.internal/payments-team/payments-api:2.3.0
@@ -40,7 +55,13 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
-			ref, tarball, cleanup, err := publishInput(args[0], tag)
+			// Ctrl-C (or a CI job being cancelled) stops the upload and
+			// still runs the cleanup below, instead of leaving the build's
+			// temporary directory behind.
+			ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			ref, tarball, cleanup, err := publishInput(args[0], tag, out)
 			if err != nil {
 				return err
 			}
@@ -48,8 +69,14 @@ Examples:
 			if err := checkTarball(tarball, ref); err != nil {
 				return err
 			}
-			m, created, err := pack.NewClient().PublishFile(commandContext(cmd), ref, tarball)
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("interrupted before anything was uploaded: %w", context.Cause(ctx))
+			}
+			m, created, err := pack.NewClient().PublishFile(ctx, ref, tarball)
 			if err != nil {
+				if ctx.Err() != nil {
+					return fmt.Errorf("interrupted: %s was not published (%w)", ref, err)
+				}
 				return err
 			}
 			if created {
@@ -69,31 +96,50 @@ Examples:
 	return cmd
 }
 
-// looksLikePath reports whether a publish argument that doesn't exist on
-// disk was meant as a file or directory rather than a pack reference.
+// looksLikePath reports whether a publish argument is written as a file or
+// directory path rather than as a pack reference: it starts with "." or a
+// path separator, is absolute, or names a tarball.
 func looksLikePath(arg string) bool {
-	return strings.HasPrefix(arg, ".") || strings.HasPrefix(arg, "/") || filepath.IsAbs(arg) ||
+	return strings.HasPrefix(arg, ".") || strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, `\`) || filepath.IsAbs(arg) ||
 		strings.HasSuffix(arg, ".tar.gz") || strings.HasSuffix(arg, ".tgz")
 }
 
 // publishInput works out what to upload and as which reference. It returns
 // the path of the tarball to send and a cleanup function to call once done
 // with it.
-func publishInput(arg, tag string) (pack.Reference, string, func(), error) {
+//
+// An argument that parses as a pack reference is a reference, whatever is on
+// disk: `mockly publish acme/p:1.0.0` must not start meaning "the directory
+// acme/p:1.0.0" (or, with -t, quietly build and publish a directory) because
+// one of that name happens to exist where the command is run. A path that
+// reads like a reference is written with a leading "./".
+func publishInput(arg, tag string, out io.Writer) (pack.Reference, string, func(), error) {
 	none := func() {}
 	fail := func(err error) (pack.Reference, string, func(), error) {
 		return pack.Reference{}, "", none, err
 	}
 	fi, statErr := os.Stat(arg)
-	if statErr != nil {
-		if looksLikePath(arg) {
-			if errors.Is(statErr, fs.ErrNotExist) {
-				return fail(fmt.Errorf("%s: no such file or directory", arg))
-			}
-			return fail(statErr)
+	_, refErr := pack.ParseReference(arg)
+	if isRef := refErr == nil && !looksLikePath(arg); isRef || statErr != nil {
+		kind := "file"
+		if statErr == nil && fi.IsDir() {
+			kind = "directory"
 		}
-		// Not a path: a reference whose build is in the local build store.
+		if !isRef {
+			if looksLikePath(arg) {
+				if errors.Is(statErr, fs.ErrNotExist) {
+					return fail(fmt.Errorf("%s: no such file or directory", arg))
+				}
+				return fail(statErr)
+			}
+			return fail(refErr)
+		}
+		// A reference whose build is in the local build store.
 		if tag != "" {
+			if statErr == nil {
+				return fail(fmt.Errorf("%q reads as a pack reference, and there is also a %s of that name here; to publish the %s write it as a path (./%s), or drop -t to publish the reference",
+					arg, kind, kind, arg))
+			}
 			return fail(fmt.Errorf("-t is only used with a tarball path or source directory; %q is not a file or directory", arg))
 		}
 		ref, err := exactRef(arg)
@@ -105,7 +151,11 @@ func publishInput(arg, tag string) (pack.Reference, string, func(), error) {
 			return fail(err)
 		}
 		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
-			return fail(fmt.Errorf("no local build of %s — run `mockly pack <source-dir> -t %s` first, or publish a tarball path or source directory with -t", ref, ref))
+			hint := ""
+			if statErr == nil {
+				hint = fmt.Sprintf(" (there is a %s named %q here: to publish that, write it as a path — `mockly publish ./%s -t <ref>`)", kind, arg, arg)
+			}
+			return fail(fmt.Errorf("no local build of %s — run `mockly pack <source-dir> -t %s` first, or publish a tarball path or source directory with -t%s", ref, ref, hint))
 		} else if err != nil {
 			return fail(err)
 		}
@@ -135,13 +185,16 @@ func publishInput(arg, tag string) (pack.Reference, string, func(), error) {
 		cleanup()
 		return fail(err)
 	}
-	fmt.Printf("Built %s (%d file(s))\n", ref, len(res.Files))
+	fmt.Fprintf(out, "Built %s (%d file(s))\n", ref, len(res.Files))
 	return ref, res.TarballPath, cleanup, nil
 }
 
-// checkTarball validates the tarball at path the way the registry will,
-// before any of it is uploaded: its size, that it is a well-formed pack, and
-// that it was built as ref.
+// checkTarball validates the tarball at path before any of it is uploaded:
+// everything the registry will check (pack.CheckPublishable — its size, that
+// it is a well-formed pack, that the manifest and the info inside it both
+// name ref, that the metadata the registry would serve fits what clients
+// read), and that a consumer will be able to load it (pack.CheckLoadable).
+// The tarball is read as a stream, never into memory.
 func checkTarball(path string, ref pack.Reference) error {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -150,14 +203,11 @@ func checkTarball(path string, ref pack.Reference) error {
 	if fi.Size() > pack.MaxTarballBytes {
 		return fmt.Errorf("%s is %d bytes, over the %d-byte pack limit", path, fi.Size(), pack.MaxTarballBytes)
 	}
-	// Streamed: the tarball is never held in memory, here or by the upload.
-	archive, err := pack.InspectArchiveFile(path)
-	if err != nil {
-		return fmt.Errorf("%s is not a valid pack: %w", path, err)
-	}
-	if archive.Manifest.Name != ref.Repository() || archive.Manifest.Tag != ref.Tag {
-		return fmt.Errorf("%s was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
-			path, archive.Manifest.Name, archive.Manifest.Tag, ref.Repository(), ref.Tag, ref)
+	if _, err := pack.CheckPublishable(ref, path); err != nil {
+		if errors.Is(err, pack.ErrInvalidPack) {
+			return fmt.Errorf("%s is not a valid pack to publish as %s: %w", path, ref, err)
+		}
+		return err
 	}
 	// A published version is immutable: one that consumers can't load would
 	// burn its tag. Load it exactly as they will before sending anything.

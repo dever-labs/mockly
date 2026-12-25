@@ -79,4 +79,25 @@ defmodule Mockly.Testcontainers.IntegrationTest do
 
     assert count >= 1
   end
+
+  test "pack: reaches the server", %{base_url: base_url} do
+    # No pack is loaded, so every helper given a pack is refused naming it:
+    # proof that ?pack= arrives decoded as the pack's host/namespace/name.
+    pack = "reg.example.com/acme/pay"
+    want = ~s(no pack "#{pack}" is loaded)
+
+    for call <- [
+          fn -> Client.get_calls(base_url, "m1", pack: pack) end,
+          fn -> Client.clear_calls(base_url, "m1", pack: pack) end,
+          fn ->
+            Client.wait_for_calls(base_url, "m1", count: 0, timeout_seconds: 1, pack: pack)
+          end,
+          fn -> Client.get_logs(base_url, "m1", pack: pack) end
+        ] do
+      assert {:error, {:unexpected_status, 404, %{"error" => message}}} = call.()
+      assert message =~ want
+    end
+
+    assert {:ok, []} = Client.get_logs(base_url, "m1")
+  end
 end

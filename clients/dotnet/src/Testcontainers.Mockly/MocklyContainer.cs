@@ -101,7 +101,15 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
 
     /// <inheritdoc cref="IMocklyServer.GetLogsAsync"/>
     public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, CancellationToken cancellationToken)
-        => GetAsync<IReadOnlyList<CallEntry>>(GetOrCreateHttpClient(), WithMatchedId("/api/logs", matchedId), cancellationToken);
+        => GetLogsAsync(matchedId, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task<IReadOnlyList<CallEntry>> IMocklyServer.GetLogsAsync(string? matchedId, string? pack)
+        => GetLogsAsync(matchedId, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.GetLogsAsync(string?, string?)"/>
+    public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, string? pack, CancellationToken cancellationToken = default)
+        => GetAsync<IReadOnlyList<CallEntry>>(GetOrCreateHttpClient(), MocklyPaths.Logs("/api/logs", matchedId, pack), cancellationToken);
 
     /// <inheritdoc/>
     public Task ClearLogsAsync()
@@ -116,8 +124,16 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
         => GetLogsCountAsync(matchedId, default);
 
     /// <inheritdoc cref="IMocklyServer.GetLogsCountAsync"/>
-    public async Task<int> GetLogsCountAsync(string? matchedId, CancellationToken cancellationToken)
-        => (await GetAsync<CountResponse>(GetOrCreateHttpClient(), WithMatchedId("/api/logs/count", matchedId), cancellationToken).ConfigureAwait(false)).Count;
+    public Task<int> GetLogsCountAsync(string? matchedId, CancellationToken cancellationToken)
+        => GetLogsCountAsync(matchedId, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task<int> IMocklyServer.GetLogsCountAsync(string? matchedId, string? pack)
+        => GetLogsCountAsync(matchedId, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.GetLogsCountAsync(string?, string?)"/>
+    public async Task<int> GetLogsCountAsync(string? matchedId, string? pack, CancellationToken cancellationToken = default)
+        => (await GetAsync<CountResponse>(GetOrCreateHttpClient(), MocklyPaths.Logs("/api/logs/count", matchedId, pack), cancellationToken).ConfigureAwait(false)).Count;
 
     /// <inheritdoc/>
     public Task<IReadOnlyList<Scenario>> ListScenariosAsync()
@@ -213,7 +229,15 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
 
     /// <inheritdoc cref="IMocklyServer.GetCallsAsync"/>
     public Task<CallSummary> GetCallsAsync(string mockId, CancellationToken cancellationToken = default)
-        => GetAsync<CallSummary>(GetOrCreateHttpClient(), $"/api/calls/http/{Uri.EscapeDataString(mockId)}", cancellationToken);
+        => GetCallsAsync(mockId, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task<CallSummary> IMocklyServer.GetCallsAsync(string mockId, string? pack)
+        => GetCallsAsync(mockId, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.GetCallsAsync(string, string?)"/>
+    public Task<CallSummary> GetCallsAsync(string mockId, string? pack, CancellationToken cancellationToken = default)
+        => GetAsync<CallSummary>(GetOrCreateHttpClient(), MocklyPaths.Calls(mockId, pack), cancellationToken);
 
     /// <inheritdoc/>
     public Task ClearCallsAsync(string mockId)
@@ -221,7 +245,15 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
 
     /// <inheritdoc cref="IMocklyServer.ClearCallsAsync"/>
     public Task ClearCallsAsync(string mockId, CancellationToken cancellationToken = default)
-        => DeleteAsync(GetOrCreateHttpClient(), $"/api/calls/http/{Uri.EscapeDataString(mockId)}", cancellationToken);
+        => ClearCallsAsync(mockId, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task IMocklyServer.ClearCallsAsync(string mockId, string? pack)
+        => ClearCallsAsync(mockId, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.ClearCallsAsync(string, string?)"/>
+    public Task ClearCallsAsync(string mockId, string? pack, CancellationToken cancellationToken = default)
+        => DeleteAsync(GetOrCreateHttpClient(), MocklyPaths.Calls(mockId, pack), cancellationToken);
 
     /// <inheritdoc/>
     public Task ClearAllCallsAsync()
@@ -237,10 +269,18 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
 
     /// <inheritdoc cref="IMocklyServer.WaitForCallsAsync"/>
     public Task<CallSummary> WaitForCallsAsync(string mockId, int count, TimeSpan? timeout, CancellationToken cancellationToken)
+        => WaitForCallsAsync(mockId, count, timeout, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task<CallSummary> IMocklyServer.WaitForCallsAsync(string mockId, int count, TimeSpan? timeout, string? pack)
+        => WaitForCallsAsync(mockId, count, timeout, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.WaitForCallsAsync(string, int, TimeSpan?, string?)"/>
+    public Task<CallSummary> WaitForCallsAsync(string mockId, int count, TimeSpan? timeout, string? pack, CancellationToken cancellationToken = default)
     {
         var t = timeout ?? TimeSpan.FromSeconds(10);
         var body = new { count, timeout = $"{(long)t.TotalMilliseconds}ms" };
-        return PostAndReadAsync<CallSummary>(GetOrCreateHttpClient(), $"/api/calls/http/{Uri.EscapeDataString(mockId)}/wait", body, cancellationToken);
+        return PostAndReadAsync<CallSummary>(GetOrCreateHttpClient(), MocklyPaths.Wait(mockId, pack), body, cancellationToken);
     }
 
     /// <summary>Disposes the HTTP client and the underlying container.</summary>
@@ -314,11 +354,6 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
 
         return _http;
     }
-
-    private static string WithMatchedId(string path, string? matchedId)
-        => string.IsNullOrEmpty(matchedId)
-            ? path
-            : $"{path}?matched_id={Uri.EscapeDataString(matchedId)}";
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, string errorPrefix, CancellationToken cancellationToken)
     {

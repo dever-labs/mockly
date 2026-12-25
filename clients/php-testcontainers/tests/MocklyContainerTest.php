@@ -369,4 +369,38 @@ final class MocklyContainerTest extends TestCase
         self::assertStringContainsString('scenarios:', $yaml);
         self::assertStringContainsString('s1', $yaml);
     }
+
+    public function testPackIsSentOnlyWhenGiven(): void
+    {
+        $pack = 'reg.example.com/acme/pay';
+        $q = 'pack=reg.example.com%2Facme%2Fpay';
+        $summary = json_encode(['mock_id' => 'm1', 'count' => 1, 'calls' => []]);
+        $cases = [
+            [$summary, fn (?string $p) => $this->container()->getCalls('m1', $p), 'GET', "/api/calls/http/m1?{$q}", '/api/calls/http/m1'],
+            ['', fn (?string $p) => $this->container()->clearCalls('m1', $p), 'DELETE', "/api/calls/http/m1?{$q}", '/api/calls/http/m1'],
+            [$summary, fn (?string $p) => $this->container()->waitForCalls('m1', 1, 1, $p), 'POST', "/api/calls/http/m1/wait?{$q}", '/api/calls/http/m1/wait'],
+            ['[]', fn (?string $p) => $this->container()->getLogs('m1', $p), 'GET', "/api/logs?matched_id=m1&{$q}", '/api/logs?matched_id=m1'],
+            [json_encode(['count' => 0]), fn (?string $p) => $this->container()->getLogsCount('m1', $p), 'GET', "/api/logs/count?matched_id=m1&{$q}", '/api/logs/count?matched_id=m1'],
+        ];
+        foreach ($cases as [$body, $call, $method, $withPack, $bare]) {
+            self::$fake->setResponse(200, $body);
+            $call($pack);
+            self::assertSame($method, self::$fake->lastRequest()['method']);
+            self::assertSame($withPack, self::$fake->lastRequest()['full_path']);
+            $call(null);
+            self::assertSame($bare, self::$fake->lastRequest()['full_path']);
+        }
+    }
+
+    public function testGetLogsParsesMatchedSource(): void
+    {
+        self::$fake->setResponse(200, json_encode([[
+            'id' => 'c1', 'timestamp' => 't', 'protocol' => 'http', 'path' => '/x', 'duration_ms' => 1,
+            'matched_id' => 'm1', 'matched_source' => 'reg.example.com/acme/pay',
+        ]]));
+
+        $logs = $this->container()->getLogs('m1', 'reg.example.com/acme/pay');
+
+        self::assertSame('reg.example.com/acme/pay', $logs[0]->matchedSource);
+    }
 }

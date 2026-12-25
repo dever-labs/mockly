@@ -237,4 +237,36 @@ defmodule Mockly.Testcontainers.ClientTest do
     assert req.method == "DELETE"
     assert req.path == "/api/calls/http/m1"
   end
+
+  describe "pack:" do
+    @pack "reg.example.com/acme/pay"
+    @pack_q "pack=reg.example.com%2Facme%2Fpay"
+
+    test "is sent only when given", %{fake: fake, base_url: base_url} do
+      cases = [
+        {~s({"count":0}), &Client.get_calls(base_url, "m1", &1), "/api/calls/http/m1"},
+        {"", &Client.clear_calls(base_url, "m1", &1), "/api/calls/http/m1"},
+        {~s({"count":1}), &Client.wait_for_calls(base_url, "m1", [count: 1] ++ &1),
+         "/api/calls/http/m1/wait"},
+        {"[]", &Client.get_logs(base_url, "m1", &1), "/api/logs?matched_id=m1"}
+      ]
+
+      for {body, call, bare} <- cases do
+        FakeApi.set_response(fake, 200, body)
+        call.(pack: @pack)
+        sep = if String.contains?(bare, "?"), do: "&", else: "?"
+        assert FakeApi.last_request(fake).path == bare <> sep <> @pack_q
+        call.([])
+        assert FakeApi.last_request(fake).path == bare
+        call.(pack: nil)
+        assert FakeApi.last_request(fake).path == bare
+      end
+    end
+
+    test "get_logs passes matched_source through", %{fake: fake, base_url: base_url} do
+      FakeApi.set_response(fake, 200, ~s([{"matched_id":"m1","matched_source":"#{@pack}"}]))
+
+      assert {:ok, [%{"matched_source" => @pack}]} = Client.get_logs(base_url, "m1", pack: @pack)
+    end
+  end
 end

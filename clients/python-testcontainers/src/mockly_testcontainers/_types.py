@@ -69,6 +69,10 @@ class CallEntry:
     body: Optional[str] = None
     matched_id: Optional[str] = None
     path_params: dict[str, str] = field(default_factory=dict)
+    # The mock pack ("host/namespace/name") the matched mock came from; None
+    # for a local mock or an unmatched request. Last, so that positional
+    # construction stays as it was.
+    matched_source: Optional[str] = None
 
 
 @dataclass

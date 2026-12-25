@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,7 +249,7 @@ func TestIntegration_UpdateAndPatchMock(t *testing.T) {
 	}
 
 	updatedMock := mocklydriver.Mock{
-		ID: mock.ID,
+		ID:      mock.ID,
 		Request: mock.Request,
 		Response: mocklydriver.MockResponse{
 			Status: http.StatusOK,
@@ -620,4 +621,50 @@ func mustDoRequest(t *testing.T, method, url string) *http.Response {
 	}
 
 	return resp
+}
+
+// TestIntegration_InPack checks that the server receives ?pack=: with no
+// pack loaded, every helper given InPack is refused naming that pack, and
+// the same helper without it addresses the local mock.
+func TestIntegration_InPack(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	c, err := Run(ctx)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		if err := c.Terminate(cleanupCtx); err != nil {
+			t.Logf("Terminate: %v", err)
+		}
+	})
+
+	const pack = "reg.example.com/acme/pay"
+	want := `no pack \"` + pack + `\" is loaded`
+	calls := map[string]func(...mocklydriver.CallOption) error{
+		"GetCalls":   func(o ...mocklydriver.CallOption) error { _, err := c.GetCalls(ctx, "m1", o...); return err },
+		"ClearCalls": func(o ...mocklydriver.CallOption) error { return c.ClearCalls(ctx, "m1", o...) },
+		"WaitForCalls": func(o ...mocklydriver.CallOption) error {
+			_, err := c.WaitForCalls(ctx, "m1", 0, time.Second, o...)
+			return err
+		},
+		"GetLogs":      func(o ...mocklydriver.CallOption) error { _, err := c.GetLogs(ctx, "m1", o...); return err },
+		"GetLogsCount": func(o ...mocklydriver.CallOption) error { _, err := c.GetLogsCount(ctx, "m1", o...); return err },
+	}
+	for name, call := range calls {
+		if err := call(InPack(pack)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s(InPack): err = %v, want it to contain %s", name, err, want)
+		}
+		if name == "GetCalls" || name == "ClearCalls" || name == "WaitForCalls" {
+			continue // the local mock m1 does not exist either
+		}
+		if err := call(); err != nil {
+			t.Errorf("%s(): %v", name, err)
+		}
+	}
 }

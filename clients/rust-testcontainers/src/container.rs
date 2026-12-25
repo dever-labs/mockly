@@ -153,7 +153,18 @@ impl MocklyContainer {
         &self,
         matched_id: Option<&str>,
     ) -> Result<Vec<CallEntry>, Box<dyn std::error::Error>> {
-        self.api.get_logs(matched_id)
+        self.api.get_logs(None, matched_id)
+    }
+
+    /// As [`get_logs`](Self::get_logs), but `matched_id` names the mock of
+    /// mock pack `pack` (`host/namespace/name`, sent as `?pack=`); `None`
+    /// means the local mock.
+    pub fn get_logs_in_pack(
+        &self,
+        pack: Option<&str>,
+        matched_id: Option<&str>,
+    ) -> Result<Vec<CallEntry>, Box<dyn std::error::Error>> {
+        self.api.get_logs(pack, matched_id)
     }
 
     pub fn clear_logs(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -164,15 +175,45 @@ impl MocklyContainer {
         &self,
         matched_id: Option<&str>,
     ) -> Result<i64, Box<dyn std::error::Error>> {
-        self.api.get_logs_count(matched_id)
+        self.api.get_logs_count(None, matched_id)
+    }
+
+    /// As [`get_logs_count`](Self::get_logs_count), for the mock of mock
+    /// pack `pack`; `None` means the local mock.
+    pub fn get_logs_count_in_pack(
+        &self,
+        pack: Option<&str>,
+        matched_id: Option<&str>,
+    ) -> Result<i64, Box<dyn std::error::Error>> {
+        self.api.get_logs_count(pack, matched_id)
     }
 
     pub fn get_calls(&self, mock_id: &str) -> Result<CallSummary, Box<dyn std::error::Error>> {
-        self.api.get_calls(mock_id)
+        self.api.get_calls(None, mock_id)
+    }
+
+    /// Returns recorded calls for the mock with that ID in mock pack `pack`
+    /// (`host/namespace/name`, sent as `?pack=`); `None` means the local mock.
+    pub fn get_calls_in_pack(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+    ) -> Result<CallSummary, Box<dyn std::error::Error>> {
+        self.api.get_calls(pack, mock_id)
     }
 
     pub fn clear_calls(&self, mock_id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        self.api.clear_calls(mock_id)
+        self.api.clear_calls(None, mock_id)
+    }
+
+    /// Clears recorded calls for the mock with that ID in mock pack `pack`;
+    /// `None` means the local mock.
+    pub fn clear_calls_in_pack(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.api.clear_calls(pack, mock_id)
     }
 
     pub fn clear_all_calls(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -185,7 +226,19 @@ impl MocklyContainer {
         count: usize,
         timeout: Duration,
     ) -> Result<CallSummary, Box<dyn std::error::Error>> {
-        self.api.wait_for_calls(mock_id, count, timeout)
+        self.api.wait_for_calls(None, mock_id, count, timeout)
+    }
+
+    /// As [`wait_for_calls`](Self::wait_for_calls), for the mock with that ID
+    /// in mock pack `pack`; `None` means the local mock.
+    pub fn wait_for_calls_in_pack(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+        count: usize,
+        timeout: Duration,
+    ) -> Result<CallSummary, Box<dyn std::error::Error>> {
+        self.api.wait_for_calls(pack, mock_id, count, timeout)
     }
 }
 
@@ -343,30 +396,44 @@ impl ApiClient {
 
     fn get_logs(
         &self,
+        pack: Option<&str>,
         matched_id: Option<&str>,
     ) -> Result<Vec<CallEntry>, Box<dyn std::error::Error>> {
-        let url = self.with_optional_matched_id("/api/logs", matched_id)?;
-        self.get_json_from_url(url, "/api/logs")
+        self.get_json(&with_query("/api/logs", &[("matched_id", matched_id), ("pack", pack)]))
     }
 
     fn clear_logs(&self) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status("DELETE", "/api/logs", None, &[200], "clear_logs")
     }
 
-    fn get_logs_count(&self, matched_id: Option<&str>) -> Result<i64, Box<dyn std::error::Error>> {
-        let url = self.with_optional_matched_id("/api/logs/count", matched_id)?;
-        let response: CountResponse = self.get_json_from_url(url, "/api/logs/count")?;
+    fn get_logs_count(
+        &self,
+        pack: Option<&str>,
+        matched_id: Option<&str>,
+    ) -> Result<i64, Box<dyn std::error::Error>> {
+        let response: CountResponse = self.get_json(&with_query(
+            "/api/logs/count",
+            &[("matched_id", matched_id), ("pack", pack)],
+        ))?;
         Ok(response.count)
     }
 
-    fn get_calls(&self, mock_id: &str) -> Result<CallSummary, Box<dyn std::error::Error>> {
-        self.get_json(&format!("/api/calls/http/{mock_id}"))
+    fn get_calls(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+    ) -> Result<CallSummary, Box<dyn std::error::Error>> {
+        self.get_json(&with_query(&format!("/api/calls/http/{mock_id}"), &[("pack", pack)]))
     }
 
-    fn clear_calls(&self, mock_id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn clear_calls(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status(
             "DELETE",
-            &format!("/api/calls/http/{mock_id}"),
+            &with_query(&format!("/api/calls/http/{mock_id}"), &[("pack", pack)]),
             None,
             &[200],
             "clear_calls",
@@ -379,13 +446,14 @@ impl ApiClient {
 
     fn wait_for_calls(
         &self,
+        pack: Option<&str>,
         mock_id: &str,
         count: usize,
         timeout: Duration,
     ) -> Result<CallSummary, Box<dyn std::error::Error>> {
         let resp = self.request(
             "POST",
-            &format!("/api/calls/http/{mock_id}/wait"),
+            &with_query(&format!("/api/calls/http/{mock_id}/wait"), &[("pack", pack)]),
             Some(serde_json::json!({
                 "count": count,
                 "timeout": format!("{}ms", timeout.as_millis()),
@@ -412,21 +480,6 @@ impl ApiClient {
         path: &str,
     ) -> Result<T, Box<dyn std::error::Error>> {
         let resp = self.request("GET", path, None)?;
-        let status = resp.status().as_u16();
-        let body = resp.text()?;
-        if status == 200 {
-            Ok(serde_json::from_str(&body)?)
-        } else {
-            Err(format!("GET {path} failed: {status}: {body}").into())
-        }
-    }
-
-    fn get_json_from_url<T: serde::de::DeserializeOwned>(
-        &self,
-        url: reqwest::Url,
-        path: &str,
-    ) -> Result<T, Box<dyn std::error::Error>> {
-        let resp = self.request_url("GET", url, None)?;
         let status = resp.status().as_u16();
         let body = resp.text()?;
         if status == 200 {
@@ -488,18 +541,6 @@ impl ApiClient {
         }
     }
 
-    fn with_optional_matched_id(
-        &self,
-        path: &str,
-        matched_id: Option<&str>,
-    ) -> Result<reqwest::Url, Box<dyn std::error::Error>> {
-        let mut url = reqwest::Url::parse(&format!("{}{}", self.api_base, path))?;
-        if let Some(matched_id) = matched_id {
-            url.query_pairs_mut().append_pair("matched_id", matched_id);
-        }
-        Ok(url)
-    }
-
     fn expect_status(
         &self,
         method: &str,
@@ -553,6 +594,20 @@ impl ApiClient {
         };
 
         Ok(builder.send()?)
+    }
+}
+
+/// Appends the given (non-empty) query parameters to `path`, URL-encoded.
+fn with_query(path: &str, params: &[(&str, Option<&str>)]) -> String {
+    let mut query = reqwest::Url::parse("http://query.invalid/").expect("static URL");
+    for (name, value) in params {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            query.query_pairs_mut().append_pair(name, value);
+        }
+    }
+    match query.query() {
+        Some(q) if !q.is_empty() => format!("{path}?{q}"),
+        _ => path.to_string(),
     }
 }
 
@@ -868,7 +923,7 @@ mod http_tests {
     #[test]
     fn get_logs_gets_logs_endpoint() {
         let (api, handle) = fake_api(200, Some("[]"));
-        let result = api.get_logs(None).unwrap();
+        let result = api.get_logs(None, None).unwrap();
         assert!(result.is_empty());
         assert_request(&handle.join().unwrap(), "GET", "/api/logs");
     }
@@ -876,7 +931,7 @@ mod http_tests {
     #[test]
     fn get_logs_with_matched_id_adds_query_param() {
         let (api, handle) = fake_api(200, Some("[]"));
-        assert!(api.get_logs(Some("m1")).is_ok());
+        assert!(api.get_logs(None, Some("m1")).is_ok());
         let first_line = handle.join().unwrap();
         assert!(
             first_line.contains("matched_id=m1"),
@@ -894,7 +949,7 @@ mod http_tests {
     #[test]
     fn get_logs_count_parses_count_field() {
         let (api, handle) = fake_api(200, Some(r#"{"count":3}"#));
-        let count = api.get_logs_count(None).unwrap();
+        let count = api.get_logs_count(None, None).unwrap();
         assert_eq!(count, 3);
         assert_request(&handle.join().unwrap(), "GET", "/api/logs/count");
     }
@@ -903,14 +958,14 @@ mod http_tests {
     fn get_calls_gets_calls_for_mock() {
         let body = r#"{"mock_id":"m1","count":2,"calls":[]}"#;
         let (api, handle) = fake_api(200, Some(body));
-        assert!(api.get_calls("m1").is_ok());
+        assert!(api.get_calls(None, "m1").is_ok());
         assert_request(&handle.join().unwrap(), "GET", "/api/calls/http/m1");
     }
 
     #[test]
     fn clear_calls_deletes_calls_for_mock() {
         let (api, handle) = fake_api(200, None);
-        assert!(api.clear_calls("m1").is_ok());
+        assert!(api.clear_calls(None, "m1").is_ok());
         assert_request(&handle.join().unwrap(), "DELETE", "/api/calls/http/m1");
     }
 
@@ -926,7 +981,7 @@ mod http_tests {
         let body = r#"{"mock_id":"m1","count":1,"calls":[]}"#;
         let (api, handle) = fake_api(200, Some(body));
         let result = api
-            .wait_for_calls("m1", 1, Duration::from_millis(100))
+            .wait_for_calls(None, "m1", 1, Duration::from_millis(100))
             .unwrap();
         assert_eq!(result.mock_id, "m1");
         assert_request(&handle.join().unwrap(), "POST", "/api/calls/http/m1/wait");
@@ -935,7 +990,7 @@ mod http_tests {
     #[test]
     fn wait_for_calls_returns_error_on_timeout_status() {
         let (api, handle) = fake_api(408, None);
-        let result = api.wait_for_calls("m1", 1, Duration::from_millis(50));
+        let result = api.wait_for_calls(None, "m1", 1, Duration::from_millis(50));
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("timeout"));
         assert_request(&handle.join().unwrap(), "POST", "/api/calls/http/m1/wait");
@@ -955,4 +1010,48 @@ mod http_tests {
         let api = ApiClient::new("http://127.0.0.1:9999".to_string());
         assert_eq!(api.api_base, "http://127.0.0.1:9999");
     }
+
+    // ── ?pack= on the helpers that address a mock by ID ────────────────────
+
+    const PACK: &str = "reg.example.com/acme/pay";
+    const PACK_Q: &str = "pack=reg.example.com%2Facme%2Fpay";
+
+    fn request_line(body: &'static str, call: impl FnOnce(&ApiClient)) -> String {
+        let (api, handle) = fake_api(200, Some(body));
+        call(&api);
+        handle.join().unwrap()
+    }
+
+    #[test]
+    fn pack_is_sent_only_when_given() {
+        let summary = r#"{"mock_id":"m1","count":1,"calls":[]}"#;
+        type PackCall = Box<dyn Fn(&ApiClient, Option<&str>)>;
+        let cases: Vec<(&'static str, PackCall, String, String)> = vec![
+            (summary, Box::new(|a, p| { a.get_calls(p, "m1").unwrap(); }),
+                format!("GET /api/calls/http/m1?{PACK_Q} HTTP/1.1"), "GET /api/calls/http/m1 HTTP/1.1".into()),
+            ("", Box::new(|a, p| { a.clear_calls(p, "m1").unwrap(); }),
+                format!("DELETE /api/calls/http/m1?{PACK_Q} HTTP/1.1"), "DELETE /api/calls/http/m1 HTTP/1.1".into()),
+            (summary, Box::new(|a, p| { a.wait_for_calls(p, "m1", 1, Duration::from_millis(50)).unwrap(); }),
+                format!("POST /api/calls/http/m1/wait?{PACK_Q} HTTP/1.1"), "POST /api/calls/http/m1/wait HTTP/1.1".into()),
+            ("[]", Box::new(|a, p| { a.get_logs(p, Some("m1")).unwrap(); }),
+                format!("GET /api/logs?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs?matched_id=m1 HTTP/1.1".into()),
+            (r#"{"count":0}"#, Box::new(|a, p| { a.get_logs_count(p, Some("m1")).unwrap(); }),
+                format!("GET /api/logs/count?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs/count?matched_id=m1 HTTP/1.1".into()),
+        ];
+        for (body, call, with_pack, bare) in cases {
+            assert_eq!(request_line(body, |a| call(a, Some(PACK))), with_pack);
+            assert_eq!(request_line(body, |a| call(a, None)), bare);
+            assert_eq!(request_line(body, |a| call(a, Some(""))), bare);
+        }
+    }
+
+    #[test]
+    fn call_entry_parses_matched_source() {
+        let body = r#"[{"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1","matched_source":"reg.example.com/acme/pay"}]"#;
+        let (api, handle) = fake_api(200, Some(body));
+        let logs = api.get_logs(Some(PACK), Some("m1")).unwrap();
+        let _ = handle.join();
+        assert_eq!(logs[0].matched_source.as_deref(), Some(PACK));
+    }
 }
+

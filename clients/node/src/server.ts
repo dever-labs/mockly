@@ -11,6 +11,7 @@ import type {
   HttpMock,
   MockResponsePatch,
   MocklyServerOptions,
+  PackOptions,
   Scenario,
 } from './types.js'
 import type { InstallOptions } from './install.js'
@@ -161,12 +162,12 @@ export class MocklyServer {
     if (!res.ok) throw new Error(`deleteState(${key}) failed: HTTP ${res.status}`)
   }
 
-  /** Returns recorded logs, optionally filtered by matched mock ID. */
-  async getLogs(matchedId?: string): Promise<CallEntry[]> {
-    const path = matchedId
-      ? `/api/logs?matched_id=${encodeURIComponent(matchedId)}`
-      : '/api/logs'
-    return this._get<CallEntry[]>(path)
+  /**
+   * Returns recorded logs, optionally filtered by matched mock ID (with
+   * `options.pack`, that pack's mock with that ID).
+   */
+  async getLogs(matchedId?: string, options: PackOptions = {}): Promise<CallEntry[]> {
+    return this._get<CallEntry[]>(withQuery('/api/logs', { matched_id: matchedId, pack: options.pack }))
   }
 
   /** Clears all recorded logs. */
@@ -175,12 +176,12 @@ export class MocklyServer {
     if (!res.ok) throw new Error(`clearLogs failed: HTTP ${res.status}`)
   }
 
-  /** Returns the number of recorded logs, optionally filtered by matched mock ID. */
-  async getLogsCount(matchedId?: string): Promise<number> {
-    const path = matchedId
-      ? `/api/logs/count?matched_id=${encodeURIComponent(matchedId)}`
-      : '/api/logs/count'
-    const res = await this._get<{ count: number }>(path)
+  /**
+   * Returns the number of recorded logs, optionally filtered by matched mock
+   * ID (with `options.pack`, that pack's mock with that ID).
+   */
+  async getLogsCount(matchedId?: string, options: PackOptions = {}): Promise<number> {
+    const res = await this._get<{ count: number }>(withQuery('/api/logs/count', { matched_id: matchedId, pack: options.pack }))
     return res.count
   }
 
@@ -249,9 +250,10 @@ export class MocklyServer {
   /**
    * Returns the recorded calls for a specific HTTP mock.
    * @param mockId the mock ID to look up
+   * @param options `pack` addresses that mock pack's mock instead of the local one
    */
-  async getCalls(mockId: string): Promise<CallSummary> {
-    const res = await fetch(`${this.apiBase}/api/calls/http/${encodeURIComponent(mockId)}`)
+  async getCalls(mockId: string, options: PackOptions = {}): Promise<CallSummary> {
+    const res = await fetch(`${this.apiBase}${withQuery(`/api/calls/http/${encodeURIComponent(mockId)}`, { pack: options.pack })}`)
     if (!res.ok) throw new Error(`getCalls(${mockId}) failed: HTTP ${res.status}`)
     return res.json() as Promise<CallSummary>
   }
@@ -259,9 +261,10 @@ export class MocklyServer {
   /**
    * Clears recorded calls for a specific HTTP mock.
    * @param mockId the mock ID to clear calls for
+   * @param options `pack` addresses that mock pack's mock instead of the local one
    */
-  async clearCalls(mockId: string): Promise<void> {
-    const res = await fetch(`${this.apiBase}/api/calls/http/${encodeURIComponent(mockId)}`, { method: 'DELETE' })
+  async clearCalls(mockId: string, options: PackOptions = {}): Promise<void> {
+    const res = await fetch(`${this.apiBase}${withQuery(`/api/calls/http/${encodeURIComponent(mockId)}`, { pack: options.pack })}`, { method: 'DELETE' })
     if (!res.ok) throw new Error(`clearCalls(${mockId}) failed: HTTP ${res.status}`)
   }
 
@@ -278,9 +281,10 @@ export class MocklyServer {
    * @param mockId  the mock ID to wait on
    * @param count   minimum number of calls to wait for (default: 1)
    * @param timeout Go-style duration string, e.g. `'5s'`, `'500ms'` (default: `'10s'`)
+   * @param options `pack` addresses that mock pack's mock instead of the local one
    */
-  async waitForCalls(mockId: string, count = 1, timeout = '10s'): Promise<CallSummary> {
-    const res = await this._post(`/api/calls/http/${encodeURIComponent(mockId)}/wait`, { count, timeout })
+  async waitForCalls(mockId: string, count = 1, timeout = '10s', options: PackOptions = {}): Promise<CallSummary> {
+    const res = await this._post(withQuery(`/api/calls/http/${encodeURIComponent(mockId)}/wait`, { pack: options.pack }), { count, timeout })
     if (!res.ok) throw new Error(`waitForCalls(${mockId}, ${count}) timed out: HTTP ${res.status}`)
     return res.json() as Promise<CallSummary>
   }
@@ -423,4 +427,13 @@ ${stderrOutput.trim()}` : ''
 
 function isPortConflict(errorMessage: string): boolean {
   return /address already in use|EADDRINUSE|bind/i.test(errorMessage)
+}
+
+/** Appends the set (non-empty) query parameters to path, URL-encoded. */
+function withQuery(path: string, params: Record<string, string | undefined>): string {
+  const query = Object.entries(params)
+    .filter((kv): kv is [string, string] => typeof kv[1] === 'string' && kv[1] !== '')
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+    .join('&')
+  return query ? `${path}?${query}` : path
 }

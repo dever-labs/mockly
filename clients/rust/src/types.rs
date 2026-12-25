@@ -21,6 +21,10 @@ pub struct CallEntry {
     pub matched_id: Option<String>,
     #[serde(default)]
     pub path_params: HashMap<String, String>,
+    /// The mock pack (`host/namespace/name`) the matched mock came from;
+    /// `None` for a local mock or an unmatched request.
+    #[serde(default)]
+    pub matched_source: Option<String>,
 }
 
 /// Summary of recorded calls for a specific HTTP mock.

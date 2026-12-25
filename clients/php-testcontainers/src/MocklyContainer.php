@@ -208,17 +208,23 @@ final class MocklyContainer
         $this->request('DELETE', '/api/fault', expected: [200, 204]);
     }
 
-    /** @return list<CallEntry> */
-    public function getLogs(?string $matchedId = null): array
+    /**
+     * Recorded logs, optionally filtered by matched mock ID; with $pack (a mock
+     * pack's host/namespace/name, sent as ?pack=) that pack's mock with that ID.
+     *
+     * @return list<CallEntry>
+     */
+    public function getLogs(?string $matchedId = null, ?string $pack = null): array
     {
-        $path = self::withOptionalMatchedId('/api/logs', $matchedId);
+        $path = self::withQuery('/api/logs', ['matched_id' => $matchedId, 'pack' => $pack]);
 
         return array_map(self::parseCallEntry(...), $this->requestJson('GET', $path, expected: [200]));
     }
 
-    public function getLogsCount(?string $matchedId = null): int
+    /** The number of recorded logs, filtered as getLogs() does. */
+    public function getLogsCount(?string $matchedId = null, ?string $pack = null): int
     {
-        $path = self::withOptionalMatchedId('/api/logs/count', $matchedId);
+        $path = self::withQuery('/api/logs/count', ['matched_id' => $matchedId, 'pack' => $pack]);
 
         return (int) ($this->requestJson('GET', $path, expected: [200])['count'] ?? 0);
     }
@@ -228,14 +234,18 @@ final class MocklyContainer
         $this->request('DELETE', '/api/logs', expected: [200]);
     }
 
-    public function getCalls(string $mockId): CallSummary
+    /** Recorded calls of the local mock with that ID, or with $pack (host/namespace/name) that pack's. */
+    public function getCalls(string $mockId, ?string $pack = null): CallSummary
     {
-        return self::parseCallSummary($this->requestJson('GET', '/api/calls/http/' . rawurlencode($mockId), expected: [200]));
+        $path = self::withQuery('/api/calls/http/' . rawurlencode($mockId), ['pack' => $pack]);
+
+        return self::parseCallSummary($this->requestJson('GET', $path, expected: [200]));
     }
 
-    public function clearCalls(string $mockId): void
+    /** Clears the recorded calls of a mock, addressed as getCalls() does. */
+    public function clearCalls(string $mockId, ?string $pack = null): void
     {
-        $this->request('DELETE', '/api/calls/http/' . rawurlencode($mockId), expected: [200]);
+        $this->request('DELETE', self::withQuery('/api/calls/http/' . rawurlencode($mockId), ['pack' => $pack]), expected: [200]);
     }
 
     public function clearAllCalls(): void
@@ -243,9 +253,10 @@ final class MocklyContainer
         $this->request('DELETE', '/api/calls/http', expected: [200]);
     }
 
-    public function waitForCalls(string $mockId, int $count = 1, int $timeoutSeconds = 10): CallSummary
+    /** Waits on a mock addressed as getCalls() does. */
+    public function waitForCalls(string $mockId, int $count = 1, int $timeoutSeconds = 10, ?string $pack = null): CallSummary
     {
-        $path = '/api/calls/http/' . rawurlencode($mockId) . '/wait';
+        $path = self::withQuery('/api/calls/http/' . rawurlencode($mockId) . '/wait', ['pack' => $pack]);
         $body = ['count' => $count, 'timeout' => "{$timeoutSeconds}s"];
 
         try {
@@ -263,13 +274,17 @@ final class MocklyContainer
         return self::parseCallSummary($data);
     }
 
-    private static function withOptionalMatchedId(string $path, ?string $matchedId): string
+    /** @param array<string, ?string> $params appended when non-empty, URL-encoded */
+    private static function withQuery(string $path, array $params): string
     {
-        if ($matchedId === null || $matchedId === '') {
-            return $path;
+        $parts = [];
+        foreach ($params as $name => $value) {
+            if ($value !== null && $value !== '') {
+                $parts[] = $name . '=' . rawurlencode($value);
+            }
         }
 
-        return $path . '?matched_id=' . rawurlencode($matchedId);
+        return $parts === [] ? $path : $path . '?' . implode('&', $parts);
     }
 
     /**
@@ -493,6 +508,7 @@ final class MocklyContainer
             body: $data['body'] ?? null,
             matchedId: $data['matched_id'] ?? null,
             pathParams: $data['path_params'] ?? [],
+            matchedSource: $data['matched_source'] ?? null,
         );
     }
 }

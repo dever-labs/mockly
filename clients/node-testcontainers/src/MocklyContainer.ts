@@ -8,6 +8,7 @@ import type {
   HttpMock,
   MockResponsePatch,
   MocklyServerOptions,
+  PackOptions,
   Scenario,
 } from './types.js'
 
@@ -168,8 +169,9 @@ export class StartedMocklyContainer {
     this.assertOk(res, 'clearFault')
   }
 
-  async getLogs(matchedId?: string): Promise<CallEntry[]> {
-    return this.getJson<CallEntry[]>(this.withMatchedId('/api/logs', matchedId))
+  /** With `options.pack`, matchedId names that mock pack's mock. */
+  async getLogs(matchedId?: string, options: PackOptions = {}): Promise<CallEntry[]> {
+    return this.getJson<CallEntry[]>(this.withMatchedId('/api/logs', matchedId, options.pack))
   }
 
   async clearLogs(): Promise<void> {
@@ -177,19 +179,22 @@ export class StartedMocklyContainer {
     this.assertOk(res, 'clearLogs')
   }
 
-  async getLogsCount(matchedId?: string): Promise<number> {
+  /** With `options.pack`, matchedId names that mock pack's mock. */
+  async getLogsCount(matchedId?: string, options: PackOptions = {}): Promise<number> {
     const data = await this.getJson<{ count: number }>(
-      this.withMatchedId('/api/logs/count', matchedId)
+      this.withMatchedId('/api/logs/count', matchedId, options.pack)
     )
     return data.count
   }
 
-  async getCalls(mockId: string): Promise<CallSummary> {
-    return this.getJson<CallSummary>(`/api/calls/http/${encodeURIComponent(mockId)}`)
+  /** With `options.pack`, the calls of that mock pack's mock with that ID. */
+  async getCalls(mockId: string, options: PackOptions = {}): Promise<CallSummary> {
+    return this.getJson<CallSummary>(withPack(`/api/calls/http/${encodeURIComponent(mockId)}`, options.pack))
   }
 
-  async clearCalls(mockId: string): Promise<void> {
-    const res = await this.delete(`/api/calls/http/${encodeURIComponent(mockId)}`)
+  /** With `options.pack`, clears that mock pack's mock with that ID. */
+  async clearCalls(mockId: string, options: PackOptions = {}): Promise<void> {
+    const res = await this.delete(withPack(`/api/calls/http/${encodeURIComponent(mockId)}`, options.pack))
     this.assertOk(res, `clearCalls(${mockId})`)
   }
 
@@ -198,9 +203,10 @@ export class StartedMocklyContainer {
     this.assertOk(res, 'clearAllCalls()')
   }
 
-  async waitForCalls(mockId: string, count = 1, timeout = '10s'): Promise<CallSummary> {
+  /** With `options.pack`, waits on that mock pack's mock with that ID. */
+  async waitForCalls(mockId: string, count = 1, timeout = '10s', options: PackOptions = {}): Promise<CallSummary> {
     return this.postAndRead<CallSummary>(
-      `/api/calls/http/${encodeURIComponent(mockId)}/wait`,
+      withPack(`/api/calls/http/${encodeURIComponent(mockId)}/wait`, options.pack),
       { count, timeout }
     )
   }
@@ -211,12 +217,15 @@ export class StartedMocklyContainer {
     }
   }
 
-  private withMatchedId(path: string, matchedId?: string): string {
+  private withMatchedId(path: string, matchedId?: string, pack?: string): string {
     if (matchedId === undefined) {
-      return path
+      return withPack(path, pack)
     }
 
     const params = new URLSearchParams({ matched_id: matchedId })
+    if (pack) {
+      params.set('pack', pack)
+    }
     return `${path}?${params.toString()}`
   }
 
@@ -275,6 +284,11 @@ export class StartedMocklyContainer {
   private async delete(path: string): Promise<Response> {
     return fetch(`${this.getApiBase()}${path}`, { method: 'DELETE' })
   }
+}
+
+/** Appends `?pack=<pack>` to path when a (non-empty) pack is given. */
+function withPack(path: string, pack?: string): string {
+  return pack ? `${path}?${new URLSearchParams({ pack }).toString()}` : path
 }
 
 function buildConfigYaml(options: MocklyServerOptions): string {

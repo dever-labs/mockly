@@ -328,10 +328,10 @@ func (r *jsonReader) footprint() (Footprint, error) {
 				switch key {
 				case "port":
 					n, err := r.integer("a port")
-					switch {
-					case err != nil:
+					if err != nil {
 						return err
-					case n < math.MinInt32 || n > math.MaxInt32:
+					}
+					if n < math.MinInt32 || n > math.MaxInt32 {
 						return fmt.Errorf("the port %d is out of range", n)
 					}
 					ep.Port = int(n) // within int32: checked above
@@ -365,16 +365,17 @@ func (r *jsonReader) portRange() (*PortRange, error) {
 		case "from", "to":
 			seen++
 			n, err := r.integer("a passive port")
-			switch {
-			case err != nil:
+			if err != nil {
 				return err
-			case n < 1 || n > maxPort:
+			}
+			if n < 1 || n > maxPort {
 				return fmt.Errorf("the passive port %d is out of range (1-%d)", n, maxPort)
 			}
+			port := int(n) // within 1-maxPort: checked above
 			if key == "from" {
-				pr.From = int(n) // within 1-maxPort: checked above
+				pr.From = port
 			} else {
-				pr.To = int(n)
+				pr.To = port
 			}
 		default:
 			err = r.skip()

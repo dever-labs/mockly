@@ -57,11 +57,15 @@ POST /api/streams/push            deliver one more ad-hoc event
 POST /api/streams/close           end a connection, optionally as an error
 ```
 
-`GET /api/streams` returns an array of `{id, protocol, mock_id, started_at}`.
+`GET /api/streams` returns an array of `{id, protocol, mock_id, source, started_at}`,
+where `source` is the [mock pack](../packs/using-packs.md) the mock comes from
+(absent for a mock of your own config).
 `POST /api/streams/push` and `POST /api/streams/close` take a JSON body
 targeting either one specific connection (`conn_id`, from the list above)
 or every open connection currently serving a mock (`mock_id`, fanning out
-to all of them):
+to all of them). A `mock_id` is your own config's mock; for a pack's mock add
+`?pack=<host/namespace/name>` to the URL. Both answer `{"reached": <n>}`, the
+number of connections reached:
 
 ```jsonc
 // POST /api/streams/push

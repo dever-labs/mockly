@@ -83,7 +83,8 @@ max_concurrent_uploads: 8
 max_concurrent_uploads_per_token: 2
 
 # The longest one upload may take from its first byte to its last (408
-# beyond that). Default 10m; -1 for no limit. Independently of it, an upload
+# beyond that). Default 10m; -1s for no limit (a duration needs its unit:
+# a bare -1 is refused). Independently of it, an upload
 # or a download that moves no byte for 60s is cut off.
 max_upload_duration: 10m
 
@@ -105,8 +106,9 @@ min_free_bytes: 256Mi
 # stored pack.tar.gz files; a publish that would exceed one is refused with
 # 507. max_namespace_bytes applies to every namespace alike, and is what
 # stops a token limited to one namespace from filling the volume.
-# max_versions_per_pack refuses a further version of a pack with 400 (a
-# pack's index.json is capped at 4MiB in any case, roughly 30,000 versions).
+# max_versions_per_pack refuses a further version of a pack with 400. A
+# pack's index.json lists at most 10,000 versions in any case (and 4MiB), so
+# the 10,001st version is a 400 too and a value above 10,000 is never reached.
 max_storage_bytes: 0
 max_namespace_bytes: 0
 max_versions_per_pack: 0

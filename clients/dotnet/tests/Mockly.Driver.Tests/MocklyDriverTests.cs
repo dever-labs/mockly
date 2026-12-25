@@ -918,4 +918,94 @@ public class MocklyDriverTests
         await Assert.ThrowsAsync<HttpRequestException>(() => server.WaitForCallsAsync("m1", 2, TimeSpan.FromSeconds(5)));
     }
 
+
+    // -----------------------------------------------------------------------
+    // ?pack= on the helpers that address a mock by id
+    // -----------------------------------------------------------------------
+
+    private const string Pack = "reg.example.com/acme/pay";
+    private const string PackQuery = "pack=reg.example.com%2Facme%2Fpay";
+
+    [Fact]
+    public async Task PackOverloads_SendPackQuery_AndOnlyWhenGiven()
+    {
+        var handler = new FakeHttpHandler { ResponseBody = CallSummaryJson() };
+        await using var server = CreateTestServer(handler);
+
+        await server.GetCallsAsync("m1", Pack);
+        await server.GetCallsAsync("m1");
+        await server.GetCallsAsync("m1", pack: null);
+        await server.ClearCallsAsync("m1", Pack);
+        await server.WaitForCallsAsync("m1", 1, TimeSpan.FromSeconds(1), Pack);
+        await server.WaitForCallsAsync("m1", 1, TimeSpan.FromSeconds(1));
+
+        handler.ResponseBody = "[]";
+        await server.GetLogsAsync("m1", Pack);
+        await server.GetLogsAsync("m1");
+        handler.ResponseBody = "{\"count\":0}";
+        await server.GetLogsCountAsync("m1", Pack);
+
+        Assert.Equal(new[]
+        {
+            ("GET", $"/api/calls/http/m1?{PackQuery}"),
+            ("GET", "/api/calls/http/m1"),
+            ("GET", "/api/calls/http/m1"),
+            ("DELETE", $"/api/calls/http/m1?{PackQuery}"),
+            ("POST", $"/api/calls/http/m1/wait?{PackQuery}"),
+            ("POST", "/api/calls/http/m1/wait"),
+            ("GET", $"/api/logs?matched_id=m1&{PackQuery}"),
+            ("GET", "/api/logs?matched_id=m1"),
+            ("GET", $"/api/logs/count?matched_id=m1&{PackQuery}"),
+        }, handler.Requests.Select(r => (r.Method, r.PathAndQuery)).ToArray());
+    }
+
+    [Fact]
+    public async Task PackOverloads_ThroughTheInterface_SendPackQuery()
+    {
+        var handler = new FakeHttpHandler { ResponseBody = CallSummaryJson() };
+        await using var server = CreateTestServer(handler);
+        IMocklyServer api = server;
+
+        await api.GetCallsAsync("m1", Pack);
+
+        Assert.Equal($"/api/calls/http/m1?{PackQuery}", handler.Requests.Single().PathAndQuery);
+    }
+
+    [Fact]
+    public async Task GetLogsAsync_ParsesMatchedSource()
+    {
+        var handler = new FakeHttpHandler
+        {
+            ResponseBody = "[{\"id\":\"c1\",\"timestamp\":\"t\",\"protocol\":\"http\",\"path\":\"/x\",\"duration_ms\":1,\"matched_id\":\"m1\",\"matched_source\":\"reg.example.com/acme/pay\"}]"
+        };
+        await using var server = CreateTestServer(handler);
+
+        var logs = await server.GetLogsAsync("m1", Pack);
+
+        Assert.Equal(Pack, logs.Single().MatchedSource);
+    }
+
+    [Fact]
+    public void MocklyPaths_EncodeEveryValue()
+    {
+        Assert.Equal("/api/calls/http/a%2Fb?pack=h%2Fn%2Fp", MocklyPaths.Calls("a/b", "h/n/p"));
+        Assert.Equal("/api/calls/http/a/wait", MocklyPaths.Wait("a", ""));
+        Assert.Equal("/api/logs", MocklyPaths.Logs("/api/logs", null, null));
+    }
+
+    // A newer server adds fields (effective_path and source on a mock,
+    // near_misses on a log entry, and more later): they must be ignored.
+    [Fact]
+    public async Task ResponsesWithUnknownFields_Deserialize()
+    {
+        var handler = new FakeHttpHandler { ResponseBody = "[{\"effective_path\":\"/svc/ping\",\"source\":\"reg.example.com/acme/pay\",\"future\":{\"id\":\"nested\"},\"id\":\"m1\",\"request\":{\"method\":\"GET\",\"path\":\"/ping\",\"x\":1},\"response\":{\"status\":201,\"y\":[1]}}]" };
+        await using var server = CreateTestServer(handler);
+
+        var mock = (await server.ListMocksAsync()).Single();
+        Assert.Equal(("m1", "/ping", 201), (mock.Id, mock.Request.Path, mock.Response.Status));
+
+        handler.ResponseBody = "[{\"near_misses\":[{\"mock_id\":\"m2\",\"reason\":\"path\"}],\"future\":true,\"id\":\"c1\",\"timestamp\":\"t\",\"protocol\":\"http\",\"path\":\"/x\",\"duration_ms\":1,\"matched_id\":\"m1\"}]";
+        var entry = (await server.GetLogsAsync()).Single();
+        Assert.Equal(("c1", "m1"), (entry.Id, entry.MatchedId));
+    }
 }

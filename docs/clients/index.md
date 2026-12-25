@@ -23,6 +23,14 @@ Testcontainers modules:
 - Require no binary download on the host machine
 - Expose the same core concepts: `addMock`, `activateScenario`, `setFault`, `reset`, `stop` / cleanup
 
+> **Mock packs.** The call, wait, clear-calls and log helpers of every
+> driver and Testcontainers module take an optional pack, sent as the
+> management API's `?pack=<host/namespace/name>`, to address a mock from a
+> [mock pack](../packs/using-packs.md); each log entry carries
+> `matched_source`. Scenario and state helpers do not take a pack yet: for a
+> pack's scenario or state, call the
+> [management API](../reference/management-api.md) with `?pack=` directly.
+
 ## Go
 
 ```go

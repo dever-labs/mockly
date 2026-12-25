@@ -1,0 +1,22 @@
+apiVersion: v2
+name: mockly-registry
+description: Mockly's self-hostable pack registry server (`mockly registry serve`)
+type: application
+home: https://mockly.dever.dk
+sources:
+  - https://github.com/dever-labs/mockly
+keywords:
+  - mockly
+  - registry
+  - mock
+kubeVersion: ">=1.27.0-0"
+# Bumped by release-please. Its generic updater rewrites the version on the line
+# that ends in the release-please marker comment and leaves the rest of the file
+# alone, comments included (release-please-config.json, extra-files). Keep the
+# marker on that line; don't edit the version by hand.
+version: 0.17.0 # x-release-please-version
+# Placeholder. deploy.yml packages the chart with --version and --app-version set to
+# the release version, and image.tag defaults to appVersion, so a published chart
+# X.Y.Z runs ghcr.io/dever-labs/mockly:X.Y.Z. A chart from a git checkout has no
+# release behind it: it refuses to render until image.tag (or image.digest) is set.
+appVersion: "0.0.0"

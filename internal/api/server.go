@@ -3,12 +3,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -137,7 +139,12 @@ type SNMPProtocol interface {
 
 // Server is the management API HTTP server.
 type Server struct {
-	cfg       *config.Config
+	cfg *config.Config // as started: what the API itself listens with
+	// current is the config the protocol servers serve: cfg, until a
+	// --watch reload applies another (Reload). POST /api/reset restores
+	// its mocks.
+	currentMu sync.RWMutex
+	current   *config.Config
 	store     *state.Store
 	scenarios *scenarios.Store
 	log       *logger.Logger
@@ -175,6 +182,28 @@ func (s *Server) SetMetrics(m *metrics.Registry) {
 	s.metrics = m
 }
 
+// Reload makes cfg the config the protocol servers serve: apply hands it
+// to them. It runs under the lock POST /api/reset holds, so a reset
+// restores the mocks of the config before or of the one after, never of
+// one the servers no longer serve. Settings read only at startup (the
+// API's port, TLS, CORS) stay as started; a reload that changes them is
+// refused before it gets here.
+func (s *Server) Reload(cfg *config.Config, apply func()) {
+	s.currentMu.Lock()
+	defer s.currentMu.Unlock()
+	if apply != nil {
+		apply()
+	}
+	s.current = cfg
+}
+
+// currentConfig is the config the protocol servers serve (see Reload).
+func (s *Server) currentConfig() *config.Config {
+	s.currentMu.RLock()
+	defer s.currentMu.RUnlock()
+	return s.current
+}
+
 // New creates a management API Server.
 func New(
 	cfg *config.Config,
@@ -205,6 +234,7 @@ func New(
 ) *Server {
 	return &Server{
 		cfg:       cfg,
+		current:   cfg,
 		store:     store,
 		scenarios: sc,
 		log:       log,
@@ -603,7 +633,7 @@ func decodeScenario(r *http.Request) (config.Scenario, error) {
 		return sc, err
 	}
 	if sc.Source != "" {
-		return sc, fmt.Errorf(sourceNotSettable)
+		return sc, errors.New(sourceNotSettable)
 	}
 	return sc, nil
 }
@@ -1184,25 +1214,29 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	engine.ResetSequences()
 	s.scenarios.DeactivateAll()
 
-	// Restore each protocol's mocks to the values from the original config.
+	// Restore each protocol's mocks to those of the config being served:
+	// the one Mockly started with, or the last one a --watch reload applied.
+	s.currentMu.RLock()
+	defer s.currentMu.RUnlock()
+	cfg := s.current
 	if s.http != nil {
 		var mocks []config.HTTPMock
-		if s.cfg.Protocols.HTTP != nil {
-			mocks = s.cfg.Protocols.HTTP.Mocks
+		if cfg.Protocols.HTTP != nil {
+			mocks = cfg.Protocols.HTTP.Mocks
 		}
 		s.http.SetMocks(mocks) // SetMocks also resets call counts
 	}
 	if s.ws != nil {
 		var mocks []config.WebSocketMock
-		if s.cfg.Protocols.WebSocket != nil {
-			mocks = s.cfg.Protocols.WebSocket.Mocks
+		if cfg.Protocols.WebSocket != nil {
+			mocks = cfg.Protocols.WebSocket.Mocks
 		}
 		s.ws.SetMocks(mocks)
 	}
 	if s.grpc != nil {
 		var mocks []config.GRPCMock
-		if s.cfg.Protocols.GRPC != nil {
-			for _, svc := range s.cfg.Protocols.GRPC.Services {
+		if cfg.Protocols.GRPC != nil {
+			for _, svc := range cfg.Protocols.GRPC.Services {
 				mocks = append(mocks, svc.Mocks...)
 			}
 		}
@@ -1210,132 +1244,132 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.graphql != nil {
 		var mocks []config.GraphQLMock
-		if s.cfg.Protocols.GraphQL != nil {
-			mocks = s.cfg.Protocols.GraphQL.Mocks
+		if cfg.Protocols.GraphQL != nil {
+			mocks = cfg.Protocols.GraphQL.Mocks
 		}
 		s.graphql.SetMocks(mocks)
 	}
 	if s.tcp != nil {
 		var mocks []config.TCPMock
-		if s.cfg.Protocols.TCP != nil {
-			mocks = s.cfg.Protocols.TCP.Mocks
+		if cfg.Protocols.TCP != nil {
+			mocks = cfg.Protocols.TCP.Mocks
 		}
 		s.tcp.SetMocks(mocks)
 	}
 	if s.redis != nil {
 		var mocks []config.RedisMock
-		if s.cfg.Protocols.Redis != nil {
-			mocks = s.cfg.Protocols.Redis.Mocks
+		if cfg.Protocols.Redis != nil {
+			mocks = cfg.Protocols.Redis.Mocks
 		}
 		s.redis.SetMocks(mocks)
 		s.redis.ResetData()
 	}
 	if s.smtp != nil {
 		var rules []config.SMTPRule
-		if s.cfg.Protocols.SMTP != nil {
-			rules = s.cfg.Protocols.SMTP.Rules
+		if cfg.Protocols.SMTP != nil {
+			rules = cfg.Protocols.SMTP.Rules
 		}
 		s.smtp.SetRules(rules)
 		s.smtp.GetInbox().Clear()
 	}
 	if s.mqtt != nil {
 		var mocks []config.MQTTMock
-		if s.cfg.Protocols.MQTT != nil {
-			mocks = s.cfg.Protocols.MQTT.Mocks
+		if cfg.Protocols.MQTT != nil {
+			mocks = cfg.Protocols.MQTT.Mocks
 		}
 		s.mqtt.SetMocks(mocks)
 		s.mqtt.GetMessageStore().Clear()
 	}
 	if s.nats != nil {
 		var mocks []config.NATSMock
-		if s.cfg.Protocols.NATS != nil {
-			mocks = s.cfg.Protocols.NATS.Mocks
+		if cfg.Protocols.NATS != nil {
+			mocks = cfg.Protocols.NATS.Mocks
 		}
 		s.nats.SetMocks(mocks)
 		s.nats.GetMessageStore().Clear()
 	}
 	if s.snmp != nil {
 		var mocks []config.SNMPMock
-		if s.cfg.Protocols.SNMP != nil {
-			mocks = s.cfg.Protocols.SNMP.Mocks
+		if cfg.Protocols.SNMP != nil {
+			mocks = cfg.Protocols.SNMP.Mocks
 		}
 		s.snmp.SetMocks(mocks)
 		var traps []config.SNMPTrap
-		if s.cfg.Protocols.SNMP != nil {
-			traps = s.cfg.Protocols.SNMP.Traps
+		if cfg.Protocols.SNMP != nil {
+			traps = cfg.Protocols.SNMP.Traps
 		}
 		s.snmp.SetTraps(traps)
 	}
 	if s.dns != nil {
 		var mocks []config.DNSMock
-		if s.cfg.Protocols.DNS != nil {
-			mocks = s.cfg.Protocols.DNS.Mocks
+		if cfg.Protocols.DNS != nil {
+			mocks = cfg.Protocols.DNS.Mocks
 		}
 		s.dns.SetMocks(mocks)
 	}
 	if s.amqp != nil {
 		var mocks []config.AMQPMock
-		if s.cfg.Protocols.AMQP != nil {
-			mocks = s.cfg.Protocols.AMQP.Mocks
+		if cfg.Protocols.AMQP != nil {
+			mocks = cfg.Protocols.AMQP.Mocks
 		}
 		s.amqp.SetMocks(mocks)
 		s.amqp.GetMessageStore().Clear()
 	}
 	if s.kafka != nil {
 		var mocks []config.KafkaMock
-		if s.cfg.Protocols.Kafka != nil {
-			mocks = s.cfg.Protocols.Kafka.Mocks
+		if cfg.Protocols.Kafka != nil {
+			mocks = cfg.Protocols.Kafka.Mocks
 		}
 		s.kafka.SetMocks(mocks)
 		s.kafka.GetMessageStore().Clear()
 	}
 	if s.ldap != nil {
 		var mocks []config.LDAPMock
-		if s.cfg.Protocols.LDAP != nil {
-			mocks = s.cfg.Protocols.LDAP.Mocks
+		if cfg.Protocols.LDAP != nil {
+			mocks = cfg.Protocols.LDAP.Mocks
 		}
 		s.ldap.SetMocks(mocks)
 	}
 	if s.imap != nil {
 		var items []config.IMAPMailbox
-		if s.cfg.Protocols.IMAP != nil {
-			items = s.cfg.Protocols.IMAP.Mailboxes
+		if cfg.Protocols.IMAP != nil {
+			items = cfg.Protocols.IMAP.Mailboxes
 		}
 		s.imap.SetMailboxes(items)
 	}
 	if s.ftp != nil {
 		var items []config.FTPFile
-		if s.cfg.Protocols.FTP != nil {
-			items = s.cfg.Protocols.FTP.Files
+		if cfg.Protocols.FTP != nil {
+			items = cfg.Protocols.FTP.Files
 		}
 		s.ftp.SetFiles(items)
 	}
 	if s.memcached != nil {
 		var mocks []config.MemcachedMock
-		if s.cfg.Protocols.Memcached != nil {
-			mocks = s.cfg.Protocols.Memcached.Mocks
+		if cfg.Protocols.Memcached != nil {
+			mocks = cfg.Protocols.Memcached.Mocks
 		}
 		s.memcached.SetMocks(mocks)
 	}
 	if s.stomp != nil {
 		var mocks []config.STOMPMock
-		if s.cfg.Protocols.STOMP != nil {
-			mocks = s.cfg.Protocols.STOMP.Mocks
+		if cfg.Protocols.STOMP != nil {
+			mocks = cfg.Protocols.STOMP.Mocks
 		}
 		s.stomp.SetMocks(mocks)
 		s.stomp.GetMessageStore().Clear()
 	}
 	if s.coap != nil {
 		var mocks []config.CoAPMock
-		if s.cfg.Protocols.CoAP != nil {
-			mocks = s.cfg.Protocols.CoAP.Mocks
+		if cfg.Protocols.CoAP != nil {
+			mocks = cfg.Protocols.CoAP.Mocks
 		}
 		s.coap.SetMocks(mocks)
 	}
 	if s.sip != nil {
 		var mocks []config.SIPMock
-		if s.cfg.Protocols.SIP != nil {
-			mocks = s.cfg.Protocols.SIP.Mocks
+		if cfg.Protocols.SIP != nil {
+			mocks = cfg.Protocols.SIP.Mocks
 		}
 		s.sip.SetMocks(mocks)
 	}
@@ -1368,7 +1402,7 @@ func (s *Server) getHTTPCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mockID := chi.URLParam(r, "mockId")
-	entries := s.log.EntriesByMockID(pack, mockID)
+	entries := s.log.EntriesByMockID("http", pack, mockID)
 	if entries == nil {
 		entries = []logger.Entry{}
 	}
@@ -1392,7 +1426,7 @@ func (s *Server) clearHTTPMockCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mockID := chi.URLParam(r, "mockId")
-	s.log.ClearByMockID(pack, mockID)
+	s.log.ClearByMockID("http", pack, mockID)
 	s.http.ResetCallCount(pack, mockID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
@@ -1440,7 +1474,7 @@ func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	entries, err := s.log.WaitFor(ctx, pack, mockID, req.Count)
+	entries, err := s.log.WaitFor(ctx, "http", pack, mockID, req.Count)
 	if err != nil {
 		body := map[string]interface{}{
 			"error":   "timeout waiting for calls",

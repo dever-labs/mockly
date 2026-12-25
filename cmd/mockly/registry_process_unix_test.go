@@ -93,7 +93,7 @@ func TestRegistryServeExitsZeroOnSIGTERM(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close() //nolint:errcheck
-		fmt.Fprintf(conn, "PUT /v1/packs/team/api/1.0.0 HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer process-test-secret\r\nContent-Length: 1048576\r\n\r\n", addr)
+		_, _ = fmt.Fprintf(conn, "PUT /v1/packs/team/api/1.0.0 HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer process-test-secret\r\nContent-Length: 1048576\r\n\r\n", addr)
 		// The one-byte-every-while upload that used to hold a shutdown for
 		// its whole grace period, and make it exit non-zero.
 		stop := make(chan struct{})
@@ -133,7 +133,7 @@ func TestRegistryServeExitsZeroOnSIGTERM(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close() //nolint:errcheck
-		fmt.Fprintf(conn, "GET /v1/packs/team/big/1.0.0/pack.tar.gz HTTP/1.1\r\nHost: %s\r\n\r\n", addr)
+		_, _ = fmt.Fprintf(conn, "GET /v1/packs/team/big/1.0.0/pack.tar.gz HTTP/1.1\r\nHost: %s\r\n\r\n", addr)
 		// Read the head of the response, then stop reading.
 		if _, err := io.ReadFull(conn, make([]byte, 4096)); err != nil {
 			t.Fatal(err)

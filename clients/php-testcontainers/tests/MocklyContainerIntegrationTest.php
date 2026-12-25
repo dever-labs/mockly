@@ -94,4 +94,27 @@ final class MocklyContainerIntegrationTest extends TestCase
 
         self::$container->clearFault();
     }
+
+    public function testPackReachesTheServer(): void
+    {
+        // No pack is loaded, so every helper given a pack is refused naming it:
+        // proof that ?pack= arrives decoded as the pack's host/namespace/name.
+        $pack = 'reg.example.com/acme/pay';
+        $calls = [
+            fn () => self::$container->getCalls('m1', $pack),
+            fn () => self::$container->clearCalls('m1', $pack),
+            fn () => self::$container->waitForCalls('m1', 0, 1, $pack),
+            fn () => self::$container->getLogs('m1', $pack),
+            fn () => self::$container->getLogsCount('m1', $pack),
+        ];
+        foreach ($calls as $call) {
+            try {
+                $call();
+                self::fail('expected the server to refuse an unknown pack');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('no pack \\"' . $pack . '\\" is loaded', $e->getMessage());
+            }
+        }
+        self::assertSame([], self::$container->getLogs('m1'));
+    }
 }

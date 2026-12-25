@@ -43,7 +43,7 @@ func TestUnqualifiedRefLockedUnderAnotherDefaultHost(t *testing.T) {
 	check("start", "127.0.0.1:1", err)
 	_, err = f.start(pack.InstallOptions{Mode: pack.ModeFrozen})
 	check("start --frozen-lockfile", "127.0.0.1:1", err)
-	_, err = reloadConfig(f.cfgPath, false)
+	_, err = testReload(t, f.cfgPath, false)
 	check("reload", "127.0.0.1:1", err)
 	check("fetch", "127.0.0.1:1", f.run(fetchCmd))
 

@@ -12,7 +12,10 @@ type CallEntry struct {
 	Headers    map[string]string `json:"headers,omitempty"`
 	Body       string            `json:"body,omitempty"`
 	MatchedID  string            `json:"matched_id,omitempty"`
-	PathParams map[string]string `json:"path_params,omitempty"`
+	// MatchedSource is the mock pack ("host/namespace/name") the matched
+	// mock came from; empty for a local mock or an unmatched request.
+	MatchedSource string            `json:"matched_source,omitempty"`
+	PathParams    map[string]string `json:"path_params,omitempty"`
 }
 
 // CallSummary holds recorded calls for a specific HTTP mock.
@@ -78,10 +81,10 @@ type ActiveScenariosResponse struct {
 
 // FaultConfig configures global fault injection.
 type FaultConfig struct {
-	Enabled        bool    `json:"enabled"`
-	Delay          string  `json:"delay,omitempty"`
+	Enabled   bool    `json:"enabled"`
+	Delay     string  `json:"delay,omitempty"`
 	Status    *int    `json:"status,omitempty"`
-	ErrorRate      float64 `json:"error_rate,omitempty"` // 0.0–1.0
+	ErrorRate float64 `json:"error_rate,omitempty"` // 0.0–1.0
 }
 
 // Options controls MocklyServer startup.

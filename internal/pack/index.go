@@ -2,6 +2,7 @@ package pack
 
 import (
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -82,17 +83,27 @@ func (ix *Index) normalize() error {
 // its "latest" resolved once, at the end, so merging costs O(n log n) in the
 // number of versions (an upstream pack with thousands of versions is merged
 // in milliseconds, not seconds).
-func MergeIndex(local, upstream *Index) (*Index, error) {
+//
+// The result never lists more versions than a client accepts in an index
+// (maxIndexVersions): clients refuse a longer one, which would make the
+// whole pack unusable through the mirror. Over the limit, upstream-only
+// versions are left out first, so every version stored here (everything
+// ever pulled through) stays listed; dropped reports how many were left
+// out. Within a side, prereleases go before stable versions, each oldest
+// first (by publish time, then tag), and the highest stable version of the
+// whole merge is never left out: "latest", and a range over stable
+// versions (which never matches a prerelease), resolve against the result
+// as they would against the full list — unless the stable versions alone
+// are over the limit, when the oldest of those go too. Only if the local
+// versions alone were over the limit — which a registry's own index can't
+// be — would local versions go as well.
+// A version left out is still served: pulling an exact tag through the
+// mirror asks the upstream's own index, and a lockfile pins exact tags.
+func MergeIndex(local, upstream *Index) (merged *Index, dropped int, err error) {
 	out := &Index{SchemaVersion: SchemaVersion}
-	n := 0
-	for _, ix := range []*Index{local, upstream} {
-		if ix != nil {
-			n += len(ix.Versions)
-		}
-	}
-	out.Versions = make([]IndexVersion, 0, n)
-	seen := make(map[string]struct{}, n)
-	for _, ix := range []*Index{local, upstream} {
+	var own, theirs []IndexVersion
+	seen := make(map[string]struct{})
+	for side, ix := range []*Index{local, upstream} {
 		if ix == nil {
 			continue
 		}
@@ -104,13 +115,80 @@ func MergeIndex(local, upstream *Index) (*Index, error) {
 				continue
 			}
 			seen[v.Tag] = struct{}{}
-			out.Versions = append(out.Versions, v)
+			if side == 0 {
+				own = append(own, v)
+			} else {
+				theirs = append(theirs, v)
+			}
 		}
 	}
-	if err := out.normalize(); err != nil {
-		return nil, err
+	if excess := len(own) + len(theirs) - maxIndexVersions; excess > 0 {
+		keep := highestStable(own, theirs)
+		theirs, dropped = dropForCap(theirs, excess, keep)
+		if excess -= dropped; excess > 0 {
+			var n int
+			own, n = dropForCap(own, excess, keep)
+			dropped += n
+		}
 	}
-	return out, nil
+	out.Versions = make([]IndexVersion, 0, len(own)+len(theirs))
+	out.Versions = append(append(out.Versions, own...), theirs...)
+	if err := out.normalize(); err != nil {
+		return nil, 0, err
+	}
+	return out, dropped, nil
+}
+
+// dropForCap returns vs without up to n of its versions, and how many it
+// dropped: prereleases (and tags that aren't semver, which nothing resolves
+// to) before stable versions, each oldest first (by publish time, then
+// tag), and never the tag keep. vs is reordered.
+func dropForCap(vs []IndexVersion, n int, keep string) ([]IndexVersion, int) {
+	sort.SliceStable(vs, func(i, j int) bool {
+		a, b := vs[i], vs[j]
+		if a.Tag == keep || b.Tag == keep {
+			return b.Tag == keep && a.Tag != keep // keep sorts last: dropped never
+		}
+		if sa, sb := isStableTag(a.Tag), isStableTag(b.Tag); sa != sb {
+			return sb
+		}
+		if !a.PublishedAt.Equal(b.PublishedAt) {
+			return a.PublishedAt.Before(b.PublishedAt)
+		}
+		return a.Tag < b.Tag
+	})
+	droppable := len(vs)
+	if droppable > 0 && vs[droppable-1].Tag == keep {
+		droppable--
+	}
+	n = min(n, droppable)
+	return vs[n:], n
+}
+
+// isStableTag reports whether tag is a semver version without a prerelease.
+func isStableTag(tag string) bool {
+	return isSemver(tag) && !strings.Contains(tag, "-")
+}
+
+// highestStable returns the highest stable version among the given sides,
+// or "" if there is none.
+func highestStable(sides ...[]IndexVersion) string {
+	var tags []string
+	for _, vs := range sides {
+		for _, v := range vs {
+			if isStableTag(v.Tag) {
+				tags = append(tags, v.Tag)
+			}
+		}
+	}
+	if len(tags) == 0 {
+		return ""
+	}
+	latest, err := ResolveTag(Reference{Tag: LatestTag}, tags)
+	if err != nil {
+		return ""
+	}
+	return latest
 }
 
 // MarshalIndex renders an index exactly as a registry serves it.

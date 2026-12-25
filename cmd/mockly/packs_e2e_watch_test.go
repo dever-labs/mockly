@@ -31,7 +31,7 @@ func TestE2EWatchReloadDoesNotMoveASourceToAnotherServer(t *testing.T) {
 	}
 
 	writeTestFile(t, f.cfgPath, strings.ReplaceAll("packs:\n"+packEntry("team/b:1.0.0")+packEntry("team/a:1.0.0"), "HOST", f.host))
-	reloaded, err := reloadConfig(f.cfgPath, false)
+	reloaded, err := testReload(t, f.cfgPath, false)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -60,12 +60,12 @@ func TestE2EWatchReloadDoesNotHandALocalServerToAPack(t *testing.T) {
 	f.mustRun(fetchCmd) // mockly.lock and the cache now hold team/b
 
 	writeTestFile(t, f.cfgPath, "protocols:\n"+strings.ReplaceAll(redis.local, "%d", fmt.Sprint(port)))
-	running, err := reloadConfig(f.cfgPath, false)
+	running, err := testReload(t, f.cfgPath, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, f.cfgPath, strings.ReplaceAll("packs:\n"+packEntry("team/b:1.0.0"), "HOST", f.host))
-	reloaded, err := reloadConfig(f.cfgPath, false)
+	reloaded, err := testReload(t, f.cfgPath, false)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}

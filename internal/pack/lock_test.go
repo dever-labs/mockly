@@ -150,7 +150,7 @@ func TestLockSaveIsAtomic(t *testing.T) {
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("the symlink was replaced (mode %v, err %v)", fi.Mode(), err)
 	}
-	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(target); posixPerms && fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %o, want the original 600", fi.Mode().Perm())
 	}
 	got, err := pack.LoadLock(target)
@@ -314,6 +314,8 @@ func TestLoadLockIsStrict(t *testing.T) {
 		"bad tag":                    {lock(strings.Replace(entry, "tag: ^1.0.0", "tag: newest", 1)), `has the tag "newest"`},
 		"bad resolved_tag":           {lock(strings.Replace(entry, "resolved_tag: 1.2.0", "resolved_tag: ^1.2.0", 1)), `has the resolved_tag "^1.2.0"`},
 		"resolved_tag with build":    {lock(strings.Replace(entry, "resolved_tag: 1.2.0", "resolved_tag: 1.2.0+b", 1)), `has the resolved_tag "1.2.0+b"`},
+		"leading-zero resolved_tag":  {lock(strings.Replace(entry, "resolved_tag: 1.2.0", "resolved_tag: 01.2.0", 1)), "leading zeros are not allowed in a version (01.2.0)"},
+		"leading-zero tag":           {lock(strings.Replace(entry, "tag: ^1.0.0", "tag: ^01.0.0", 1)), "leading zeros are not allowed in a version (01.0.0)"},
 		"empty resolved_tag":         {lock(strings.Replace(entry, "resolved_tag: 1.2.0", "resolved_tag: \"\"", 1)), `has the resolved_tag ""`},
 		"short integrity":            {lock(strings.Replace(entry, fakeDigest("a"), fakeDigest("a")[:40], 1)), "which is not sha256-<64 hex digits>"},
 		"integrity of another kind":  {lock(strings.Replace(entry, fakeDigest("a"), "sha512-"+fakeDigest("a")[7:], 1)), `has the integrity "sha512-`},

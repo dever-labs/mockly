@@ -825,4 +825,68 @@ Content-Length: {}
         let _ = handle.join();
     }
 
+    // ── ?pack= on the helpers that address a mock by ID ────────────────────
+
+    const PACK: &str = "reg.example.com/acme/pay";
+    const PACK_Q: &str = "pack=reg.example.com%2Facme%2Fpay";
+    const SUMMARY: &str = r#"{"mock_id":"m1","count":1,"calls":[]}"#;
+
+    /// A helper call taking the pack to address.
+    type PackCall = Box<dyn Fn(&mockly_driver::MocklyServer, Option<&str>)>;
+
+    /// Runs `call` against a one-shot fake server answering 200 with `body`
+    /// and returns the request line it received.
+    fn request_line(body: &'static str, call: impl FnOnce(&mockly_driver::MocklyServer)) -> String {
+        let (api_port, handle) = start_fake_server_with_body(200, body);
+        let server = server_helpers::new_server_for_test(0, api_port);
+        call(&server);
+        handle.join().unwrap()
+    }
+
+    #[test]
+    fn in_pack_helpers_send_pack_only_when_given() {
+        let cases: Vec<(&str, &'static str, PackCall, String, String)> = vec![
+            ("get_calls", SUMMARY, Box::new(|s, p| { s.get_calls_in_pack(p, "m1").unwrap(); }),
+                format!("GET /api/calls/http/m1?{PACK_Q} HTTP/1.1"), "GET /api/calls/http/m1 HTTP/1.1".into()),
+            ("clear_calls", "{}", Box::new(|s, p| { s.clear_calls_in_pack(p, "m1").unwrap(); }),
+                format!("DELETE /api/calls/http/m1?{PACK_Q} HTTP/1.1"), "DELETE /api/calls/http/m1 HTTP/1.1".into()),
+            ("wait_for_calls", SUMMARY, Box::new(|s, p| { s.wait_for_calls_in_pack(p, "m1", 1, 1).unwrap(); }),
+                format!("POST /api/calls/http/m1/wait?{PACK_Q} HTTP/1.1"), "POST /api/calls/http/m1/wait HTTP/1.1".into()),
+            ("get_logs", "[]", Box::new(|s, p| { s.get_logs_in_pack(p, Some("m1")).unwrap(); }),
+                format!("GET /api/logs?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs?matched_id=m1 HTTP/1.1".into()),
+            ("get_logs_count", r#"{"count":0}"#, Box::new(|s, p| { s.get_logs_count_in_pack(p, Some("m1")).unwrap(); }),
+                format!("GET /api/logs/count?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs/count?matched_id=m1 HTTP/1.1".into()),
+        ];
+        for (name, body, call, with_pack, bare) in cases {
+            assert_eq!(request_line(body, |s| call(s, Some(PACK))), with_pack, "{name} with pack");
+            assert_eq!(request_line(body, |s| call(s, None)), bare, "{name} without pack");
+            assert_eq!(request_line(body, |s| call(s, Some(""))), bare, "{name} with empty pack");
+        }
+        // The pre-pack methods address the local mock, as before.
+        assert_eq!(request_line(SUMMARY, |s| { s.get_calls("m1").unwrap(); }), "GET /api/calls/http/m1 HTTP/1.1");
+    }
+
+    #[test]
+    fn call_entry_parses_matched_source() {
+        let body = r#"[{"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1","matched_source":"reg.example.com/acme/pay"}]"#;
+        let (api_port, handle) = start_fake_server_with_body(200, body);
+        let server = server_helpers::new_server_for_test(0, api_port);
+        let logs = server.get_logs_in_pack(Some(PACK), Some("m1")).expect("get_logs_in_pack");
+        let _ = handle.join();
+        assert_eq!(logs[0].matched_source.as_deref(), Some(PACK));
+    }
+
+    // A newer server adds fields (effective_path and source on a mock,
+    // near_misses on a log entry, and more later): they must be ignored.
+    #[test]
+    fn responses_with_unknown_fields_deserialize() {
+        let (api_port, handle) = start_fake_server_with_body(200, r#"[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]"#);
+        let mocks = server_helpers::new_server_for_test(0, api_port).list_mocks().expect("list_mocks");
+        let _ = handle.join();
+        assert_eq!((mocks[0].id.as_str(), mocks[0].request.path.as_str(), mocks[0].response.status), ("m1", "/ping", 201));
+        let (api_port, handle) = start_fake_server_with_body(200, r#"[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]"#);
+        let logs = server_helpers::new_server_for_test(0, api_port).get_logs(None).expect("get_logs");
+        let _ = handle.join();
+        assert_eq!((logs[0].id.as_str(), logs[0].matched_id.as_deref()), ("c1", Some("m1")));
+    }
 }

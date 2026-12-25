@@ -59,6 +59,10 @@ type Server struct {
 	packs keyedMutex
 
 	summaries summaryCache
+	// damaged holds the "namespace/name:tag" of every version a reconcile
+	// found damaged (pack.Reconcile's Damaged): its tarball is not the one
+	// its manifest.json names, so it is not served (see handleVersionFile).
+	damaged   sync.Map
 	usage     usage
 	probe     storageProbe
 	slots     uploadSlots
@@ -222,21 +226,26 @@ func (s *Server) prepareStorage() error {
 
 // logReconciled reports what a reconcile of one pack found: at error level
 // when versions the index lists are missing from disk (they resolve but
-// can't be downloaded until they are published again) or when the index
+// can't be downloaded until they are published again), when the index
 // stated another digest than a version's tarball has (it was corrected:
 // clients that pinned the index's digest now get a mismatch — the storage
-// was changed behind the registry's back), at warn level when something
-// else had to be repaired.
+// was changed behind the registry's back) or when a version's tarball is
+// not the one its manifest.json names (damaged: it is no longer served), at
+// warn level when something else had to be repaired.
 func (s *Server) logReconciled(r *pack.ReconcileReport) {
 	if !r.Notable() {
 		return
 	}
+	for _, tag := range r.Damaged {
+		s.damaged.Store(r.Pack+":"+tag, true)
+	}
 	level := slog.LevelWarn
-	if len(r.Missing) > 0 || len(r.Corrected) > 0 {
+	if len(r.Missing) > 0 || len(r.Corrected) > 0 || len(r.Damaged) > 0 {
 		level = slog.LevelError
 	}
 	s.log.Log(s.ctx, level, "reconciled pack", "pack", r.Pack, "report", r.String(),
-		"indexed", len(r.Added), "missing", len(r.Missing), "corrected", len(r.Corrected), "incomplete", len(r.Incomplete), "index_rewritten", r.Rewritten)
+		"indexed", len(r.Added), "missing", len(r.Missing), "corrected", len(r.Corrected), "damaged", len(r.Damaged),
+		"incomplete", len(r.Incomplete), "index_rewritten", r.Rewritten)
 }
 
 func (s *Server) stagingDir() string { return filepath.Join(s.cfg.Storage, stagingDirName) }
@@ -629,7 +638,15 @@ func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Versions are immutable, so every file under a tag caches forever.
+	if _, damaged := s.damaged.Load(ref.Repository() + ":" + ref.Tag); damaged && file == pack.TarballName {
+		// Logged (at error level) when the reconcile found it; serving the
+		// bytes would hand out content nobody published.
+		writeError(w, http.StatusInternalServerError, "this version's stored tarball is damaged (it does not match its manifest); the registry operator has to restore it")
+		return
+	}
+	// Versions are immutable, so every file under a tag caches forever. The
+	// header goes on the response only once nothing above refused it; an
+	// error that serveFile answers replaces it (writeError sets no-store).
 	if s.cfg.Private {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	} else {
@@ -768,7 +785,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // writeError is the one shape every error response takes: {"error": "..."}.
+// No error is cacheable: it replaces whatever Cache-Control the handler set
+// for the success it expected (an immutable version file, a no-cache index),
+// so a shared cache never keeps answering an error after it is fixed.
 func writeError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 

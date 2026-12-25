@@ -144,10 +144,11 @@ func (s *Server) handleConn(w http.ResponseWriter, r *http.Request, mock *config
 	}
 
 	s.log.Log(logger.Entry{
-		Protocol:  "websocket",
-		Path:      r.URL.Path,
-		Duration:  time.Since(start).Milliseconds(),
-		MatchedID: mock.ID,
+		Protocol:      "websocket",
+		Path:          r.URL.Path,
+		Duration:      time.Since(start).Milliseconds(),
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
 	})
 
 	for {
@@ -201,12 +202,13 @@ func (s *Server) handleConn(w http.ResponseWriter, r *http.Request, mock *config
 		}
 
 		s.log.Log(logger.Entry{
-			Protocol:  "websocket",
-			Path:      r.URL.Path,
-			Method:    "MESSAGE",
-			Body:      text,
-			Duration:  time.Since(start).Milliseconds(),
-			MatchedID: mock.ID,
+			Protocol:      "websocket",
+			Path:          r.URL.Path,
+			Method:        "MESSAGE",
+			Body:          text,
+			Duration:      time.Since(start).Milliseconds(),
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
 		})
 	}
 }

@@ -86,7 +86,7 @@ Mocks: `add_mock/2`, `list_mocks/1`, `update_mock/3`, `patch_mock/3`, `delete_mo
 State: `get_state/1`, `set_state/2`, `delete_state/2`, `reset/1`
 Scenarios: `list_scenarios/1`, `create_scenario/2`, `get_scenario/2`, `activate_scenario/2`, `deactivate_scenario/2`, `list_active_scenarios/1`
 Faults: `set_fault/2`, `clear_fault/1`
-Logs & calls: `get_logs/2`, `clear_logs/1`, `get_calls/2`, `clear_calls/2`, `wait_for_calls/3`
+Logs & calls: `get_logs/3`, `get_logs_count/3`, `clear_logs/1`, `get_calls/2`, `clear_calls/2`, `wait_for_calls/3`
 
 ## Testing this package
 
@@ -112,7 +112,9 @@ down from full client parity:
 
 **Explicitly deferred pending a decision to pursue full parity:**
 - Publishing to [Hex](https://hex.pm) (`mix hex.publish`).
-- A CI workflow (`.github/workflows/*`) running this package's test suite.
+- A CI workflow of its own running this package's unit tests. (Its
+  integration tests run in `ci.yml`'s `test-testcontainers` job, against an
+  image built from the checkout, with the other testcontainers modules'.)
 - `mkdocs` / `docs/` entries and a "driver" (non-Docker) Elixir package —
   see the issue for the open question of whether a standalone driver is
   wanted in addition to this testcontainers module.

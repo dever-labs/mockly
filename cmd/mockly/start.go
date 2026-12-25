@@ -523,9 +523,13 @@ func runServers(loaded *loadedConfig, watch, frozen bool) error {
 		go func() {
 			defer close(watchStopped)
 			applyReload := func(newCfg *loadedConfig) {
-				for _, reload := range reloaders {
-					reload(newCfg.Config)
-				}
+				// The API holds the served config too: POST /api/reset
+				// restores its mocks, not those of the config replaced.
+				apiSrv.Reload(newCfg.Config, func() {
+					for _, reload := range reloaders {
+						reload(newCfg.Config)
+					}
+				})
 				// The servers now read newCfg's files; the replaced
 				// config's go after the grace period.
 				served.swap(newCfg)

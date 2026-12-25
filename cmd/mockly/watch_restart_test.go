@@ -75,7 +75,7 @@ protocols:
 func TestReloadRefusedWhenItNeedsARestart(t *testing.T) {
 	load := func(yaml string) *config.Config {
 		t.Helper()
-		cfg, err := reloadConfig(writeFile(t, t.TempDir(), "mockly.yaml", yaml), false)
+		cfg, err := testReload(t, writeFile(t, t.TempDir(), "mockly.yaml", yaml), false)
 		if err != nil {
 			t.Fatalf("%v\n%s", err, yaml)
 		}

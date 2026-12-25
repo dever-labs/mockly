@@ -836,6 +836,12 @@ func TestResponseHeaders(t *testing.T) {
 	if resp, _ := s.get("/v1/packs/team/api/index.json", ""); resp.Header.Get("Cache-Control") != "no-cache" {
 		t.Errorf("index.json Cache-Control = %q, want no-cache", resp.Header.Get("Cache-Control"))
 	}
+	// No error is cacheable, whatever the handler meant to cache on success.
+	for _, p := range []string{"/v1/packs/team/nope/index.json", "/v1/packs/team/api/9.9.9/" + pack.TarballName, "/v1/packs/team/api/1.0.0/other.json"} {
+		if resp, _ := s.get(p, ""); resp.StatusCode != http.StatusNotFound || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %s with Cache-Control %q, want 404 and no-store", p, resp.Status, resp.Header.Get("Cache-Control"))
+		}
+	}
 
 	// On a private registry what was read with a token must not land in a
 	// shared cache.
@@ -1013,4 +1019,157 @@ func TestStartupLogsACorrectedDigest(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(string(body), right) {
 		t.Fatalf("index after the restart: %s %s", resp.Status, body)
 	}
+}
+
+// TestStartupRefusesADamagedTarball: a pack.tar.gz replaced behind the
+// registry's back (manifest.json intact) is logged at error level as
+// damaged, the index keeps the published digest, and the tarball is not
+// served: bytes that don't match the manifest never leave the registry.
+func TestStartupRefusesADamagedTarball(t *testing.T) {
+	s := newServer(t, nil)
+	s.publish("team/api:1.0.0", "v1")
+	other := newServer(t, nil)
+	other.publish("team/api:1.0.0", "v2")
+	other.close()
+	s.close()
+	before := readFileT(t, filepath.Join(s.storage, "v1", "packs", "team", "api", "index.json"))
+	replacement := readFileT(t, filepath.Join(other.storage, "v1", "packs", "team", "api", "1.0.0", pack.TarballName))
+	write(t, filepath.Join(s.storage, "v1", "packs", "team", "api", "1.0.0", pack.TarballName), replacement)
+
+	var logs syncBuffer
+	s2 := newServerLogging(t, func(c *registry.Config) { c.Storage, c.LogFormat = s.storage, "json" }, &logs)
+	for _, want := range []string{`"level":"ERROR"`, `"msg":"reconciled pack"`, `"pack":"team/api"`, `"damaged":1`, `"corrected":0`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the startup log has no %s:\n%s", want, logs.String())
+		}
+	}
+	if resp, body := s2.get("/v1/packs/team/api/index.json", ""); resp.StatusCode != 200 || string(body) != before {
+		t.Fatalf("index after the restart: %s %s, want it unchanged", resp.Status, body)
+	}
+	resp, body := s2.get("/v1/packs/team/api/1.0.0/"+pack.TarballName, "")
+	if resp.StatusCode < 500 || string(body) == replacement {
+		t.Fatalf("the damaged tarball: %s, want a 5xx and none of its bytes", resp.Status)
+	}
+	// Not the immutable header of a version file: a shared cache would keep
+	// answering the 500 for a year after the version is repaired.
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("the damaged tarball's %s has Cache-Control %q, want no-store", resp.Status, got)
+	}
+}
+
+// TestRepairCountsTheRestoredTarballOnce: the damaged file a reconcile
+// counted is replaced, not added to: after a repair the stored bytes (what
+// max_storage_bytes and max_namespace_bytes limit) are the published
+// tarball's size, whether the damaged file was larger or smaller, and a
+// namespace quota with room for that alone does not refuse the repair.
+func TestRepairCountsTheRestoredTarballOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(original string) string
+	}{
+		{"larger", func(o string) string { return o + strings.Repeat("x", 4096) }},
+		{"smaller", func(o string) string { return o[:len(o)/2] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newServer(t, nil)
+			s.publish("team/api:1.0.0", "v1")
+			s.close()
+			tarball := filepath.Join(s.storage, "v1", "packs", "team", "api", "1.0.0", pack.TarballName)
+			original := readFileT(t, tarball)
+			damaged := tc.damage(original)
+			write(t, tarball, damaged)
+
+			// Room for the larger of the two files, not for both.
+			quota := max(len(original), len(damaged)) + 16
+			s2 := newServer(t, func(c *registry.Config) { c.Storage, c.MaxNamespaceBytes = s.storage, registry.ByteSize(quota) })
+			stored := func() float64 {
+				_, body := s2.get("/metrics", "")
+				return metricValue(string(body), "mockly_registry_stored_bytes")
+			}
+			if got := stored(); got != float64(len(damaged)) {
+				t.Fatalf("stored bytes before the repair = %v, want the damaged file's %d", got, len(damaged))
+			}
+			resp, body := s2.do(http.MethodPut, "/v1/packs/team/api/1.0.0", strings.NewReader(original), map[string]string{"Authorization": "Bearer " + adminToken})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("the repair: %s %s, want 200", resp.Status, body)
+			}
+			if got := stored(); got != float64(len(original)) {
+				t.Fatalf("stored bytes after the repair = %v, want the published tarball's %d", got, len(original))
+			}
+		})
+	}
+}
+
+// TestRepublishRepairsADamagedTarball: re-publishing a damaged version's
+// published bytes (the digest the index records) puts the tarball back —
+// 200, under the pack's lock, served again from then on — while any other
+// bytes for it are still a 409. The index and manifest are untouched.
+func TestRepublishRepairsADamagedTarball(t *testing.T) {
+	s := newServer(t, nil)
+	s.publish("team/api:1.0.0", "v1")
+	other := newServer(t, nil)
+	other.publish("team/api:1.0.0", "v2")
+	other.close()
+	s.close()
+	verDir := filepath.Join(s.storage, "v1", "packs", "team", "api", "1.0.0")
+	original := readFileT(t, filepath.Join(verDir, pack.TarballName))
+	indexBefore := readFileT(t, filepath.Join(s.storage, "v1", "packs", "team", "api", "index.json"))
+	manifestBefore := readFileT(t, filepath.Join(verDir, "manifest.json"))
+	replacement := readFileT(t, filepath.Join(other.storage, "v1", "packs", "team", "api", "1.0.0", pack.TarballName))
+	write(t, filepath.Join(verDir, pack.TarballName), replacement)
+
+	var logs syncBuffer
+	s2 := newServerLogging(t, func(c *registry.Config) { c.Storage, c.LogFormat = s.storage, "json" }, &logs)
+	put := func(tarball string) (*http.Response, []byte) {
+		return s2.do(http.MethodPut, "/v1/packs/team/api/1.0.0", strings.NewReader(tarball), map[string]string{"Authorization": "Bearer " + adminToken})
+	}
+	if resp, body := s2.get("/v1/packs/team/api/1.0.0/"+pack.TarballName, ""); resp.StatusCode < 500 {
+		t.Fatalf("the damaged tarball before the repair: %s %.200s", resp.Status, body)
+	}
+	// The damaged bytes themselves, then a valid pack built for 1.0.0 with
+	// other content: neither is the published version.
+	if resp, body := put(replacement); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("publishing the damaged bytes: %s %s, want 409", resp.Status, body)
+	}
+	if got := readFileT(t, filepath.Join(verDir, pack.TarballName)); got != replacement {
+		t.Fatal("a refused publish changed the stored tarball")
+	}
+
+	resp, body := put(original)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-publishing the published bytes: %s %s, want 200", resp.Status, body)
+	}
+	if string(body) != manifestBefore {
+		t.Fatalf("the repair answered %s, want the stored manifest", body)
+	}
+	resp, body = s2.get("/v1/packs/team/api/1.0.0/"+pack.TarballName, "")
+	if resp.StatusCode != 200 || string(body) != original {
+		t.Fatalf("the tarball after the repair: %s, want 200 and the published bytes", resp.Status)
+	}
+	if got := readFileT(t, filepath.Join(s.storage, "v1", "packs", "team", "api", "index.json")); got != indexBefore {
+		t.Fatalf("the repair changed index.json:\n%s\nwas\n%s", got, indexBefore)
+	}
+	if !strings.Contains(logs.String(), `"msg":"repaired damaged version"`) {
+		t.Errorf("no repaired damaged version line in the log:\n%s", logs.String())
+	}
+	if resp, body := s2.get("/metrics", ""); !strings.Contains(string(body), `mockly_registry_publishes_total{result="repaired"} 1`) {
+		t.Errorf("metrics (%s) lack the repaired publish:\n%.2000s", resp.Status, body)
+	}
+	// Once repaired, it is a version like any other: the same bytes are a
+	// no-op, other bytes a conflict.
+	if resp, body := put(original); resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-publishing after the repair: %s %s", resp.Status, body)
+	}
+	if resp, body := put(replacement); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("publishing other bytes after the repair: %s %s, want 409", resp.Status, body)
+	}
+}
+
+func readFileT(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

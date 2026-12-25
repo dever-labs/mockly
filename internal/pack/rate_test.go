@@ -21,13 +21,12 @@ const kib = 1 << 10
 // exactly the same way every time.
 type simLink struct {
 	now    time.Time
-	rate   int64           // bytes per second while data flows
-	chunk  int             // bytes per Read
-	total  int64           // bytes still to deliver; < 0 means endless
-	pauses []pause         // sorted by at
-	final  error           // returned with the last chunk instead of io.EOF, if set
-	start  time.Time       // set on first use
-	events []time.Duration // when each Read returned, since start
+	rate   int64     // bytes per second while data flows
+	chunk  int       // bytes per Read
+	total  int64     // bytes still to deliver; < 0 means endless
+	pauses []pause   // sorted by at
+	final  error     // returned with the last chunk instead of io.EOF, if set
+	start  time.Time // set on first use
 }
 
 // pause is the link going silent for d once the transfer is at seconds in.
@@ -66,7 +65,7 @@ func (l *simLink) Read(p []byte) (int, error) {
 // run reads the link to its end through a guard of client c, and returns the
 // error (nil for a clean EOF), when it came, and whether the request was
 // cancelled.
-func (l *simLink) run(t *testing.T, c *pack.Client) (err error, at time.Duration, cancelled bool) {
+func (l *simLink) run(t *testing.T, c *pack.Client) (at time.Duration, cancelled bool, err error) {
 	t.Helper()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
@@ -79,10 +78,10 @@ func (l *simLink) run(t *testing.T, c *pack.Client) (err error, at time.Duration
 			if errors.Is(err, io.EOF) {
 				err = nil
 			}
-			return err, l.elapsed(), ctx.Err() != nil
+			return l.elapsed(), ctx.Err() != nil, err
 		}
 		if l.elapsed() > 100*time.Hour {
-			return errors.New("the simulated transfer never ended"), l.elapsed(), false
+			return l.elapsed(), false, errors.New("the simulated transfer never ended")
 		}
 	}
 }
@@ -95,7 +94,7 @@ func TestDefaultClientEnforcesTheDefaultRate(t *testing.T) {
 	}
 	for _, c := range []*pack.Client{{}, pack.NewClient()} {
 		// Endless, at half the minimum: ended at the first window's end.
-		err, at, cancelled := newSimLink(8*kib, -1).run(t, c)
+		at, cancelled, err := newSimLink(8*kib, -1).run(t, c)
 		if !errors.Is(err, pack.ErrTooSlow) || !cancelled {
 			t.Fatalf("8 KiB/s: err = %v (cancelled: %v), want ErrTooSlow", err, cancelled)
 		}
@@ -106,14 +105,14 @@ func TestDefaultClientEnforcesTheDefaultRate(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 		// Just under and just over the minimum, for an hour's worth.
-		if err, at, _ := newSimLink(16*kib-200, -1).run(t, c); !errors.Is(err, pack.ErrTooSlow) || at > 121*time.Second {
+		if at, _, err := newSimLink(16*kib-200, -1).run(t, c); !errors.Is(err, pack.ErrTooSlow) || at > 121*time.Second {
 			t.Errorf("just under the minimum: err = %v after %s", err, at)
 		}
-		if err, at, cancelled := newSimLink(16*kib+200, 3600*(16*kib+200)).run(t, c); err != nil || cancelled {
+		if at, cancelled, err := newSimLink(16*kib+200, 3600*(16*kib+200)).run(t, c); err != nil || cancelled {
 			t.Errorf("just over the minimum: err = %v after %s", err, at)
 		}
 		// Slow, but over before the first window is: never judged.
-		if err, at, cancelled := newSimLink(10, 1190).run(t, c); err != nil || cancelled || at < 118*time.Second {
+		if at, cancelled, err := newSimLink(10, 1190).run(t, c); err != nil || cancelled || at < 118*time.Second {
 			t.Errorf("a 119s transfer at 10 B/s: err = %v after %s", err, at)
 		}
 	}
@@ -137,7 +136,7 @@ func TestPauseShorterThanTheIdleTimeoutNeverTripsTheRateRule(t *testing.T) {
 			// start of a window, across its end, anywhere.
 			for at := time.Duration(0); at <= 5*time.Minute; at += time.Second {
 				l := newSimLink(link.rate, link.rate*int64(length/time.Second), pause{at, d})
-				if err, when, cancelled := l.run(t, c); err != nil || cancelled {
+				if when, cancelled, err := l.run(t, c); err != nil || cancelled {
 					t.Fatalf("%s link, %s pause %s in: %v (after %s)", link.name, d, at, err, when)
 				}
 			}
@@ -147,14 +146,14 @@ func TestPauseShorterThanTheIdleTimeoutNeverTripsTheRateRule(t *testing.T) {
 	// The arithmetic in transferGuard's comment, to the number: the worst
 	// place for a 59s pause is the start of a window, leaving 61s.
 	for rate, ok := range map[int64]bool{32 * kib: true, 31*kib + 512: true, 31 * kib: false, 24 * kib: false} {
-		err, _, _ := newSimLink(rate, rate*600, pause{0, 59 * time.Second}).run(t, c)
+		_, _, err := newSimLink(rate, rate*600, pause{0, 59 * time.Second}).run(t, c)
 		if (err == nil) != ok {
 			t.Errorf("%d B/s with a 59s pause at the start: err = %v, want ok = %v (61s x rate against 120s x 16 KiB)", rate, err, ok)
 		}
 	}
 	// What the rule is for still trips it: a link that is silent for most
 	// of every window.
-	err, at, _ := newSimLink(100*kib, -1, pause{0, 59 * time.Second}, pause{59500 * time.Millisecond, 59 * time.Second}).run(t, c)
+	at, _, err := newSimLink(100*kib, -1, pause{0, 59 * time.Second}, pause{59500 * time.Millisecond, 59 * time.Second}).run(t, c)
 	if !errors.Is(err, pack.ErrTooSlow) || at > 180*time.Second {
 		t.Fatalf("two 59s pauses in one window on a 100 KiB/s link: err = %v after %s", err, at)
 	}
@@ -167,20 +166,20 @@ func TestRateWindowFollowsTheIdleTimeout(t *testing.T) {
 	patient := &pack.Client{IdleTimeout: 5 * time.Minute}
 	for at := time.Duration(0); at <= 20*time.Minute; at += 10 * time.Second {
 		l := newSimLink(100*kib, 100*kib*3600, pause{at, 299 * time.Second})
-		if err, when, _ := l.run(t, patient); err != nil {
+		if when, _, err := l.run(t, patient); err != nil {
 			t.Fatalf("a 299s pause %s in, under a 5m idle timeout: %v (after %s)", at, err, when)
 		}
 	}
 	// Its window is ten minutes: a dripper is given up on at its end.
-	if err, at, _ := newSimLink(8*kib, -1).run(t, patient); !errors.Is(err, pack.ErrTooSlow) || at < 10*time.Minute || at > 10*time.Minute+time.Second {
+	if at, _, err := newSimLink(8*kib, -1).run(t, patient); !errors.Is(err, pack.ErrTooSlow) || at < 10*time.Minute || at > 10*time.Minute+time.Second {
 		t.Fatalf("under a 5m idle timeout: err = %v after %s, want ErrTooSlow at 10m", err, at)
 	}
 	// A short idle timeout does not shorten the window below the default.
-	if err, at, _ := newSimLink(8*kib, -1).run(t, &pack.Client{IdleTimeout: time.Second}); !errors.Is(err, pack.ErrTooSlow) || at < 120*time.Second || at > 121*time.Second {
+	if at, _, err := newSimLink(8*kib, -1).run(t, &pack.Client{IdleTimeout: time.Second}); !errors.Is(err, pack.ErrTooSlow) || at < 120*time.Second || at > 121*time.Second {
 		t.Fatalf("under a 1s idle timeout: err = %v after %s, want ErrTooSlow at 2m", err, at)
 	}
 	explicit := &pack.Client{IdleTimeout: 5 * time.Minute, RateWindow: 30 * time.Second}
-	if err, at, _ := newSimLink(8*kib, -1).run(t, explicit); !errors.Is(err, pack.ErrTooSlow) || at < 30*time.Second || at > 31*time.Second {
+	if at, _, err := newSimLink(8*kib, -1).run(t, explicit); !errors.Is(err, pack.ErrTooSlow) || at < 30*time.Second || at > 31*time.Second {
 		t.Fatalf("with RateWindow set to 30s: err = %v after %s", err, at)
 	}
 }
@@ -196,7 +195,7 @@ func TestRateWindowsAreJudgedOneByOne(t *testing.T) {
 	// the count not been reset, the first 150 MiB would have covered for
 	// two and a half hours.
 	l := &fastThenSlow{simLink: newSimLink(1024*kib, -1), fastFor: 150 * time.Second, slowRate: 1 * kib}
-	err, at, _ := l.run(t, c)
+	at, _, err := l.run(t, c)
 	if !errors.Is(err, pack.ErrTooSlow) {
 		t.Fatalf("err = %v, want ErrTooSlow", err)
 	}
@@ -222,7 +221,7 @@ func (l *fastThenSlow) Read(p []byte) (int, error) {
 	return l.simLink.Read(p)
 }
 
-func (l *fastThenSlow) run(t *testing.T, c *pack.Client) (error, time.Duration, bool) {
+func (l *fastThenSlow) run(t *testing.T, c *pack.Client) (time.Duration, bool, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
@@ -231,10 +230,10 @@ func (l *fastThenSlow) run(t *testing.T, c *pack.Client) (error, time.Duration, 
 	buf := make([]byte, 1<<20)
 	for {
 		if _, err := body.Read(buf); err != nil {
-			return err, l.elapsed(), ctx.Err() != nil
+			return l.elapsed(), ctx.Err() != nil, err
 		}
 		if l.elapsed() > 100*time.Hour {
-			return errors.New("the simulated transfer never ended"), l.elapsed(), false
+			return l.elapsed(), false, errors.New("the simulated transfer never ended")
 		}
 	}
 }
@@ -250,14 +249,14 @@ func TestRateRuleDoesNotJudgeTheEndOfABody(t *testing.T) {
 	done := newSimLink(1600, 1600*121)
 	done.chunk = 1600 * 121 // one read: the last bytes and the end of the window together
 	done.final = io.EOF
-	if err, at, cancelled := done.run(t, c); err != nil || cancelled {
+	if at, cancelled, err := done.run(t, c); err != nil || cancelled {
 		t.Fatalf("a body that ended: err = %v after %s (cancelled: %v), want a clean end", err, at, cancelled)
 	}
 	boom := errors.New("connection reset")
 	failed := newSimLink(1600, 1600*121)
 	failed.chunk = 1600 * 121
 	failed.final = boom
-	if err, _, cancelled := failed.run(t, c); !errors.Is(err, boom) || errors.Is(err, pack.ErrTooSlow) || cancelled {
+	if _, cancelled, err := failed.run(t, c); !errors.Is(err, boom) || errors.Is(err, pack.ErrTooSlow) || cancelled {
 		t.Fatalf("a body that failed: err = %v (cancelled: %v), want the connection's own error", err, cancelled)
 	}
 }
@@ -281,7 +280,7 @@ func TestWorstCaseHoldIsBounded(t *testing.T) {
 	}
 	quota := int64(16 * kib * 120)
 	l := newSimLink(quota/2, size, pauses...) // a window's quota in its two seconds of sending
-	err, at, _ := l.run(t, c)
+	at, _, err := l.run(t, c)
 	t.Logf("the slowest transfer the rules allow: 64 MiB in %s (the bound is %s)", at.Round(time.Second), bound)
 	if err != nil {
 		t.Fatalf("a transfer that meets the minimum in every window was ended after %s: %v", at, err)
@@ -294,7 +293,7 @@ func TestWorstCaseHoldIsBounded(t *testing.T) {
 	}
 	// A dripper is cut at the first judgement, at most a window and an idle
 	// timeout in.
-	if err, at, _ := newSimLink(1, -1, pause{119 * time.Second, 59 * time.Second}).run(t, c); !errors.Is(err, pack.ErrTooSlow) || at > 180*time.Second {
+	if at, _, err := newSimLink(1, -1, pause{119 * time.Second, 59 * time.Second}).run(t, c); !errors.Is(err, pack.ErrTooSlow) || at > 180*time.Second {
 		t.Fatalf("a byte a second with a pause across the window's end: err = %v after %s", err, at)
 	}
 }

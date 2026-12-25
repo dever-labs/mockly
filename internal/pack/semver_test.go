@@ -115,3 +115,44 @@ func TestBuildMetadataCannotShadowAVersion(t *testing.T) {
 		t.Errorf("Publish with build metadata: err = %v", err)
 	}
 }
+
+// TestVersionRefusalsSayWhy: a refused version that is recognisably an
+// attempt at one says what is wrong with it, and an exact tag's refusal
+// doesn't talk about ranges.
+func TestVersionRefusalsSayWhy(t *testing.T) {
+	for version, want := range map[string]string{
+		"01.1.0":                           "leading zeros are not allowed in a version (01.1.0)",
+		"1.00.0":                           "leading zeros are not allowed in a version (1.00.0)",
+		"1.0.01":                           "leading zeros are not allowed in a version (1.0.01)",
+		"1.0.0-01":                         "leading zeros are not allowed in a version (1.0.0-01)",
+		"1.0":                              "a version is three numbers, MAJOR.MINOR.PATCH (1.0)",
+		"1.0.0.0":                          "a version is three numbers, MAJOR.MINOR.PATCH (1.0.0.0)",
+		"v1.0.0":                           `a version has no "v" prefix (v1.0.0)`,
+		"1.0.0-":                           "a prerelease is dot-separated identifiers, none of them empty (1.0.0-)",
+		"1.0.0-a..b":                       "a prerelease is dot-separated identifiers, none of them empty (1.0.0-a..b)",
+		"1.0.0-rc_1":                       `a prerelease may contain only letters, digits, "-" and "." (1.0.0-rc_1)`,
+		"1.0.0-" + strings.Repeat("9", 19): "a numeric prerelease identifier may have at most 18 digits",
+	} {
+		_, err := pack.ParseReference("reg.example/team/api:" + version)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("tag %s: err = %v, want it to say %q", version, err, want)
+			continue
+		}
+		if strings.Contains(err.Error(), "range") {
+			t.Errorf("tag %s: the refusal of an exact tag mentions ranges: %v", version, err)
+		}
+		if _, err := pack.ParseReference("reg.example/team/api:^" + version); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("range ^%s: err = %v, want it to say %q", version, err, want)
+		}
+	}
+	// Publishing names the reason too.
+	l := pack.Layout{Root: t.TempDir()}
+	ref := pack.Reference{Host: "reg.example", Namespace: "team", Name: "api", Tag: "01.1.0"}
+	if _, err := l.Publish(ref, nil, time.Now()); err == nil || !strings.Contains(err.Error(), "leading zeros are not allowed in a version (01.1.0)") {
+		t.Errorf("Publish 01.1.0: err = %v", err)
+	}
+	// Not recognisably a version: the generic message still applies.
+	if _, err := pack.ParseReference("reg.example/team/api:banana"); err == nil || !strings.Contains(err.Error(), "expected exact semver") {
+		t.Errorf("tag banana: err = %v", err)
+	}
+}

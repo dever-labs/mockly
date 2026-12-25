@@ -27,7 +27,8 @@ func (s *Server) SetBodyWait(d time.Duration) { s.rules.bodyWait = d }
 // StoreUpload is storeUpload: validate and publish a staged upload whose
 // digest and size were computed as it arrived.
 func (s *Server) StoreUpload(ref pack.Reference, staged, digest string, size int64) ([]byte, bool, error) {
-	return s.storeUpload(ref, staged, digest, size)
+	manifest, existed, _, err := s.storeUpload(ref, staged, digest, size)
+	return manifest, existed, err
 }
 
 // SetClock replaces the server's clock (publish times, the mirror's cache).

@@ -1,3 +1,4 @@
+using Mockly.Driver;
 using Mockly.Driver.Models;
 using Testcontainers.Mockly;
 using Xunit;
@@ -238,5 +239,29 @@ public sealed class MocklyContainerIntegrationTests : IAsyncLifetime
         var summary = await _container.WaitForCallsAsync("wfc", 1, TimeSpan.FromSeconds(10));
 
         Assert.True(summary.Count >= 1);
+    }
+
+    [Fact]
+    public async Task PackOverloads_ReachTheServer()
+    {
+        // No pack is loaded, so every helper given a pack is refused naming it:
+        // proof that ?pack= arrives decoded as the pack's host/namespace/name.
+        const string pack = "reg.example.com/acme/pay";
+        var calls = new Func<Task>[]
+        {
+            () => _container.GetCallsAsync("m1", pack),
+            () => _container.ClearCallsAsync("m1", pack),
+            () => _container.WaitForCallsAsync("m1", 0, TimeSpan.FromSeconds(1), pack),
+            () => _container.GetLogsAsync("m1", pack),
+            () => _container.GetLogsCountAsync("m1", pack),
+            () => ((IMocklyServer)_container).GetCallsAsync("m1", pack),
+        };
+        foreach (var call in calls)
+        {
+            var e = await Assert.ThrowsAnyAsync<Exception>(call);
+            Assert.Contains($"no pack \\\"{pack}\\\" is loaded", e.Message);
+        }
+
+        Assert.Empty(await _container.GetLogsAsync("m1", pack: null));
     }
 }

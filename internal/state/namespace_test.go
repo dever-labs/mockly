@@ -13,7 +13,7 @@ func TestStore_NamespacesAreSeparate(t *testing.T) {
 	}
 	s.Set("k", "local")
 	s.Namespace("p").Set("k", "pack")
-	if s.Namespace("p") != s.Namespace("p") {
+	if first, again := s.Namespace("p"), s.Namespace("p"); first != again {
 		t.Fatal("a namespace must be stable")
 	}
 	if v, _ := s.Get("k"); v != "local" {

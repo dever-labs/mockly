@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,16 @@ type watchRun struct {
 	last           atomic.Pointer[config.Config]
 	stdout, stderr syncBuffer
 	stop           func() // stops the watcher and waits until it has returned
+}
+
+// testReload is reloadConfig for a test: what it loads is closed when the
+// test ends, before its temporary directories are removed. A frozen load holds
+// a snapshot lock file open, and Windows can't delete an open file.
+func testReload(t *testing.T, path string, frozen bool) (*loadedConfig, error) {
+	t.Helper()
+	l, err := reloadConfig(path, frozen)
+	t.Cleanup(func() { l.Close() }) //nolint:errcheck,gosec // test; Close is safe on nil
+	return l, err
 }
 
 // startWatching starts watchConfig on path, as started from the config that
@@ -175,6 +186,9 @@ func symlink(t *testing.T, target, link string) {
 // updates the mount by swapping the "..data" symlink, so no event ever names
 // mockly.yaml — only dot-files, which were discarded as temp files.
 func TestWatchReloadsOnConfigMapSymlinkSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SKIPPED: this is the kubelet's Linux atomic writer; on Windows a rename cannot replace an existing directory symlink, so the swap itself cannot be done")
+	}
 	mount := t.TempDir()
 	publish := func(version, id string, removeOld bool) {
 		t.Helper()

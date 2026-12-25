@@ -66,11 +66,29 @@ func TestPackFileValidateRejectsEscapes(t *testing.T) {
 		"entrypoint: ../outside.yaml\n",
 		"include: ['../../secrets/**']\n",
 		"include: ['/abs/path']\n",
+		// Rejected on every OS, whichever one the pack is built on: each
+		// is absolute, drive-anchored or climbing out on Windows.
+		"entrypoint: '\\etc\\passwd'\n",
+		"entrypoint: '..\\outside.yaml'\n",
+		"entrypoint: 'sub\\..\\..\\outside.yaml'\n",
+		"entrypoint: 'C:\\Windows\\win.ini'\n",
+		"entrypoint: 'C:outside.yaml'\n",
+		"entrypoint: '\\\\server\\share\\x.yaml'\n",
+		"include: ['..\\secrets\\**']\n",
+		"include: ['d:/data/**']\n",
+		"include: ['\\\\?\\C:\\x']\n",
 	}
 	for _, y := range bad {
 		dir := writePackDir(t, y)
 		if _, err := pack.LoadPackFile(dir); err == nil {
 			t.Errorf("expected validation error for pack.yaml:\n%s", y)
+		}
+	}
+	// Still fine: relative paths inside the pack.
+	for _, y := range []string{"entrypoint: sub/mockly.yaml\n", "include: ['bodies/**', './x.json', 'a/../b.json']\n"} {
+		dir := writePackDir(t, y)
+		if _, err := pack.LoadPackFile(dir); err != nil {
+			t.Errorf("pack.yaml %q: %v", y, err)
 		}
 	}
 }

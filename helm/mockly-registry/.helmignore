@@ -1,0 +1,4 @@
+.DS_Store
+*.tgz
+# Values used by CI to lint and render the chart; not part of the package.
+ci/

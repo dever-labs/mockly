@@ -415,12 +415,24 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 	// whatever a crash left unwritten (or damaged) around it needs
 	// completing.
 	repair := false
+	// restore: the stored tarball is damaged (it is not what the index
+	// records as published) and these bytes are the published ones, so
+	// they replace it.
+	restore := false
 	if stored != "" {
 		have, _, err := hashFile(filepath.Join(verDir, TarballName))
 		listed := ix.Find(ref.Tag)
 		switch {
 		case err == nil:
 			if have != digest {
+				if listed == nil || listed.SHA256 != digest {
+					return fmt.Errorf("%w: %s", ErrVersionExists, ref)
+				}
+				restore = true
+			} else if listed != nil && listed.SHA256 != digest && !storedMetadataOK(filepath.Join(verDir, manifestFileName), digest) {
+				// The stored tarball is these bytes, but neither the index
+				// nor the stored manifest says they were published: they
+				// are the damage, not the version.
 				return fmt.Errorf("%w: %s", ErrVersionExists, ref)
 			}
 			if exactMetadata {
@@ -472,6 +484,11 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 	if err != nil {
 		return err
 	}
+	if restore {
+		if err := replaceTarball(dir, ref.Tag, src); err != nil {
+			return err
+		}
+	}
 	if repair {
 		for name, data := range metadata {
 			// Metadata already stored for this very tarball is kept as it
@@ -487,6 +504,34 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 		return err
 	}
 	return WriteFileAtomic(filepath.Join(dir, IndexFileName), indexJSON)
+}
+
+// replaceTarball puts src's bytes in place of the stored tarball of tag in
+// the pack directory dir: staged next to the version directory, synced, and
+// renamed over the old file, so a reader sees the old file or the new one,
+// never part of either. The caller holds the pack lock.
+func replaceTarball(dir, tag string, src *tarballSource) error {
+	removeStaleTemps(dir)
+	tmpDir, err := os.MkdirTemp(dir, "."+tag+tempMarker+"*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir) //nolint:errcheck // empty after a successful rename
+	tmp := filepath.Join(tmpDir, TarballName)
+	if err := src.place(tmp); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil { //nolint:gosec // served publicly by design
+		return err
+	}
+	if err := syncFile(tmp); err != nil {
+		return err
+	}
+	verDir := filepath.Join(dir, tag)
+	if err := os.Rename(tmp, filepath.Join(verDir, TarballName)); err != nil {
+		return err
+	}
+	return syncDir(verDir)
 }
 
 // ensurePackDir creates the pack directory dir if need be, making the new

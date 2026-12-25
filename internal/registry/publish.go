@@ -18,6 +18,7 @@ import (
 const (
 	publishCreated             = "created"
 	publishUnchanged           = "unchanged"
+	publishRepaired            = "repaired" // 200: the published bytes put a damaged version back
 	publishUnauthorized        = "unauthorized"
 	publishForbidden           = "forbidden"
 	publishInvalid             = "invalid"
@@ -140,7 +141,7 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request) string {
 		return publishError
 	}
 
-	manifest, existed, err := s.storeUpload(ref, staged, digest, size)
+	manifest, existed, repaired, err := s.storeUpload(ref, staged, digest, size)
 	switch {
 	case err == nil:
 	case errors.Is(err, errUpstreamName):
@@ -168,9 +169,13 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request) string {
 	}
 
 	status, result := http.StatusCreated, publishCreated
-	if existed {
+	switch {
+	case repaired:
+		status, result = http.StatusOK, publishRepaired
+		s.log.Warn("repaired damaged version", "pack", ref.Repository()+":"+ref.Tag, "token", t.name, "bytes", size, "sha256", digest)
+	case existed:
 		status, result = http.StatusOK, publishUnchanged
-	} else {
+	default:
 		s.log.Info("published", "pack", ref.Repository()+":"+ref.Tag, "token", t.name, "bytes", size, "sha256", digest)
 	}
 	// The response's write deadline starts now (statusWriter gives every
@@ -454,31 +459,43 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (path, di
 // different packs don't wait for each other. It returns the served
 // manifest.json and whether the version already existed with identical
 // content (in which case nothing stored has changed).
-func (s *Server) storeUpload(ref pack.Reference, staged, digest string, size int64) (manifestJSON []byte, existed bool, err error) {
+func (s *Server) storeUpload(ref pack.Reference, staged, digest string, size int64) (manifestJSON []byte, existed, repaired bool, err error) {
 	defer s.packs.lock(ref.Repository())()
 
 	// Again, now that nothing can change underneath: the name may have been
 	// claimed for the upstream while the upload was arriving.
 	origin, err := s.packOrigin(ref)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if origin == originUpstream {
-		return nil, false, errUpstreamName
+		return nil, false, false, errUpstreamName
 	}
 	indexPath := s.layout.VersionFile(ref, "", "")
+	// A version a reconcile found damaged is put back by a publish of its
+	// published bytes (PublishFile refuses any other bytes for it).
+	damagedKey := ref.Repository() + ":" + ref.Tag
+	_, damaged := s.damaged.Load(damagedKey)
 	existed = s.versionComplete(ref)
 	_, tarballErr := os.Stat(s.layout.VersionFile(ref, ref.Tag, pack.TarballName))
 	hadTarball := tarballErr == nil
 	stored := func(bool) {}
 	if !existed {
 		if err := s.tooManyVersions(ref); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 	}
-	if !hadTarball {
-		if stored, err = s.usage.reserve(ref.Namespace, size); err != nil {
-			return nil, false, err
+	reserve := size
+	if hadTarball {
+		reserve = 0
+		if damaged {
+			// The damaged file is counted; the restored one replaces it.
+			reserve = size - fileSize(s.layout.VersionFile(ref, ref.Tag, pack.TarballName))
+		}
+	}
+	if reserve != 0 {
+		if stored, err = s.usage.reserve(ref.Namespace, reserve); err != nil {
+			return nil, false, false, err
 		}
 	}
 	before, _ := os.Stat(indexPath)
@@ -489,7 +506,13 @@ func (s *Server) storeUpload(ref pack.Reference, staged, digest string, size int
 	_, err = s.layout.PublishFile(ref, staged, digest, s.now())
 	stored(err == nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
+	}
+	if damaged {
+		// The stored tarball is now the published one (PublishFile only
+		// succeeds for a damaged version by restoring it): serve it again.
+		s.damaged.Delete(damagedKey)
+		repaired = true
 	}
 	// Only a publish that changed what is stored touches the search
 	// entries: an unchanged re-publish (which anyone with a token can
@@ -503,5 +526,14 @@ func (s *Server) storeUpload(ref pack.Reference, staged, digest string, size int
 		}
 	}
 	manifestJSON, err = os.ReadFile(s.layout.VersionFile(ref, ref.Tag, "manifest.json"))
-	return manifestJSON, existed, err
+	return manifestJSON, existed, repaired, err
+}
+
+// fileSize is the size of the file at path, or 0 if it can't be read.
+func fileSize(path string) int64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
 }

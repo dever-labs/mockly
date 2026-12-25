@@ -41,10 +41,14 @@ type Entry struct {
 
 // Logger stores recent entries and broadcasts to SSE subscribers.
 type Logger struct {
-	mu          sync.RWMutex
-	entries     []Entry
-	maxEntries  int
-	subscribers map[string]chan Entry
+	mu         sync.RWMutex
+	entries    []Entry
+	maxEntries int
+	// subscribers is keyed by a sequence number Subscribe hands out, not
+	// by the caller's id, so two subscribers sharing an id never replace
+	// each other.
+	subscribers map[uint64]chan Entry
+	nextSub     uint64
 }
 
 // New creates a Logger that keeps at most maxEntries recent log entries.
@@ -54,7 +58,7 @@ func New(maxEntries int) *Logger {
 	}
 	return &Logger{
 		maxEntries:  maxEntries,
-		subscribers: make(map[string]chan Entry),
+		subscribers: make(map[uint64]chan Entry),
 	}
 }
 
@@ -72,18 +76,17 @@ func (l *Logger) Log(e Entry) {
 	if len(l.entries) > l.maxEntries {
 		l.entries = l.entries[len(l.entries)-l.maxEntries:]
 	}
-	subs := make([]chan Entry, 0, len(l.subscribers))
+	// Broadcast while still holding the lock. The sends never block (a
+	// full subscriber drops the entry), and a subscriber's cancel takes the
+	// same lock to unregister and close its channel, so no send can reach
+	// a closed channel.
 	for _, ch := range l.subscribers {
-		subs = append(subs, ch)
-	}
-	l.mu.Unlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- e:
 		default:
 		}
 	}
+	l.mu.Unlock()
 }
 
 // Entries returns all stored entries (most recent last).
@@ -108,47 +111,56 @@ func (e Entry) Matched(source, mockID string) bool {
 	return e.MatchedID == mockID && e.MatchedSource == source
 }
 
-// ClearByMockID removes all log entries that matched the mock with the
-// given id of source ("" for the local config).
-func (l *Logger) ClearByMockID(source, mockID string) {
+// matchedBy reports whether e is a protocol entry (any protocol when
+// protocol is "") that matched the mock with id mockID of source. Mock ids
+// are only unique within one protocol of one source: a local HTTP mock and
+// a pack's WebSocket mock may share an id.
+func (e Entry) matchedBy(protocol, source, mockID string) bool {
+	return (protocol == "" || e.Protocol == protocol) && e.Matched(source, mockID)
+}
+
+// ClearByMockID removes all log entries of protocol ("" for any) that
+// matched the mock with the given id of source ("" for the local config).
+func (l *Logger) ClearByMockID(protocol, source, mockID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	filtered := l.entries[:0]
 	for _, e := range l.entries {
-		if !e.Matched(source, mockID) {
+		if !e.matchedBy(protocol, source, mockID) {
 			filtered = append(filtered, e)
 		}
 	}
 	l.entries = filtered
 }
 
-// EntriesByMockID returns all log entries that matched the mock with the
-// given id of source ("" for the local config).
-func (l *Logger) EntriesByMockID(source, mockID string) []Entry {
+// EntriesByMockID returns all log entries of protocol ("" for any) that
+// matched the mock with the given id of source ("" for the local config).
+func (l *Logger) EntriesByMockID(protocol, source, mockID string) []Entry {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	var out []Entry
 	for _, e := range l.entries {
-		if e.Matched(source, mockID) {
+		if e.matchedBy(protocol, source, mockID) {
 			out = append(out, e)
 		}
 	}
 	return out
 }
 
-// WaitFor blocks until at least count entries matching the mock with id
-// mockID of source ("" for the local config) exist in the log, or until
+// WaitFor blocks until at least count entries of protocol ("" for any)
+// matching the mock with id mockID of source ("" for the local config)
+// exist in the log, or until
 // ctx is done. It returns the matching entries (up to that point) and an
 // error if the context expired before the count was reached.
-func (l *Logger) WaitFor(ctx context.Context, source, mockID string, count int) ([]Entry, error) {
+func (l *Logger) WaitFor(ctx context.Context, protocol, source, mockID string, count int) ([]Entry, error) {
 	// Subscribe first to avoid missing events that arrive between the
 	// initial check and the subscription being registered.
-	subID := fmt.Sprintf("wait-%s-%s-%d", source, mockID, time.Now().UnixNano())
+	subID := fmt.Sprintf("wait-%s-%s-%s-%d", protocol, source, mockID, time.Now().UnixNano())
 	ch, cancel := l.Subscribe(subID)
 	defer cancel()
 
 	// Fast path — already satisfied after subscribing.
-	if entries := l.EntriesByMockID(source, mockID); len(entries) >= count {
+	if entries := l.EntriesByMockID(protocol, source, mockID); len(entries) >= count {
 		return entries, nil
 	}
 
@@ -156,28 +168,37 @@ func (l *Logger) WaitFor(ctx context.Context, source, mockID string, count int) 
 		select {
 		case _, ok := <-ch:
 			if !ok {
-				return l.EntriesByMockID(source, mockID), ctx.Err()
+				return l.EntriesByMockID(protocol, source, mockID), ctx.Err()
 			}
-			if entries := l.EntriesByMockID(source, mockID); len(entries) >= count {
+			if entries := l.EntriesByMockID(protocol, source, mockID); len(entries) >= count {
 				return entries, nil
 			}
 		case <-ctx.Done():
-			return l.EntriesByMockID(source, mockID), ctx.Err()
+			return l.EntriesByMockID(protocol, source, mockID), ctx.Err()
 		}
 	}
 }
 
 // Subscribe returns a channel that receives new log entries and a cancel func.
+// id only names the subscriber for the caller; subscribers sharing an id are
+// kept apart.
 func (l *Logger) Subscribe(id string) (<-chan Entry, func()) {
+	_ = id
 	ch := make(chan Entry, 64)
 	l.mu.Lock()
-	l.subscribers[id] = ch
+	l.nextSub++
+	key := l.nextSub
+	l.subscribers[key] = ch
 	l.mu.Unlock()
 	cancel := func() {
 		l.mu.Lock()
-		delete(l.subscribers, id)
-		l.mu.Unlock()
-		close(ch)
+		defer l.mu.Unlock()
+		// Close only if still registered: once removed under the lock,
+		// Log can no longer send to it. A second cancel is a no-op.
+		if _, ok := l.subscribers[key]; ok {
+			delete(l.subscribers, key)
+			close(ch)
+		}
 	}
 	return ch, cancel
 }

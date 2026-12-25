@@ -1,0 +1,33 @@
+# A private pull-through mirror of another registry: every read needs a token,
+# misses are fetched from the upstream with a token from a Secret.
+image:
+  tag: 0.18.0
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+registry:
+  private: true
+  logLevel: debug
+  tokens:
+    - name: developers
+      env: MIRROR_READ_TOKEN
+  upstream:
+    url: https://mockly-packs.dever.dk
+    tokenEnv: UPSTREAM_TOKEN
+    namespaces: ["mockly", "acme-*"]
+    allowAnonymousProxy: false
+    indexTTL: 5m
+  # Limits in each notation the server reads: with a unit, and a plain integer
+  # large enough that it must not be written in exponent notation.
+  limits:
+    maxStorageBytes: 8Gi
+    maxNamespaceBytes: 2147483648
+    maxVersionsPerPack: 500
+    maxUploadDuration: 5m
+
+envFromSecret: mockly-mirror-tokens
+
+persistence:
+  existingClaim: mirror-cache
+  keep: false
+
+terminationGracePeriodSeconds: 60

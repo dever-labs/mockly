@@ -149,6 +149,14 @@ func validateHost(host string) error {
 		if len(name) > 253 || !hostnameRe.MatchString(name) {
 			return fmt.Errorf("pack: invalid registry host %q", host)
 		}
+		// A top-level domain is never all digits (RFC 3696 §2), so a name
+		// ending in a numeric label is an IPv4 address or nothing:
+		// "127.0.0.1.5077" or "localhost.5000" is a port written with a dot.
+		if last := name[strings.LastIndex(name, ".")+1:]; strings.Trim(last, "0123456789") == "" {
+			if ip := net.ParseIP(name); ip == nil || ip.To4() == nil || strings.Contains(name, ":") {
+				return fmt.Errorf("pack: invalid registry host %q (a hostname can't end in a numeric label; a port follows a \":\")", host)
+			}
+		}
 	}
 	if hasPort {
 		if port == "" || len(port) > 5 || strings.Trim(port, "0123456789") != "" {
@@ -167,14 +175,49 @@ func isSemver(s string) bool { return semverRe.MatchString(s) }
 
 var tenDigitsRe = regexp.MustCompile(`\d{10}`)
 
-// tagProblem says what is wrong with a version that isSemver refuses, for
-// the two cases that deserve more than "invalid".
+// tagProblem says what is wrong with a version that isSemver refuses, or ""
+// when it is not recognisably an attempt at one (then the caller's generic
+// message applies).
 func tagProblem(version string) string {
+	core, pre, hasPre := strings.Cut(version, "-")
 	switch {
 	case strings.Contains(version, "+"):
 		return "build metadata (\"+...\") is not allowed in a pack version: versions differing only in build metadata would be the same version"
-	case tenDigitsRe.MatchString(strings.SplitN(version, "-", 2)[0]):
+	case tenDigitsRe.MatchString(core):
 		return "a version number may have at most 9 digits"
+	case len(version) > 1 && (version[0] == 'v' || version[0] == 'V') && version[1] >= '0' && version[1] <= '9':
+		return fmt.Sprintf("a version has no %q prefix (%s)", version[:1], version)
+	}
+	nums := strings.Split(core, ".")
+	for _, n := range nums {
+		if n == "" || strings.Trim(n, "0123456789") != "" {
+			return "" // not MAJOR.MINOR.PATCH at all
+		}
+	}
+	if len(nums) != 3 {
+		return fmt.Sprintf("a version is three numbers, MAJOR.MINOR.PATCH (%s)", version)
+	}
+	for _, n := range nums {
+		if len(n) > 1 && n[0] == '0' {
+			return fmt.Sprintf("leading zeros are not allowed in a version (%s)", version)
+		}
+	}
+	if !hasPre {
+		return ""
+	}
+	for _, id := range strings.Split(pre, ".") {
+		switch {
+		case id == "":
+			return fmt.Sprintf("a prerelease is dot-separated identifiers, none of them empty (%s)", version)
+		case strings.Trim(id, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-") != "":
+			return fmt.Sprintf("a prerelease may contain only letters, digits, \"-\" and \".\" (%s)", version)
+		case strings.Trim(id, "0123456789") != "":
+			// alphanumeric: any length, any leading digits
+		case len(id) > 1 && id[0] == '0':
+			return fmt.Sprintf("leading zeros are not allowed in a version (%s)", version)
+		case len(id) > 18:
+			return fmt.Sprintf("a numeric prerelease identifier may have at most 18 digits (%s)", version)
+		}
 	}
 	return ""
 }

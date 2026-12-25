@@ -216,13 +216,13 @@ func (s *Server) DeleteState(key string) error {
 }
 
 // GetLogs returns recorded logs, optionally filtered by matched mock ID.
-func (s *Server) GetLogs(matchedID string) ([]CallEntry, error) {
-	path := "/api/logs"
+// With [InPack], matchedID names that pack's mock instead of the local one.
+func (s *Server) GetLogs(matchedID string, opts ...CallOption) ([]CallEntry, error) {
+	q := callQuery(opts)
 	if matchedID != "" {
-		q := url.Values{}
 		q.Set("matched_id", matchedID)
-		path += "?" + q.Encode()
 	}
+	path := withQuery("/api/logs", q)
 	resp, err := s.get(path)
 	if err != nil {
 		return nil, err
@@ -254,13 +254,13 @@ func (s *Server) ClearLogs() error {
 }
 
 // GetLogsCount returns the number of recorded logs, optionally filtered by matched mock ID.
-func (s *Server) GetLogsCount(matchedID string) (int, error) {
-	path := "/api/logs/count"
+// With [InPack], matchedID names that pack's mock instead of the local one.
+func (s *Server) GetLogsCount(matchedID string, opts ...CallOption) (int, error) {
+	q := callQuery(opts)
 	if matchedID != "" {
-		q := url.Values{}
 		q.Set("matched_id", matchedID)
-		path += "?" + q.Encode()
 	}
+	path := withQuery("/api/logs/count", q)
 	resp, err := s.get(path)
 	if err != nil {
 		return 0, err
@@ -463,9 +463,10 @@ func (s *Server) ClearFault() error {
 	return nil
 }
 
-// GetCalls returns recorded calls for the given mock ID.
-func (s *Server) GetCalls(mockID string) (*CallSummary, error) {
-	resp, err := s.get("/api/calls/http/" + mockID)
+// GetCalls returns recorded calls for the given mock ID: the local mock's,
+// or with [InPack] that pack's.
+func (s *Server) GetCalls(mockID string, opts ...CallOption) (*CallSummary, error) {
+	resp, err := s.get(withQuery("/api/calls/http/"+mockID, callQuery(opts)))
 	if err != nil {
 		return nil, err
 	}
@@ -481,9 +482,10 @@ func (s *Server) GetCalls(mockID string) (*CallSummary, error) {
 	return &summary, nil
 }
 
-// ClearCalls clears recorded calls for the given mock ID.
-func (s *Server) ClearCalls(mockID string) error {
-	resp, err := s.delete("/api/calls/http/" + mockID)
+// ClearCalls clears recorded calls for the given mock ID: the local mock's,
+// or with [InPack] that pack's.
+func (s *Server) ClearCalls(mockID string, opts ...CallOption) error {
+	resp, err := s.delete(withQuery("/api/calls/http/"+mockID, callQuery(opts)))
 	if err != nil {
 		return err
 	}
@@ -510,13 +512,14 @@ func (s *Server) ClearAllCalls() error {
 }
 
 // WaitForCalls blocks until mockID has been called at least count times,
-// or until timeout expires. Returns the recorded calls on success.
-func (s *Server) WaitForCalls(mockID string, count int, timeout time.Duration) (*CallSummary, error) {
+// or until timeout expires. Returns the recorded calls on success. With
+// [InPack], mockID names that pack's mock instead of the local one.
+func (s *Server) WaitForCalls(mockID string, count int, timeout time.Duration, opts ...CallOption) (*CallSummary, error) {
 	payload := map[string]interface{}{
 		"count":   count,
 		"timeout": timeout.String(),
 	}
-	resp, err := s.post("/api/calls/http/"+mockID+"/wait", payload)
+	resp, err := s.post(withQuery("/api/calls/http/"+mockID+"/wait", callQuery(opts)), payload)
 	if err != nil {
 		return nil, err
 	}

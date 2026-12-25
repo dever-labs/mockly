@@ -22,7 +22,7 @@ func TestInstallNotesEveryChangeToAnExistingLock(t *testing.T) {
 	install := func(sp []pack.Spec, lock *pack.LockFile, opts pack.InstallOptions) (*pack.LockFile, string) {
 		t.Helper()
 		var log logged
-		_, out, err := log.installer().Install(context.Background(), sp, lock, opts)
+		_, out, err := log.installer(t).Install(context.Background(), sp, lock, opts)
 		if err != nil {
 			t.Fatal(err)
 		}

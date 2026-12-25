@@ -124,7 +124,21 @@ impl MocklyServer {
         &self,
         matched_id: Option<&str>,
     ) -> Result<Vec<CallEntry>, Box<dyn std::error::Error>> {
-        let url = with_optional_matched_id(format!("{}/api/logs", self.api_base), matched_id)?;
+        self.get_logs_in_pack(None, matched_id)
+    }
+
+    /// As [`get_logs`](Self::get_logs), but `matched_id` names the mock of
+    /// mock pack `pack` (`host/namespace/name`, sent as `?pack=`); `None`
+    /// means the local mock.
+    pub fn get_logs_in_pack(
+        &self,
+        pack: Option<&str>,
+        matched_id: Option<&str>,
+    ) -> Result<Vec<CallEntry>, Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/logs", self.api_base),
+            &[("matched_id", matched_id), ("pack", pack)],
+        )?;
         let resp = self.client.get(url).send()?;
         expect_json(resp, 200, "get_logs")
     }
@@ -138,7 +152,20 @@ impl MocklyServer {
     }
 
     pub fn get_logs_count(&self, matched_id: Option<&str>) -> Result<i64, Box<dyn std::error::Error>> {
-        let url = with_optional_matched_id(format!("{}/api/logs/count", self.api_base), matched_id)?;
+        self.get_logs_count_in_pack(None, matched_id)
+    }
+
+    /// As [`get_logs_count`](Self::get_logs_count), for the mock of mock
+    /// pack `pack`; `None` means the local mock.
+    pub fn get_logs_count_in_pack(
+        &self,
+        pack: Option<&str>,
+        matched_id: Option<&str>,
+    ) -> Result<i64, Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/logs/count", self.api_base),
+            &[("matched_id", matched_id), ("pack", pack)],
+        )?;
         let resp = self.client.get(url).send()?;
         let count: CountResponse = expect_json(resp, 200, "get_logs_count")?;
         Ok(count.count)
@@ -251,19 +278,41 @@ impl MocklyServer {
 
     /// Returns recorded calls for the given mock ID.
     pub fn get_calls(&self, mock_id: &str) -> Result<CallSummary, Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .get(format!("{}/api/calls/http/{}", self.api_base, mock_id))
-            .send()?;
+        self.get_calls_in_pack(None, mock_id)
+    }
+
+    /// Returns recorded calls for the mock with that ID in mock pack `pack`
+    /// (`host/namespace/name`, sent as `?pack=`); `None` means the local mock.
+    pub fn get_calls_in_pack(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+    ) -> Result<CallSummary, Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/calls/http/{}", self.api_base, mock_id),
+            &[("pack", pack)],
+        )?;
+        let resp = self.client.get(url).send()?;
         expect_json(resp, 200, "get_calls")
     }
 
     /// Clears recorded calls for the given mock ID.
     pub fn clear_calls(&self, mock_id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .delete(format!("{}/api/calls/http/{}", self.api_base, mock_id))
-            .send()?;
+        self.clear_calls_in_pack(None, mock_id)
+    }
+
+    /// Clears recorded calls for the mock with that ID in mock pack `pack`;
+    /// `None` means the local mock.
+    pub fn clear_calls_in_pack(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/calls/http/{}", self.api_base, mock_id),
+            &[("pack", pack)],
+        )?;
+        let resp = self.client.delete(url).send()?;
         check_status(resp, 200, "clear_calls")
     }
 
@@ -284,13 +333,29 @@ impl MocklyServer {
         count: u32,
         timeout_secs: u64,
     ) -> Result<CallSummary, Box<dyn std::error::Error>> {
+        self.wait_for_calls_in_pack(None, mock_id, count, timeout_secs)
+    }
+
+    /// As [`wait_for_calls`](Self::wait_for_calls), for the mock with that ID
+    /// in mock pack `pack`; `None` means the local mock.
+    pub fn wait_for_calls_in_pack(
+        &self,
+        pack: Option<&str>,
+        mock_id: &str,
+        count: u32,
+        timeout_secs: u64,
+    ) -> Result<CallSummary, Box<dyn std::error::Error>> {
         let body = serde_json::json!({
             "count": count,
             "timeout": format!("{}s", timeout_secs),
         });
+        let url = with_query(
+            format!("{}/api/calls/http/{}/wait", self.api_base, mock_id),
+            &[("pack", pack)],
+        )?;
         let resp = self
             .client
-            .post(format!("{}/api/calls/http/{}/wait", self.api_base, mock_id))
+            .post(url)
             .json(&body)
             .send()?;
         let status = resp.status().as_u16();
@@ -530,13 +595,16 @@ fn check_status(
     }
 }
 
-fn with_optional_matched_id(
+/// Parses `base` and appends the given (non-empty) query parameters, URL-encoded.
+fn with_query(
     base: String,
-    matched_id: Option<&str>,
+    params: &[(&str, Option<&str>)],
 ) -> Result<reqwest::Url, Box<dyn std::error::Error>> {
     let mut url = reqwest::Url::parse(&base)?;
-    if let Some(matched_id) = matched_id {
-        url.query_pairs_mut().append_pair("matched_id", matched_id);
+    for (name, value) in params {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            url.query_pairs_mut().append_pair(name, value);
+        }
     }
     Ok(url)
 }

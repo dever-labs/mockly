@@ -1,9 +1,9 @@
 # CLI Reference
 
 ```
-mockly start       [--config <file>] [--ui-port <n>] [--api-port <n>]
+mockly start       [--config <file>] [--ui-port <n>] [--api-port <n>] [--watch] [--frozen-lockfile]
 mockly apply       --config <file>
-mockly config      validate [file]
+mockly config      validate [file] [--frozen-lockfile]
 mockly generate    <spec-file> [-o <file>] [--http-port <n>]
 mockly list
 mockly add http    --method GET --path /foo --status 200 --body '{"ok":true}'
@@ -12,8 +12,16 @@ mockly delete      <mock-id>
 mockly status
 mockly reset
 mockly preset      list | show <name> | use <name>
-mockly scenario    list | active | activate <id> | deactivate <id>
+mockly scenario    list | active | activate <id> [--pack <pack>] | deactivate <id> [--pack <pack>]
 mockly fault       set [--status <n>] [--delay <d>] [--delay-min <d>] [--delay-max <d>] [--body <s>] [--error-rate <f>] [--rate-limit <n>] [--rate-limit-status <n>] | clear | status
+mockly new         <dir> [--from-preset <name>] [--force]
+mockly pack        <source-dir> -t <ref> [-o <file>] [--dry-run]
+mockly publish     <ref> | <file.tar.gz> -t <ref> | <source-dir> -t <ref>
+mockly fetch       [<ref> ...] [--save]
+mockly update      [<ref> ...]
+mockly cache       clean
+mockly auth        login <host> (--token-stdin | --token <t> | --credential-helper <path>) | logout <host> | status [--offline]
+mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [--private] [--token-env <VAR>] [--upstream <url>] [--log-format text|json] [--log-level <lvl>] [--metrics-listen <addr>] | token
 ```
 
 > The `fault` CLI subcommand only controls the **HTTP** protocol's direct
@@ -23,3 +31,243 @@ mockly fault       set [--status <n>] [--delay <d>] [--delay-min <d>] [--delay-m
 > [scenario](../testing/scenarios.md).
 
 ---
+
+## Global flag
+
+| Flag | Default | Description |
+|---|---|---|
+| `-c, --config <path>` | `mockly.yaml` | Config file path, or a directory containing a `mockly.yaml` plus additional `*.yaml` mock files. Accepted by every command except `mockly registry serve`, which has its own `--config`. |
+
+On failure a command prints `Error: <message>` once to stderr and exits with
+status 1 (`mockly auth status` uses 1 and 2, see below). The usage text follows
+only when the command was invoked wrongly: an unknown flag, a wrong number of
+arguments, or a mistake the command finds in its arguments, such as
+`mockly auth login` without exactly one of its token flags or a
+`mockly publish` tarball or directory without `-t`. An unknown command is
+followed by a pointer at `mockly --help`.
+
+---
+
+## `mockly start`
+
+Start all configured mock servers. If the config declares
+[`packs:`](../packs/using-packs.md), they are resolved, downloaded, verified
+and merged in first.
+
+| Flag | Description |
+|---|---|
+| `--ui-port <n>` | Override the UI port. |
+| `--api-port <n>` | Override the management API port. |
+| `--watch` | Watch the config file (and any included files) for changes and reload mocks in place, without restarting. See [Hot-reload](../getting-started/configuration.md#hot-reload-with-watch). |
+| `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded. See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
+
+---
+
+## `mockly config validate [file]`
+
+Load and validate a config without starting anything. It never touches the
+network and never writes `mockly.lock`, with or without `--frozen-lockfile`:
+declared packs are taken from `mockly.lock` and the local cache only, so a
+pack that is not pinned or not cached fails validation, which says to run
+`mockly fetch` first.
+
+| Flag | Description |
+|---|---|
+| `--frozen-lockfile` | Validate the packs as `mockly start --frozen-lockfile` would use them: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, and verify every cached pack against the digests pinned in `mockly.lock`. Never downloads anything. |
+
+## `mockly scenario activate|deactivate <id>`
+
+| Flag | Description |
+|---|---|
+| `--pack <host/namespace/name>` | The pack the scenario comes from (the `source` that `mockly scenario list` shows). Without it, the scenario of your own config is meant. |
+
+---
+
+## Mock pack commands
+
+See [Mock Packs](../packs/index.md) for the concepts. A `<ref>` is a pack
+reference, `[host[:port]/]namespace/name[:tag]`
+([syntax](../packs/using-packs.md#reference-syntax)).
+
+### `mockly new <dir>`
+
+Scaffold a pack source directory: a `pack.yaml` and an entrypoint
+`mockly.yaml`. In a directory that already has a `mockly.yaml` and no
+`pack.yaml`, only `pack.yaml` is written and the config is left as it is.
+Nothing is overwritten without `--force`.
+[More](../packs/authoring-packs.md#scaffold-a-pack-with-mockly-new).
+
+| Flag | Description |
+|---|---|
+| `--from-preset <name>` | Seed the entrypoint and metadata from a bundled preset (see `mockly preset list`). |
+| `--force` | Replace an existing `pack.yaml` / `mockly.yaml` in `<dir>` with a fresh scaffold. |
+
+```sh
+mockly new ./payments-api
+mockly new ./keycloak-pack --from-preset keycloak
+mockly new .                 # in a directory with a mockly.yaml: add pack.yaml
+```
+
+### `mockly pack <source-dir>`
+
+Build a pack tarball from a source directory. Build only: no network, no
+upload. [More](../packs/authoring-packs.md#build-with-mockly-pack).
+
+| Flag | Description |
+|---|---|
+| `-t, --tag <ref>` | **Required.** Pack reference to tag the build: `[host/]namespace/name:tag`, with one exact version as the tag. |
+| `-o, --output <file>` | Write the tarball to this path instead of the local build store. |
+| `--dry-run` | Run the whole build and its checks and print the file list and total size, but keep no tarball. |
+
+The build fails if the pack would not load for the people who install it: it
+is loaded from the bundled files alone, as a consumer's Mockly loads it.
+
+```sh
+mockly pack ./payments-api -t acme.internal/payments-team/payments-api:2.3.0
+mockly pack ./payments-api -t payments-team/payments-api:2.3.0 --dry-run
+mockly pack ./payments-api -t payments-team/payments-api:2.3.0 -o /tmp/pack.tar.gz
+```
+
+### `mockly publish <ref | tarball | source-dir>`
+
+Upload a pack to the registry named by its reference.
+[More](../packs/authoring-packs.md#publish-with-mockly-publish).
+
+| Form | Uploads |
+|---|---|
+| `mockly publish <ref>` | The tarball `mockly pack -t <ref>` put in the local build store. |
+| `mockly publish <file.tar.gz> -t <ref>` | That exact tarball. |
+| `mockly publish <source-dir> -t <ref>` | The directory, built first. |
+
+| Flag | Description |
+|---|---|
+| `-t, --tag <ref>` | Reference to publish as. Required when publishing a tarball path or source directory. |
+
+The reference must pin an exact version (`2.3.0`, `2.3.0-rc.1`; no build
+metadata such as `+build.5`, no leading zeros). Exits 0 when the version was
+created or already existed with identical content; 1 otherwise. A registry
+that answers 429, or 503 with `Retry-After`, is retried, up to six attempts in
+all. A 503 without `Retry-After` (read-only storage, an unreachable upstream)
+is not retried.
+
+### `mockly fetch [<ref> ...]`
+
+Download packs into the local cache and record them in `mockly.lock`, without
+starting any servers. With no arguments: every pack declared in `packs:`.
+[More](../packs/using-packs.md#mockly-fetch).
+
+| Flag | Description |
+|---|---|
+| `--save` | Also add the fetched refs to `mockly.yaml`'s `packs:` list. Needs at least one `<ref>`. |
+
+```sh
+mockly fetch
+mockly fetch payments-team/payments-api:^2.3.0
+mockly fetch acme.internal/payments-team/payments-api:2.3.0 --save
+```
+
+### `mockly update [<ref> ...]`
+
+Re-resolve declared packs to the newest version matching each tag or range,
+and rewrite their `mockly.lock` entries. With arguments, only those packs
+(they must be declared in `packs:`). No flags.
+[More](../packs/using-packs.md#mockly-update).
+
+```sh
+mockly update
+mockly update payments-team/payments-api
+```
+
+### `mockly cache clean`
+
+Remove all downloaded packs and locally built pack tarballs. `clean` is the
+only `mockly cache` subcommand. [More](../packs/using-packs.md#the-cache).
+
+### `mockly auth`
+
+Manage credentials for restricted pack registries, stored per host on this
+machine. [More](../packs/authoring-packs.md#mockly-auth).
+
+| Command | Description |
+|---|---|
+| `mockly auth login <host>` | Store a credential for a registry host, after checking it against the registry. |
+| `mockly auth logout <host>` | Remove the stored credential for a registry host. |
+| `mockly auth status` | List every registry host mockly has a credential for — a stored session, a `MOCKLY_REGISTRY_TOKEN_<HOST>` variable, or both (the variable wins and is the one checked) — and check each against its registry. Exits 0 when all were accepted (or with `--offline`), 1 when at least one was rejected (401), 2 when none was rejected but at least one could not be checked. A registry without a whoami endpoint (a static file server) is listed as `can't be checked (registry has no whoami endpoint)` and does not change the exit status. |
+
+| Flag | Command | Description |
+|---|---|---|
+| `--token-stdin` | `login` | Read the token from stdin. |
+| `--token <token>` | `login` | Token to store (prefer `--token-stdin`). |
+| `--credential-helper <path>` | `login` | Program that prints a token for the host (a path, or a name on `PATH`). |
+| `--offline` | `status` | Only list stored credentials; don't contact the registries. |
+
+`login` takes exactly one of its three flags; otherwise it prints its usage.
+
+```sh
+echo "$TOKEN" | mockly auth login registry.acme.internal --token-stdin
+mockly auth login registry.acme.internal --credential-helper /usr/local/bin/acme-token
+```
+
+### `mockly registry`
+
+Run a self-hosted pack registry. [More](../registry/index.md).
+
+| Command | Description |
+|---|---|
+| `mockly registry serve` | Serve a pack registry. |
+| `mockly registry token` | Generate a new registry token and its sha256 for `registry.yaml`. |
+
+Flags of `mockly registry serve`:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--config <file>` | — | Path to a [`registry.yaml`](../registry/configuration.md). |
+| `--listen <addr>` | `:5000` | Address to listen on. |
+| `--storage <dir>` | `./mockly-registry` | Directory to store packs in (relative to the working directory). |
+| `--private` | `false` | Require a token for reads and search too. |
+| `--token-env <VAR>` | — | Also accept the token in this env var for publishing to every namespace (the token is named after the variable). |
+| `--upstream <url>` | — | Mirror this upstream registry; overrides `upstream.url` only. |
+| `--log-format <fmt>` | `text` | Log format: `text` or `json`. |
+| `--log-level <lvl>` | `info` | Log level: `debug`, `info`, `warn` or `error`. |
+| `--metrics-listen <addr>` | — | Where to serve `/metrics`: `main` (on `--listen`) or an address of its own such as `:9090`, which also serves `/healthz` and `/readyz`. Not served by default. |
+
+```sh
+mockly registry serve --storage ./registry --token-env REGISTRY_TOKEN
+mockly registry serve --config /etc/mockly/registry.yaml --log-format json
+```
+
+`mockly search`, `mockly info` and `mockly show` do not exist yet; see
+[Not yet available](../packs/index.md#not-yet-available).
+
+---
+
+## Environment variables
+
+Variables read by the pack and registry commands. (`${VAR}` substitution
+inside config files is described in
+[Variables and environment substitution](../getting-started/configuration.md#variables-and-environment-substitution).)
+
+### Client (`start`, `fetch`, `update`, `pack`, `publish`, `auth`, `cache`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `MOCKLY_REGISTRY_TOKEN_<HOST>` | — | Bearer token for one registry host. `<HOST>` is the host upper-cased, with `.` written as `_`, `-` as `__` and the `:` before a port as `___`: `mockly-packs.dever.dk` → `MOCKLY_REGISTRY_TOKEN_MOCKLY__PACKS_DEVER_DK`, `localhost:5000` → `MOCKLY_REGISTRY_TOKEN_LOCALHOST___5000`. Two hosts never share a variable. Takes precedence over a stored session. `mockly auth status` prints the exact name, and names a set variable that matches no host. [Details](../packs/using-packs.md#tokens-mockly_registry_token_host). |
+| `MOCKLY_DEFAULT_REGISTRY_HOST` | `mockly-packs.dever.dk` | Registry host (`host[:port]`) used for references written without a host. |
+| `MOCKLY_CACHE_DIR` | `mockly` under the user cache directory (`~/.cache/mockly` on Linux) | Where downloaded packs (`packs/`) and locally built tarballs (`builds/`) are kept. |
+| `MOCKLY_SESSIONS_FILE` | `~/.mockly/sessions.json` | Where `mockly auth` stores registry credentials. |
+| `MOCKLY_REGISTRY_MIN_RATE` | `16384` | The slowest a pack download or upload may run, in bytes per second, averaged over two minutes, before it is aborted. `0` turns the rule off, for a link that really is that slow. Anything that is not a non-negative integer is ignored with a warning. Independently, a transfer that moves no byte for 60 seconds is aborted. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | — | Honoured for all registry requests. |
+
+### Registry server (`registry serve`)
+
+`mockly registry serve` has no fixed environment variables of its own. It
+reads the variables that its configuration **names**:
+
+| Named by | Holds |
+|---|---|
+| `tokens[].env` in `registry.yaml` | An accepted token, in plain text. |
+| `--token-env <VAR>` | A token accepted for publishing to every namespace. |
+| `upstream.token_env` in `registry.yaml` | The token a mirror presents to its upstream. |
+
+Each must be set and non-empty when the server starts. A mirror's requests to
+its upstream honour `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`.

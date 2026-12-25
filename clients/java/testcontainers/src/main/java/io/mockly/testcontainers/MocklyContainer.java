@@ -1,5 +1,6 @@
 package io.mockly.testcontainers;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -128,7 +129,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     @Override
     public String getLogs() {
         try {
-            HttpResponse<String> response = get(withMatchedId("/api/logs", null));
+            HttpResponse<String> response = get("/api/logs");
             requireStatus(response, 200, "getLogs");
             return response.body();
         } catch (InterruptedException e) {
@@ -144,7 +145,15 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     public List<CallEntry> getLogs(String matchedId) throws IOException, InterruptedException {
-        return toCallEntries(getJsonList(withMatchedId("/api/logs", matchedId), new TypeReference<List<CallEntryDto>>() { }));
+        return getLogs(matchedId, null);
+    }
+
+    /**
+     * Returns recorded logs that matched the mock with {@code matchedId} in mock pack {@code pack}
+     * ({@code host/namespace/name}, sent as {@code ?pack=}); a {@code null} pack means the local mock.
+     */
+    public List<CallEntry> getLogs(String matchedId, String pack) throws IOException, InterruptedException {
+        return toCallEntries(getJsonList(withQuery("/api/logs", "matched_id", matchedId, "pack", pack), new TypeReference<List<CallEntryDto>>() { }));
     }
 
     public void clearLogs() throws IOException, InterruptedException {
@@ -157,7 +166,12 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     public int getLogsCount(String matchedId) throws IOException, InterruptedException {
-        return getJson(withMatchedId("/api/logs/count", matchedId), CountResponse.class).count;
+        return getLogsCount(matchedId, null);
+    }
+
+    /** As {@link #getLogs(String, String)}, the number of those logs. */
+    public int getLogsCount(String matchedId, String pack) throws IOException, InterruptedException {
+        return getJson(withQuery("/api/logs/count", "matched_id", matchedId, "pack", pack), CountResponse.class).count;
     }
 
     public List<Scenario> listScenarios() throws IOException, InterruptedException {
@@ -211,11 +225,24 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     public CallSummary getCalls(String mockId) throws IOException, InterruptedException {
-        return toCallSummary(getJson("/api/calls/http/" + encodeSegment(mockId), CallSummaryDto.class));
+        return getCalls(mockId, null);
+    }
+
+    /**
+     * Returns the recorded calls of the mock with {@code mockId} in mock pack {@code pack}
+     * ({@code host/namespace/name}, sent as {@code ?pack=}); a {@code null} pack means the local mock.
+     */
+    public CallSummary getCalls(String mockId, String pack) throws IOException, InterruptedException {
+        return toCallSummary(getJson(withQuery("/api/calls/http/" + encodeSegment(mockId), "pack", pack), CallSummaryDto.class));
     }
 
     public void clearCalls(String mockId) throws IOException, InterruptedException {
-        HttpResponse<String> response = delete("/api/calls/http/" + encodeSegment(mockId));
+        clearCalls(mockId, null);
+    }
+
+    /** Clears the recorded calls of a mock, addressed as {@link #getCalls(String, String)} does. */
+    public void clearCalls(String mockId, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> response = delete(withQuery("/api/calls/http/" + encodeSegment(mockId), "pack", pack));
         requireStatus(response, 200, "clearCalls");
     }
 
@@ -225,8 +252,13 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     public CallSummary waitForCalls(String mockId, int count, Duration timeout) throws IOException, InterruptedException {
+        return waitForCalls(mockId, count, timeout, null);
+    }
+
+    /** Waits on a mock addressed as {@link #getCalls(String, String)} does. */
+    public CallSummary waitForCalls(String mockId, int count, Duration timeout, String pack) throws IOException, InterruptedException {
         HttpResponse<String> response = post(
-                "/api/calls/http/" + encodeSegment(mockId) + "/wait",
+                withQuery("/api/calls/http/" + encodeSegment(mockId) + "/wait", "pack", pack),
                 new WaitForCallsRequest(count, timeout.toMillis() + "ms"));
         if (response.statusCode() == 408) {
             throw new IOException("waitForCalls: timeout waiting for " + count + " call(s) on '" + mockId + "'");
@@ -401,6 +433,16 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         return builder.build();
     }
 
+    /** Parses a {@code GET /api/mocks/http} response body. */
+    static List<Mock> parseMocks(String json) throws IOException {
+        return toMocks(readJson(json, new TypeReference<List<MockDto>>() { }));
+    }
+
+    /** Parses a {@code /api/logs} response body. */
+    static List<CallEntry> parseCallEntries(String json) throws IOException {
+        return toCallEntries(readJson(json, new TypeReference<List<CallEntryDto>>() { }));
+    }
+
     private static List<CallEntry> toCallEntries(List<CallEntryDto> dtos) {
         if (dtos == null || dtos.isEmpty()) {
             return Collections.emptyList();
@@ -420,7 +462,8 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
                 safeMap(dto.headers),
                 dto.body,
                 dto.matchedId,
-                safeMap(dto.pathParams));
+                safeMap(dto.pathParams),
+                dto.matchedSource);
     }
 
     private static List<Scenario> toScenarios(List<ScenarioDto> dtos) {
@@ -475,13 +518,24 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         return list == null ? Collections.emptyList() : list;
     }
 
-    private static String withMatchedId(String path, String matchedId) {
-        if (matchedId == null || matchedId.isEmpty()) {
-            return path;
+    /** Appends the non-empty name/value pairs to path as a URL-encoded query. */
+    static String withQuery(String path, String... namesAndValues) {
+        StringBuilder sb = new StringBuilder(path);
+        char sep = '?';
+        for (int i = 0; i + 1 < namesAndValues.length; i += 2) {
+            String value = namesAndValues[i + 1];
+            if (value == null || value.isEmpty()) {
+                continue;
+            }
+            sb.append(sep).append(namesAndValues[i]).append('=').append(urlEncode(value));
+            sep = '&';
         }
-        return path + "?matched_id=" + urlEncode(matchedId);
+        return sb.toString();
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class CountResponse {
         public int count;
     }
@@ -496,18 +550,27 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         }
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class MockDto {
         public String id;
         public MockRequestDto request;
         public MockResponseDto response;
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class MockRequestDto {
         public String method;
         public String path;
         public Map<String, String> headers;
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class MockResponseDto {
         public int status;
         public String body;
@@ -515,6 +578,9 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         public String delay;
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class ScenarioDto {
         public String id;
         public String name;
@@ -522,6 +588,9 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         public List<ScenarioPatchDto> patches;
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class ScenarioPatchDto {
         public String mockId;
         public Integer status;
@@ -531,17 +600,26 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         public Boolean disabled;
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class ActiveScenariosResponseDto {
         public List<String> active;
         public List<ScenarioDto> scenarios;
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class CallSummaryDto {
         public String mockId;
         public long count;
         public List<CallEntryDto> calls;
     }
 
+    // A newer server adds fields (effective_path, source, near_misses, ...):
+    // ignore the ones this client does not model instead of failing.
+    @JsonIgnoreProperties(ignoreUnknown = true)
     private static final class CallEntryDto {
         public String id;
         public String timestamp;
@@ -554,5 +632,6 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         public String body;
         public String matchedId;
         public Map<String, String> pathParams;
+        public String matchedSource;
     }
 }

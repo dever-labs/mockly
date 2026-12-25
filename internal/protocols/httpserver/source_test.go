@@ -124,3 +124,37 @@ func TestHTTPServer_RecordedMockGoesBeforePackMocks(t *testing.T) {
 		t.Fatalf("order = %v, want %v", order, want)
 	}
 }
+
+// A request answered in record mode is logged as matching the mock it was
+// recorded as — a local one, so with no source — and a request a pack's
+// mock answers as matching that pack's mock.
+func TestHTTPServer_RecordModeLogsTheRecordedMock(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("upstream"))
+	}))
+	defer upstream.Close()
+	const pack = "reg/acme/p"
+	seed := []config.HTTPMock{{ID: "pack-mock", Source: pack, Request: config.HTTPRequest{Method: "GET", Path: "/p"}, Response: config.HTTPResponse{Status: 200, Body: config.NewHTTPBodyLiteral("from the pack")}}}
+	base, srv, log := startRecordingServerWithLog(t, upstream.URL, "", seed)
+	if got := body(t, "GET", base+"/recorded"); got != "upstream" {
+		t.Fatalf("body = %q", got)
+	}
+	if got := body(t, "GET", base+"/p"); got != "from the pack" {
+		t.Fatalf("/p answered %q", got)
+	}
+	var recordedID string
+	for _, m := range srv.GetMocks() {
+		if m.Request.Path == "/recorded" {
+			recordedID = m.ID
+		}
+	}
+	if recordedID == "" {
+		t.Fatal("no mock was recorded for /recorded")
+	}
+	if got := log.EntriesByMockID("http", "", recordedID); len(got) != 1 || got[0].Path != "/recorded" || got[0].MatchedSource != "" {
+		t.Fatalf("log entries for the recorded mock %q: %+v", recordedID, got)
+	}
+	if got := log.EntriesByMockID("http", pack, "pack-mock"); len(got) != 1 || got[0].MatchedSource != pack {
+		t.Fatalf("log entries for the pack's mock: %+v", got)
+	}
+}

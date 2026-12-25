@@ -87,7 +87,7 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 	}
 	mock, ok, pathParams := s.matchMock(method, path)
 	resp := config.CoAPResponse{Code: "4.04"}
-	matchedID := ""
+	matchedID, matchedSource := "", ""
 	if ok {
 		resp = mock.Response
 		if resp.Payload != "" {
@@ -102,11 +102,11 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 		if mock.Delay.Duration > 0 {
 			time.Sleep(mock.Delay.Duration)
 		}
-		matchedID = mock.ID
+		matchedID, matchedSource = mock.ID, mock.Source
 	}
 	packet := buildCoAPResponse(msgID, token, resp)
 	_, _ = conn.WriteTo(packet, addr)
-	s.log.Log(logger.Entry{Protocol: "coap", Method: method, Path: path, Status: 0, Body: resp.Payload, MatchedID: matchedID, PathParams: pathParams})
+	s.log.Log(logger.Entry{Protocol: "coap", Method: method, Path: path, Status: 0, Body: resp.Payload, MatchedID: matchedID, MatchedSource: matchedSource, PathParams: pathParams})
 }
 
 func parseCoAPPacket(data []byte) (string, string, uint16, []byte, []byte) {

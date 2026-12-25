@@ -373,7 +373,7 @@ func walkArchive(r io.Reader, limits archiveLimits, sink entrySink) (*ArchiveInf
 		stream.grant(hdr.Size)
 		padding = -hdr.Size & (tarBlock - 1)
 		h.Reset()
-		var body io.Reader = io.TeeReader(src, h)
+		body := io.TeeReader(src, h)
 		var kept *bytes.Buffer
 		if isMetadata {
 			kept = bytes.NewBuffer(make([]byte, 0, hdr.Size))

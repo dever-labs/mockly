@@ -3,8 +3,10 @@ package pack
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -213,6 +215,22 @@ func SetChecksumsHook(hook func()) (restore func()) {
 	return func() { checksumsHook = nil }
 }
 
+// SetOpenSourceHook installs a function Build calls with each source file's
+// bundled name just before it opens the file to stage it, and returns a
+// function removing it.
+func SetOpenSourceHook(hook func(name string)) (restore func()) {
+	openSourceHook = hook
+	return func() { openSourceHook = nil }
+}
+
+// SetOpenedSourceHook installs a function Build calls with each source
+// file's bundled name once it has opened the file, before it checks the
+// file is still the one it resolved, and returns a function removing it.
+func SetOpenedSourceHook(hook func(name string)) (restore func()) {
+	openedSourceHook = hook
+	return func() { openedSourceHook = nil }
+}
+
 // SetStagedHook installs a function Build calls once its staged copies of
 // the source files are checked and loaded, and returns a function removing
 // it.
@@ -244,6 +262,23 @@ const PackLockName = packLockName
 func SetSnapshotHook(hook func(tarballPath string)) (restore func()) {
 	snapshotHook = hook
 	return func() { snapshotHook = nil }
+}
+
+// StubSnapshotLockRemoval makes deleting a snapshot lock file fail, as it
+// does on Windows, while this process still has that file open (holds its
+// lock), and returns a function restoring the real removal.
+func StubSnapshotLockRemoval() (restore func()) {
+	removeLockFile = func(path string) error {
+		key := filepath.Clean(path)
+		if abs, err := filepath.Abs(path); err == nil {
+			key = abs
+		}
+		if _, open := heldLocks.Load(key); open {
+			return &os.PathError{Op: "remove", Path: path, Err: errors.New("the process cannot access the file because it is being used by another process")}
+		}
+		return os.Remove(path)
+	}
+	return func() { removeLockFile = os.Remove }
 }
 
 // PackLockPath is the lock file serialising the stores of one digest.

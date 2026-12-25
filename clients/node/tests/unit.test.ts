@@ -977,3 +977,89 @@ describe('CJS build', () => {
     expect(typeof mod.DEFAULT_MOCKLY_VERSION).toBe('string')
   })
 })
+
+// ── ?pack= on helpers that address a mock by ID ───────────────────────────────
+
+describe('pack option', () => {
+  const pack = 'reg.example.com/acme/pay'
+  const enc = 'pack=reg.example.com%2Facme%2Fpay'
+  const cases: Array<{
+    name: string
+    body: string
+    call: (s: any, o?: { pack?: string }) => Promise<unknown>
+    withPack: string
+    bare: string
+    method: string
+  }> = [
+    { name: 'getCalls', body: '{"mock_id":"m1","count":0,"calls":[]}', call: (s, o) => s.getCalls('m1', o),
+      withPack: `/api/calls/http/m1?${enc}`, bare: '/api/calls/http/m1', method: 'GET' },
+    { name: 'clearCalls', body: '{}', call: (s, o) => s.clearCalls('m1', o),
+      withPack: `/api/calls/http/m1?${enc}`, bare: '/api/calls/http/m1', method: 'DELETE' },
+    { name: 'waitForCalls', body: '{"mock_id":"m1","count":1,"calls":[]}', call: (s, o) => s.waitForCalls('m1', 1, '1s', o),
+      withPack: `/api/calls/http/m1/wait?${enc}`, bare: '/api/calls/http/m1/wait', method: 'POST' },
+    { name: 'getLogs', body: '[]', call: (s, o) => s.getLogs('m1', o),
+      withPack: `/api/logs?matched_id=m1&${enc}`, bare: '/api/logs?matched_id=m1', method: 'GET' },
+    { name: 'getLogsCount', body: '{"count":0}', call: (s, o) => s.getLogsCount('m1', o),
+      withPack: `/api/logs/count?matched_id=m1&${enc}`, bare: '/api/logs/count?matched_id=m1', method: 'GET' },
+  ]
+  for (const tc of cases) {
+    it(`${tc.name} sends ?pack= only when given`, async () => {
+      const seen: string[] = []
+      const fake = await startFakeServer((method, url) => {
+        seen.push(`${method} ${url}`)
+        return { status: 200, body: tc.body }
+      })
+      try {
+        const server = await makeServerStub(fake.url)
+        await tc.call(server, { pack })
+        await tc.call(server)
+        await tc.call(server, {})
+        expect(seen).toEqual([
+          `${tc.method} ${tc.withPack}`,
+          `${tc.method} ${tc.bare}`,
+          `${tc.method} ${tc.bare}`,
+        ])
+      } finally {
+        await fake.close()
+      }
+    })
+  }
+
+  it('getLogs returns matched_source', async () => {
+    const fake = await startFakeServer(() => ({
+      status: 200,
+      body: JSON.stringify([{ ...sampleCallEntry, matched_source: pack }]),
+    }))
+    try {
+      const server = await makeServerStub(fake.url)
+      const [entry] = await server.getLogs('m1', { pack })
+      expect(entry?.matched_source).toBe(pack)
+    } finally {
+      await fake.close()
+    }
+  })
+})
+
+// A newer server adds fields (effective_path and source on a mock,
+// near_misses on a log entry, and more later): they must not break a call.
+describe('responses with fields this client does not model', () => {
+  it('listMocks and getLogs still return the modelled fields', async () => {
+    const bodies: Record<string, string> = {
+      '/api/mocks/http': '[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]',
+      '/api/logs': '[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]',
+    }
+    const fake = await startFakeServer((_method, url) => ({ status: 200, body: bodies[url] ?? '' }))
+    try {
+      const server = await makeServerStub(fake.url)
+      const [mock] = await server.listMocks()
+      expect(mock?.id).toBe('m1')
+      expect(mock?.request.path).toBe('/ping')
+      expect(mock?.response.status).toBe(201)
+      const [entry] = await server.getLogs()
+      expect(entry?.id).toBe('c1')
+      expect(entry?.matched_id).toBe('m1')
+    } finally {
+      await fake.close()
+    }
+  })
+})

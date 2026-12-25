@@ -214,7 +214,11 @@ func TestFrozenLoadKeepsItsSnapshotFromOtherProcesses(t *testing.T) {
 // SIGTERM leaves no snapshot at all.
 func TestFrozenWatchSnapshotLifetime(t *testing.T) {
 	attempt := func(t *testing.T) bool {
-		ports := freePorts(t, 2)
+		// ports[2] is the API port a refused reload asks for. (It used to
+		// be ports[0]+1, which is ports[1] when the OS hands out
+		// consecutive ports, as Windows does: the reload then failed on a
+		// port conflict instead of being refused as needing a restart.)
+		ports := freePorts(t, 3)
 		cfg := func(body string) string {
 			return fmt.Sprintf("mockly:\n  ui: {enabled: false}\n  api: {port: %d}\nprotocols:\n  http:\n    enabled: true\n    port: %d\n    mocks:\n      - id: local\n        request: {method: GET, path: /local}\n        response: {status: 200, body: %q}\npacks:\n  - ref: HOST/team/bodies:1.0.0\n", ports[0], ports[1], body)
 		}
@@ -261,7 +265,7 @@ func TestFrozenWatchSnapshotLifetime(t *testing.T) {
 
 		// A reload that needs a restart is refused: its snapshot goes, the
 		// running config's stays.
-		writeTestFile(t, f.cfgPath, strings.ReplaceAll(strings.Replace(cfg("v9"), fmt.Sprintf("api: {port: %d}", ports[0]), fmt.Sprintf("api: {port: %d}", ports[0]+1), 1), "HOST", f.host))
+		writeTestFile(t, f.cfgPath, strings.ReplaceAll(strings.Replace(cfg("v9"), fmt.Sprintf("api: {port: %d}", ports[0]), fmt.Sprintf("api: {port: %d}", ports[2]), 1), "HOST", f.host))
 		p.waitFor("config reload not applied")
 		waitSnapshotSets(t, 1, "after a refused reload")
 		if got := get("/p"); got != want {
@@ -384,4 +388,189 @@ func reloadedWithOtherCert(t *testing.T, cfg *loadedConfig) *config.Config {
 	h.TLS = &tls
 	c.Protocols.HTTP = &h
 	return &c
+}
+
+// tlsOwnServerFixture is a project with a local GraphQL server and a pack
+// whose GraphQL block, on a port of its own, serves over TLS from a cert
+// and key bundled in the pack: the pack's own server (Config.PackServers).
+func tlsOwnServerFixture(t *testing.T) *packFixture {
+	t.Helper()
+	f := newPackFixture(t, "protocols:\n  graphql:\n    enabled: true\n    port: 4000\n    mocks:\n      - id: local\n        operation_name: Local\n        response: {data: {ok: true}}\npacks:\n  - ref: HOST/team/gqltls:1.0.0\n")
+	f.publishFiles("team/gqltls:1.0.0", map[string]string{
+		"mockly.yaml": "protocols:\n  graphql:\n    enabled: true\n    port: 4443\n    tls: {enabled: true, cert_file: certs/c.pem, key_file: certs/k.pem}\n    mocks:\n      - id: p\n        operation_name: P\n        response: {data: {ok: true}}\n",
+		"certs/c.pem": "cert",
+		"certs/k.pem": "key",
+	})
+	f.mustRun(fetchCmd)
+	return f
+}
+
+// frozenReloadNeedsNoRestart loads f twice, frozen (two snapshots), and
+// requires the second load to be applicable to an instance serving the
+// first.
+func frozenReloadNeedsNoRestart(t *testing.T, f *packFixture) {
+	t.Helper()
+	running, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer running.Close() //nolint:errcheck // test
+	reloaded, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close() //nolint:errcheck // test
+	if len(running.PackServers) != 1 || running.PackServers[0].Protocols.GraphQL == nil {
+		t.Fatalf("fixture: the pack's GraphQL is not its own server: %+v", running.PackServers)
+	}
+	a, b := running.PackServers[0].Protocols.GraphQL.TLS.CertFile, reloaded.PackServers[0].Protocols.GraphQL.TLS.CertFile
+	if a == b {
+		t.Fatalf("fixture: both loads serve the cert from %s; the test needs two snapshots", a)
+	}
+	if why := restartNeeded(running.Config, reloaded.Config); why != "" {
+		t.Fatalf("a frozen reload of a pack's own TLS server needs a restart: %s", why)
+	}
+}
+
+// TestFrozenReloadOfAPackOwnTLSServerIsNotARestart: the settings of a
+// pack's own server are recorded as one value holding JSON-encoded
+// settings, so a snapshot path in its TLS cert/key was encoded twice and
+// escaped past the snapshot pattern: every frozen reload of such a config
+// was refused as a restart.
+func TestFrozenReloadOfAPackOwnTLSServerIsNotARestart(t *testing.T) {
+	frozenReloadNeedsNoRestart(t, tlsOwnServerFixture(t))
+}
+
+// TestFrozenReloadWithACacheRootNeedingJSONEscapes: a cache root with a
+// character JSON escapes ("&" is written &) still has its snapshot
+// paths recognised, for the pack's own server and for a protocol block the
+// pack shares.
+func TestFrozenReloadWithACacheRootNeedingJSONEscapes(t *testing.T) {
+	f := tlsOwnServerFixture(t)
+	root, err := pack.CacheRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "&", "<" and ">" are the characters encoding/json escapes in a
+	// string. "<" and ">" can't be in a Windows file name, so there only
+	// "&" is tested.
+	name := "a&b <c>"
+	if runtime.GOOS == "windows" {
+		name = "a&b"
+	}
+	moved := filepath.Join(t.TempDir(), name)
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MOCKLY_CACHE_DIR", moved)
+	frozenReloadNeedsNoRestart(t, f)
+}
+
+// TestServedConfigsCloseAllWaitsForAGraceCloseInFlight: once the grace
+// timer of a replaced config has fired, closeAll no longer sees that config
+// — and used to return (and the process exit) while the timer was still
+// removing its snapshot.
+func TestServedConfigsCloseAllWaitsForAGraceCloseInFlight(t *testing.T) {
+	f := bodyPackFixture(t, "packs:\n  - ref: HOST/team/bodies:1.0.0\n", 8080)
+	first, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := reloadConfig(f.cfgPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldGrace, oldHook := reloadGrace, retiredCloseHook
+	defer func() { reloadGrace, retiredCloseHook = oldGrace, oldHook }()
+	reloadGrace = 0
+	entered, release := make(chan struct{}), make(chan struct{})
+	retiredCloseHook = func() {
+		close(entered)
+		<-release
+	}
+	served := newServedConfigs(first)
+	served.swap(second)
+	<-entered // the grace timer has taken first and is about to close it
+
+	done := make(chan error, 1)
+	go func() { done <- served.closeAll() }()
+	select {
+	case err := <-done:
+		t.Fatalf("closeAll returned (%v) while the replaced config was still being closed", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("closeAll did not return once the close in flight finished")
+	}
+	waitSnapshotSets(t, 0, "after closeAll")
+}
+
+// TestResetAfterAFrozenReloadRestoresTheCurrentConfig: POST /api/reset
+// restores the mocks of the config being served — the one the last --watch
+// reload applied — not the one Mockly started with. Under
+// --frozen-lockfile the started-with config's pack snapshot is gone once
+// the reload's grace period is over, so restoring it served body files
+// that no longer exist; and for any config it undid the reload.
+func TestResetAfterAFrozenReloadRestoresTheCurrentConfig(t *testing.T) {
+	attempt := func(t *testing.T) bool {
+		ports := freePorts(t, 2)
+		cfg := func(body string) string {
+			return fmt.Sprintf("mockly:\n  ui: {enabled: false}\n  api: {port: %d}\nprotocols:\n  http:\n    enabled: true\n    port: %d\n    mocks:\n      - id: local\n        request: {method: GET, path: /local}\n        response: {status: 200, body: %q}\npacks:\n  - ref: HOST/team/bodies:1.0.0\n", ports[0], ports[1], body)
+		}
+		f := bodyPackFixture(t, cfg("v0"), ports[1])
+		t.Setenv(reloadGraceEnv, "0s")
+		p := startChildCLI(t, "--config", f.cfgPath, "start", "--watch", "--frozen-lockfile")
+		defer func() {
+			p.cmd.Process.Kill() //nolint:errcheck,gosec // test
+			<-p.exited
+		}()
+		if !p.waitFor("Watching config") {
+			if strings.Contains(readFile(t, p.stderr), "address already in use") {
+				return false
+			}
+			t.Fatalf("mockly exited early\nstdout: %s\nstderr: %s", readFile(t, p.stdout), readFile(t, p.stderr))
+		}
+		get := func(path string) string {
+			t.Helper()
+			resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", ports[1], path)) //nolint:noctx // test
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close() //nolint:errcheck // test
+			data, _ := io.ReadAll(resp.Body)
+			return fmt.Sprintf("%d %s", resp.StatusCode, data)
+		}
+		writeTestFile(t, f.cfgPath, strings.ReplaceAll(cfg("v1"), "HOST", f.host))
+		p.waitForCount("Config reloaded", 1)
+		// The grace period (0s) is over once the started-with config's
+		// snapshot is gone.
+		waitSnapshotSets(t, 1, "after the reload")
+
+		resp, err := http.Post(fmt.Sprintf("http://127.0.0.1:%d/api/reset", ports[0]), "application/json", nil) //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close() //nolint:errcheck,gosec // test
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/reset = %d", resp.StatusCode)
+		}
+		if got, want := get("/p"), "200 from the pack's body file"; got != want {
+			t.Errorf("GET /p after the reset = %q, want %q", got, want)
+		}
+		if got, want := get("/local"), "200 v1"; got != want {
+			t.Errorf("GET /local after the reset = %q, want %q (the reloaded mock)", got, want)
+		}
+		return true
+	}
+	for try := 1; !attempt(t); try++ {
+		if try == 5 {
+			t.Fatal("no free ports for mockly to start on, five times in a row")
+		}
+	}
 }

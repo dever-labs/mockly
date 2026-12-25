@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,9 @@ func TestWarmStartLeavesLockUntouched(t *testing.T) {
 // mockly.lock in a read-only directory is overwritten in place, so the lock
 // file itself is made read-only too.)
 func TestStartFromReadOnlyConfigDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SKIPPED: a read-only directory is a POSIX permission; on Windows os.Chmod only sets the read-only attribute, which does not stop files being created in a directory")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -145,7 +149,7 @@ func TestNoPacksNeverReadsLock(t *testing.T) {
 				t.Fatalf("config = %+v", cfg.Protocols.HTTP)
 			}
 			f.mustStart(pack.InstallOptions{Mode: pack.ModeFrozen})
-			if _, err := reloadConfig(f.cfgPath, false); err != nil {
+			if _, err := testReload(t, f.cfgPath, false); err != nil {
 				t.Fatalf("reload: %v", err)
 			}
 			if got := readFile(t, f.lockPath); got != lock {
@@ -252,13 +256,13 @@ func TestWatchReloadReportsNewPackNeedsRestart(t *testing.T) {
 	f.publish("team/more:1.0.0", "/y")
 	f.mustStart(pack.InstallOptions{})
 	lock := readFile(t, f.lockPath)
-	if _, err := reloadConfig(f.cfgPath, false); err != nil {
+	if _, err := testReload(t, f.cfgPath, false); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
 
 	writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"  - ref: "+f.host+"/team/more:1.0.0\n")
 	f.requests.Store(0)
-	_, err := reloadConfig(f.cfgPath, false)
+	_, err := testReload(t, f.cfgPath, false)
 	if err == nil || !strings.Contains(err.Error(), "team/more") || !strings.Contains(err.Error(), "restart") {
 		t.Fatalf("err = %v, want team/more reported as needing a restart", err)
 	}

@@ -118,3 +118,121 @@ func TestBuildAndSymlinks(t *testing.T) {
 		}
 	})
 }
+
+// TestBuildRefusesADirectorySwappedForALinkAfterItWasResolved is the
+// regression test for the window between resolving a source file (which
+// vets every symbolic link on its way) and opening it: a directory swapped
+// for a link out of the pack in that window had the file outside bundled.
+func TestBuildRefusesADirectorySwappedForALinkAfterItWasResolved(t *testing.T) {
+	src := sampleSource(t)
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "a.json"), `{"secret":"outside the pack"}`)
+	writeFile(t, filepath.Join(outside, "nested", "b.json"), `{"secret":"outside the pack"}`)
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.Symlink(outside, probe); err != nil {
+		t.Skipf("SKIPPED: symlinks unavailable: %v", err)
+	}
+	swapped := false
+	defer pack.SetOpenSourceHook(func(name string) {
+		if name != "fixtures/a.json" || swapped {
+			return
+		}
+		swapped = true
+		fixtures := filepath.Join(src, "fixtures")
+		if err := os.Rename(fixtures, fixtures+".orig"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(outside, fixtures); err != nil {
+			t.Error(err)
+		}
+	})()
+	out := filepath.Join(t.TempDir(), "p.tar.gz")
+	res, err := pack.Build(src, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: out})
+	if !swapped {
+		t.Fatal("fixture: the hook never ran")
+	}
+	if err == nil {
+		data, _ := os.ReadFile(res.TarballPath)
+		a, _ := pack.ReadArchive(data)
+		t.Fatalf("the build succeeded; it bundled fixtures/a.json = %q", a.Files["fixtures/a.json"])
+	}
+	if !strings.Contains(err.Error(), "fixtures/a.json") || !strings.Contains(err.Error(), "changed while it was being packed") {
+		t.Errorf("err = %v, want it to name the file that changed", err)
+	}
+	if _, serr := os.Stat(out); !os.IsNotExist(serr) {
+		t.Fatalf("a tarball was written (stat: %v)", serr)
+	}
+}
+
+// TestBuildRefusesADirectorySwappedForAnInTreeLink: the same window, with
+// the link pointing inside the pack, so resolving the name again succeeds —
+// at another real path. Opening followed the link, and so does a check of
+// the path alone, so only comparing the real paths sees that the bundled
+// file is not the one that was resolved.
+func TestBuildRefusesADirectorySwappedForAnInTreeLink(t *testing.T) {
+	src := sampleSource(t)
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.Symlink(src, probe); err != nil {
+		t.Skipf("SKIPPED: symlinks unavailable: %v", err)
+	}
+	swapped := false
+	defer pack.SetOpenSourceHook(func(name string) {
+		if name != "fixtures/a.json" || swapped {
+			return
+		}
+		swapped = true
+		writeFile(t, filepath.Join(src, "decoy", "a.json"), `{"a":"decoy"}`)
+		writeFile(t, filepath.Join(src, "decoy", "nested", "b.json"), `{"b":2}`)
+		fixtures := filepath.Join(src, "fixtures")
+		if err := os.Rename(fixtures, fixtures+".orig"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink("decoy", fixtures); err != nil {
+			t.Error(err)
+		}
+	})()
+	res, err := pack.Build(src, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "p.tar.gz")})
+	if !swapped {
+		t.Fatal("fixture: the hook never ran")
+	}
+	if err == nil {
+		data, _ := os.ReadFile(res.TarballPath)
+		a, _ := pack.ReadArchive(data)
+		t.Fatalf("the build succeeded; it bundled fixtures/a.json = %q", a.Files["fixtures/a.json"])
+	}
+	if !strings.Contains(err.Error(), "fixtures/a.json") || !strings.Contains(err.Error(), "now resolves to") {
+		t.Errorf("err = %v, want it to say fixtures/a.json now resolves elsewhere", err)
+	}
+}
+
+// TestBuildRefusesAFileReplacedAfterItWasOpened: a file renamed over the
+// source file once it is open leaves the name resolving to the same path,
+// but what was opened is no longer the file there.
+func TestBuildRefusesAFileReplacedAfterItWasOpened(t *testing.T) {
+	src := sampleSource(t)
+	var replaceErr error
+	replaced := false
+	defer pack.SetOpenedSourceHook(func(name string) {
+		if name != "fixtures/a.json" || replaced {
+			return
+		}
+		replaced = true
+		other := filepath.Join(src, "other.json")
+		if replaceErr = os.WriteFile(other, []byte(`{"a":2}`), 0o644); replaceErr == nil {
+			replaceErr = os.Rename(other, filepath.Join(src, "fixtures", "a.json"))
+		}
+	})()
+	_, err := pack.Build(src, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "p.tar.gz")})
+	if !replaced {
+		t.Fatal("fixture: the hook never ran")
+	}
+	if replaceErr != nil {
+		t.Skipf("SKIPPED: an open file can't be replaced here: %v", replaceErr)
+	}
+	if err == nil {
+		t.Fatal("the build succeeded")
+	}
+	if !strings.Contains(err.Error(), "fixtures/a.json") || !strings.Contains(err.Error(), "no longer the one at its path") {
+		t.Errorf("err = %v, want it to say the opened file is no longer the one at its path", err)
+	}
+}

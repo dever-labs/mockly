@@ -1057,12 +1057,11 @@ func TestMergePortConflictsAcrossProtocols(t *testing.T) {
 		{"a pack's server on a local http listener", withListener,
 			[]pack.PackConfig{sPack(t, "a", redis(9000, "r"))},
 			conflict(9000, lbl("a"), "redis", "local config", "http")},
-		// (Servers are bound in the order of the protocols in the config
-		// struct, not local-first: here the message has the local config
-		// "wanting" the port the pack "already binds".)
+		// (Whatever the order of the protocols in the config: the local
+		// config binds first, then the packs in declaration order.)
 		{"a pack's server on another local server's port", redis(6379, "l"),
 			[]pack.PackConfig{sPack(t, "a", ws(6379, "w"))},
-			conflict(6379, "local config", "redis", lbl("a"), "websocket")},
+			conflict(6379, lbl("a"), "websocket", "local config", "redis")},
 		{"a pack's server on the port of the http server another pack declared", &config.Config{},
 			[]pack.PackConfig{sPack(t, "a", httpOnly(8080, hm("a", "GET", "/a"))), sPack(t, "b", redis(8080, "r"))},
 			conflict(8080, lbl("b"), "redis", lbl("a"), "http")},
@@ -1074,7 +1073,7 @@ func TestMergePortConflictsAcrossProtocols(t *testing.T) {
 			conflict(7000, lbl("b"), "redis", lbl("a"), "websocket")},
 		{"a pack's own server on the port of a server another pack declared", ws(8081, "l"),
 			[]pack.PackConfig{sPack(t, "a", ws(7000, "w")), sPack(t, "b", redis(7000, "r"))},
-			conflict(7000, lbl("a"), "websocket", lbl("b"), "redis")},
+			conflict(7000, lbl("b"), "redis", lbl("a"), "websocket")},
 		{"a pack's own server on a local port", both(ws(8081, "l"), redis(6379, "l")),
 			[]pack.PackConfig{sPack(t, "a", ws(6379, "w"))},
 			conflict(6379, lbl("a"), "websocket", "local config", "redis")},

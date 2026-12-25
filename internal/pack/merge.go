@@ -427,6 +427,21 @@ func (m *merger) checkPorts() error {
 			"Give one of the packs a port_offset on its packs: entry, so that each has its own port",
 			b.proto, port, prev.owner, b.owner, b.proto)
 	}
+	// Collected first and bound source by source — the local config, then
+	// the packs in declaration order — so that a clash is reported against
+	// the pack that came later, not against whoever's protocol is listed
+	// first in the config.
+	type wanted struct {
+		port int
+		binding
+		rank int
+	}
+	rank := map[string]int{originLocal: -1}
+	for i, pc := range m.packs {
+		rank[pc.Label] = i
+	}
+	var all []wanted
+	want := func(port int, b binding) { all = append(all, wanted{port, b, rank[b.owner]}) }
 	for f := 0; f < m.lp.NumField(); f++ {
 		lv := m.lp.Field(f)
 		if lv.IsNil() || !lv.Elem().FieldByName("Enabled").Bool() {
@@ -434,24 +449,13 @@ func (m *merger) checkPorts() error {
 		}
 		proto := yamlName(m.lp.Type().Field(f).Tag.Get("yaml"))
 		port := int(lv.Elem().FieldByName("Port").Int())
-		if proto == "http" {
-			if err := bind(port, binding{proto, m.httpOwnerOf(port), false}); err != nil {
-				return err
-			}
-			for _, l := range m.local.Protocols.HTTP.Listeners {
-				// The local config's own listeners are config.Validate's to
-				// check; here only a clash with another server matters.
-				if prev, taken := bound[l.Port]; taken && prev.proto == "http" {
-					continue
-				}
-				if err := bind(l.Port, binding{proto, m.httpOwnerOf(l.Port), false}); err != nil {
-					return err
-				}
-			}
+		if proto != "http" {
+			want(port, binding{proto, m.ownerOf(proto), false})
 			continue
 		}
-		if err := bind(port, binding{proto, m.ownerOf(proto), false}); err != nil {
-			return err
+		want(port, binding{proto, m.httpOwnerOf(port), false})
+		for _, l := range m.local.Protocols.HTTP.Listeners {
+			want(l.Port, binding{proto, m.httpOwnerOf(l.Port), false})
 		}
 	}
 	for i, srv := range m.own {
@@ -460,13 +464,20 @@ func (m *merger) checkPorts() error {
 		}
 		sv := reflect.ValueOf(&srv.Protocols).Elem()
 		for f := 0; f < sv.NumField(); f++ {
-			if sv.Field(f).IsNil() {
-				continue
+			if !sv.Field(f).IsNil() {
+				want(int(sv.Field(f).Elem().FieldByName("Port").Int()), binding{yamlName(sv.Type().Field(f).Tag.Get("yaml")), m.packs[i].Label, true})
 			}
-			proto := yamlName(sv.Type().Field(f).Tag.Get("yaml"))
-			if err := bind(int(sv.Field(f).Elem().FieldByName("Port").Int()), binding{proto, m.packs[i].Label, true}); err != nil {
-				return err
-			}
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].rank < all[j].rank })
+	for _, w := range all {
+		// Two HTTP listeners on one port are the local config's own
+		// mistake, which config.Validate reports.
+		if prev, taken := bound[w.port]; taken && prev.proto == "http" && w.proto == "http" && !prev.own && !w.own {
+			continue
+		}
+		if err := bind(w.port, w.binding); err != nil {
+			return err
 		}
 	}
 	return nil

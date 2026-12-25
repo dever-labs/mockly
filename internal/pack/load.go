@@ -48,9 +48,11 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 	}
 
 	var warnings []string
-	if h := cfg.Protocols.HTTP; h != nil && h.Record != nil && h.Record.Enabled {
-		h.Record = nil
-		warnings = append(warnings, fmt.Sprintf("pack %s: ignoring http.record (a pack can't enable record mode)", label))
+	if h := cfg.Protocols.HTTP; h != nil && h.Record != nil {
+		if h.Record.Enabled {
+			warnings = append(warnings, fmt.Sprintf("pack %s: ignoring http.record (a pack can't enable record mode)", label))
+		}
+		h.Record = nil // also when disabled: nothing of it is a pack's to set
 	}
 	if n := cfg.Protocols.NATS; n != nil && n.JetStream != nil && n.JetStream.StoreDir != "" {
 		n.JetStream.StoreDir = ""

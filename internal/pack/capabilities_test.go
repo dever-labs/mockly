@@ -34,7 +34,7 @@ scenarios:
       http: {status: 503}
 `
 
-func allow(caps ...pack.Capability) func(*pack.Spec) {
+func allowCaps(caps ...pack.Capability) func(*pack.Spec) {
 	return func(s *pack.Spec) { s.Allow = caps }
 }
 
@@ -73,7 +73,7 @@ func TestPackCapabilitiesAreOffUnlessAllowed(t *testing.T) {
 	// Webhooks allowed: kept, marked with the pack, confined to public
 	// addresses.
 	local = cfgYAML(t, "")
-	res = mustMergeResult(t, local, packCfg(t, "a", capPackYAML, allow(pack.CapWebhooks)))
+	res = mustMergeResult(t, local, packCfg(t, "a", capPackYAML, allowCaps(pack.CapWebhooks)))
 	whs := hook(local).Webhooks
 	if len(whs) != 2 || !whs[0].PublicOnly || !whs[1].PublicOnly || whs[0].Source != "reg.example/team/a" {
 		t.Fatalf("webhooks = %+v, want both kept, public-only, with the pack as source", whs)
@@ -87,7 +87,7 @@ func TestPackCapabilitiesAreOffUnlessAllowed(t *testing.T) {
 
 	// ... and the local network, with the second capability.
 	local = cfgYAML(t, "")
-	res = mustMergeResult(t, local, packCfg(t, "a", capPackYAML, allow(pack.CapWebhooks, pack.CapLocalNetwork)))
+	res = mustMergeResult(t, local, packCfg(t, "a", capPackYAML, allowCaps(pack.CapWebhooks, pack.CapLocalNetwork)))
 	if whs := hook(local).Webhooks; len(whs) != 2 || whs[0].PublicOnly || whs[1].PublicOnly {
 		t.Fatalf("webhooks = %+v, want both kept and not confined", whs)
 	}
@@ -97,7 +97,7 @@ func TestPackCapabilitiesAreOffUnlessAllowed(t *testing.T) {
 
 	// Traps and faults.
 	local = cfgYAML(t, "")
-	res = mustMergeResult(t, local, packCfg(t, "a", capPackYAML, allow(pack.CapSNMPTraps, pack.CapGlobalFaults)))
+	res = mustMergeResult(t, local, packCfg(t, "a", capPackYAML, allowCaps(pack.CapSNMPTraps, pack.CapGlobalFaults)))
 	if len(local.Protocols.SNMP.Traps) != 1 || local.Scenarios[0].Faults == nil || local.Scenarios[0].Faults.HTTP == nil {
 		t.Fatalf("traps = %+v, scenario = %+v", local.Protocols.SNMP.Traps, local.Scenarios[0])
 	}
@@ -114,8 +114,8 @@ func TestPackCapabilitiesAreOffUnlessAllowed(t *testing.T) {
 	}
 }
 
-// TestParseSpecsAllow: allow: takes the known capabilities only.
-func TestParseSpecsAllow(t *testing.T) {
+// TestParseSpecsAllowValues: allow: takes the known capabilities only.
+func TestParseSpecsAllowValues(t *testing.T) {
 	parse := func(allow ...string) ([]pack.Spec, error) {
 		return pack.ParseSpecs([]config.PackSpec{{Ref: "reg.example/team/a:1.0.0", Allow: allow}})
 	}

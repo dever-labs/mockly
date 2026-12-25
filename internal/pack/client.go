@@ -420,9 +420,3 @@ func (c *Client) fetch(ctx context.Context, ref Reference, url string, limit int
 	}
 	return n, nil
 }
-
-// FetchTarball downloads pack.tar.gz for an exact tag into memory. The caller
-// must verify its digest before trusting it.
-func (c *Client) FetchTarball(ctx context.Context, ref Reference, tag string) ([]byte, error) {
-	return c.get(ctx, ref, c.packURL(ref, tag, TarballName), MaxTarballBytes)
-}

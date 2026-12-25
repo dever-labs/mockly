@@ -144,17 +144,23 @@ func DigestBytes(data []byte) string {
 	return FormatIntegrity(hex.EncodeToString(sum[:]))
 }
 
+// IntegrityError reports content whose digest is not the one expected.
+type IntegrityError struct {
+	Want, Got string // "sha256-<hex>"
+}
+
+func (e *IntegrityError) Error() string {
+	return fmt.Sprintf("pack: integrity mismatch: expected %s, got %s", e.Want, e.Got)
+}
+
 // VerifyIntegrity checks that data matches the given integrity string, which
-// must be of the form "sha256-<hex>".
+// must be of the form "sha256-<hex>". A mismatch is an *IntegrityError.
 func VerifyIntegrity(data []byte, integrity string) error {
-	hexDigest, ok := strings.CutPrefix(integrity, integrityPrefix)
-	if !ok {
+	if !strings.HasPrefix(integrity, integrityPrefix) {
 		return fmt.Errorf("pack: unsupported integrity %q (expected %q prefix)", integrity, integrityPrefix)
 	}
-	sum := sha256.Sum256(data)
-	got := hex.EncodeToString(sum[:])
-	if got != hexDigest {
-		return fmt.Errorf("pack: integrity mismatch: expected %s, got %s%s", integrity, integrityPrefix, got)
+	if got := DigestBytes(data); got != integrity {
+		return &IntegrityError{Want: integrity, Got: got}
 	}
 	return nil
 }

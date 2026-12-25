@@ -1,0 +1,328 @@
+package pack
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// ReconcileReport is what Reconcile found, and did, for one pack.
+type ReconcileReport struct {
+	// Pack is "namespace/name".
+	Pack string
+	// IndexProblem says why the stored index.json could not be used as it
+	// was ("" if it could): missing while versions exist, empty,
+	// unparseable, naming another pack, or holding invalid entries.
+	IndexProblem string
+	// Added are the tags of complete version directories the index did not
+	// list (a crash between storing a version and rewriting the index, or a
+	// lost index) and now does.
+	Added []string
+	// Missing are the tags the index lists whose version directory is gone
+	// or lacks a file. They stay listed: the entry is the only record of the
+	// digest that tag was published with, and dropping it would let other
+	// content be published under an immutable tag. Publishing (or importing)
+	// the same bytes again restores the files; until then the version
+	// resolves but can't be downloaded, which an operator needs to know.
+	Missing []string
+	// Incomplete are directories under the pack that are neither listed nor
+	// a complete version (leftovers of an interrupted write). They are left
+	// alone; a publish of that tag replaces them.
+	Incomplete []string
+	// Rewritten reports that index.json was written.
+	Rewritten bool
+}
+
+// Notable reports whether there is anything in the report worth logging.
+func (r *ReconcileReport) Notable() bool {
+	return r.IndexProblem != "" || len(r.Added) > 0 || len(r.Missing) > 0 || len(r.Incomplete) > 0 || r.Rewritten
+}
+
+// String renders the report on one line, for a log.
+func (r *ReconcileReport) String() string {
+	var parts []string
+	if r.IndexProblem != "" {
+		parts = append(parts, IndexFileName+" was "+r.IndexProblem)
+	}
+	if len(r.Added) > 0 {
+		parts = append(parts, "indexed "+strings.Join(r.Added, ", "))
+	}
+	if len(r.Missing) > 0 {
+		parts = append(parts, "listed but missing on disk: "+strings.Join(r.Missing, ", "))
+	}
+	if len(r.Incomplete) > 0 {
+		parts = append(parts, "incomplete directories left alone: "+strings.Join(r.Incomplete, ", "))
+	}
+	if len(parts) == 0 {
+		return r.Pack + ": consistent"
+	}
+	return r.Pack + ": " + strings.Join(parts, "; ")
+}
+
+// Reconcile makes one pack's index.json agree with its version directories,
+// which are what makes a version published:
+//
+//   - an index.json that is missing, empty, truncated or otherwise
+//     unparseable is rebuilt instead of failing every publish to the pack
+//     (and being served as it is) forever;
+//   - every complete version directory — manifest.json naming this pack and
+//     tag with a tarball digest, info.json, and a pack.tar.gz of the size the
+//     manifest states — that the index doesn't list is added, with the
+//     tarball's modification time as its publish time;
+//   - ordering and "latest" are recomputed.
+//
+// It never drops the entry of a version whose directory is complete, and it
+// keeps (and reports, as Missing) entries whose directory is not there — see
+// ReconcileReport. An index written by a newer schema version is an error
+// and is not touched.
+//
+// PublishFile and ImportFile do this for the pack they write to. A registry
+// server also calls ReconcileAll at startup, while it holds its storage lock,
+// so reads are repaired too and not only the next publish.
+func (l Layout) Reconcile(namespace, name string) (*ReconcileReport, error) {
+	if !segmentRe.MatchString(namespace) || !segmentRe.MatchString(name) {
+		return nil, fmt.Errorf("pack: invalid pack name %q", truncateForError(namespace+"/"+name))
+	}
+	dir := l.packDir(namespace, name)
+	defer lockPack(dir)()
+	_, report, err := l.reconcileLocked(dir, namespace+"/"+name, false)
+	return report, err
+}
+
+// ReconcileAll runs Reconcile for every pack directory in the layout and
+// returns the reports that have something to say (see Notable), sorted by
+// pack. A pack that can't be reconciled doesn't stop the others; the errors
+// are returned joined.
+func (l Layout) ReconcileAll() ([]ReconcileReport, error) {
+	dirs, err := filepath.Glob(filepath.Join(l.Root, "v1", "packs", "*", "*"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(dirs)
+	var reports []ReconcileReport
+	var errs []error
+	for _, dir := range dirs {
+		namespace, name := filepath.Base(filepath.Dir(dir)), filepath.Base(dir)
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || !segmentRe.MatchString(namespace) || !segmentRe.MatchString(name) {
+			continue // not a pack directory
+		}
+		report, err := l.Reconcile(namespace, name)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", namespace, name, err))
+			continue
+		}
+		if report.Notable() {
+			reports = append(reports, *report)
+		}
+	}
+	return reports, errors.Join(errs...)
+}
+
+// reconcileLocked is Reconcile with the pack lock held; it returns the
+// reconciled index. With quick set it only looks further than index.json
+// and the directory listing when those two disagree, which is what makes it
+// cheap enough to run on every publish (and means Missing is not computed).
+func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *ReconcileReport, error) {
+	report := &ReconcileReport{Pack: repo}
+	indexPath := filepath.Join(dir, IndexFileName)
+	raw, err := os.ReadFile(indexPath)
+	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	ix := &Index{SchemaVersion: SchemaVersion, Name: repo}
+	if exists {
+		parsed, problem, err := parseStoredIndex(raw, repo)
+		if err != nil {
+			return nil, nil, fmt.Errorf("pack: %s: %w", indexPath, err)
+		}
+		ix, report.IndexProblem = parsed, problem
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	var unlisted []string
+	for _, e := range entries {
+		// Dot-prefixed entries are this package's temp files and directories.
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && ix.Find(e.Name()) == nil {
+			unlisted = append(unlisted, e.Name())
+		}
+	}
+	if !exists && len(unlisted) > 0 {
+		report.IndexProblem = "missing"
+	}
+	if quick && report.IndexProblem == "" && len(unlisted) == 0 {
+		return ix, report, nil
+	}
+
+	for _, v := range ix.Versions {
+		if !versionServable(filepath.Join(dir, v.Tag)) {
+			report.Missing = append(report.Missing, v.Tag)
+		}
+	}
+	for _, tag := range unlisted {
+		v, ok := completeVersion(filepath.Join(dir, tag), repo, tag)
+		if !ok {
+			report.Incomplete = append(report.Incomplete, tag)
+			continue
+		}
+		ix.Versions = append(ix.Versions, v)
+		report.Added = append(report.Added, tag)
+	}
+	if err := ix.normalize(); err != nil {
+		return nil, nil, err
+	}
+	if !exists && len(ix.Versions) == 0 {
+		return ix, report, nil // nothing was ever published here
+	}
+	indexJSON, err := marshalJSON(ix)
+	if err != nil {
+		return nil, nil, err
+	}
+	if bytes.Equal(indexJSON, raw) {
+		return ix, report, nil
+	}
+	if len(indexJSON) > maxIndexBytes {
+		return nil, nil, fmt.Errorf("pack: the reconciled %s for %s would be %d bytes, over the %d-byte limit clients accept", IndexFileName, repo, len(indexJSON), maxIndexBytes)
+	}
+	if err := WriteFileAtomic(indexPath, indexJSON); err != nil {
+		return nil, nil, err
+	}
+	report.Rewritten = true
+	return ix, report, nil
+}
+
+// parseStoredIndex reads a registry's own index.json for repo. What can be
+// repaired comes back as a (possibly empty) index plus a description of the
+// problem; the one thing that can't — an index from a newer schema, which
+// must not be overwritten by a binary that doesn't understand it — is an
+// error.
+func parseStoredIndex(raw []byte, repo string) (ix *Index, problem string, err error) {
+	empty := &Index{SchemaVersion: SchemaVersion, Name: repo}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return empty, "empty", nil
+	}
+	var parsed Index
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return empty, fmt.Sprintf("unparseable (%v)", err), nil
+	}
+	switch {
+	case parsed.SchemaVersion > SchemaVersion:
+		return nil, "", fmt.Errorf("schema_version %d is newer than this mockly understands (%d); not touching it", parsed.SchemaVersion, SchemaVersion)
+	case parsed.SchemaVersion != SchemaVersion:
+		return empty, fmt.Sprintf("of unsupported schema_version %d", parsed.SchemaVersion), nil
+	case parsed.Name != repo:
+		return empty, fmt.Sprintf("the index of %q", truncateForError(parsed.Name)), nil
+	}
+	seen := map[string]bool{}
+	valid := parsed.Versions[:0]
+	for _, v := range parsed.Versions {
+		if !isSemver(v.Tag) || seen[v.Tag] {
+			problem = "listing invalid or duplicate tags"
+			continue
+		}
+		seen[v.Tag] = true
+		valid = append(valid, v)
+	}
+	parsed.Versions = valid
+	return &parsed, problem, nil
+}
+
+// versionServable reports whether a version directory has the three files a
+// registry serves for it.
+func versionServable(verDir string) bool {
+	for _, name := range []string{TarballName, manifestFileName, infoFileName} {
+		if fi, err := os.Stat(filepath.Join(verDir, name)); err != nil || !fi.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
+// completeVersion reports whether verDir is a complete stored version of
+// repo:tag, and if so its index entry. The tarball is not re-hashed (that
+// would make starting a server proportional to everything it stores): it
+// was verified when the directory was written, and the directory was renamed
+// into place only once complete.
+func completeVersion(verDir, repo, tag string) (IndexVersion, bool) {
+	if !isSemver(tag) || !versionServable(verDir) {
+		return IndexVersion{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(verDir, manifestFileName))
+	if err != nil || len(raw) > maxManifestBytes {
+		return IndexVersion{}, false
+	}
+	m, err := parseManifest(raw)
+	if err != nil || m.Name != repo || m.Tag != tag || m.Tarball == nil {
+		return IndexVersion{}, false
+	}
+	if _, err := integrityHex(integrityPrefix + m.Tarball.SHA256); err != nil {
+		return IndexVersion{}, false
+	}
+	fi, err := os.Stat(filepath.Join(verDir, TarballName))
+	if err != nil || fi.Size() != m.Tarball.SizeBytes {
+		return IndexVersion{}, false
+	}
+	return IndexVersion{Tag: tag, PublishedAt: fi.ModTime().UTC(), SHA256: m.Tarball.SHA256}, true
+}
+
+// isTempName reports whether name is one of this package's temporary files
+// or directories (".<name>.tmp-<random>").
+func isTempName(name string) bool {
+	return strings.HasPrefix(name, ".") && strings.Contains(name, tempMarker)
+}
+
+// RemoveTempFiles deletes every temporary file and directory this package
+// left anywhere under root — the ".<name>.tmp-<random>" entries of
+// interrupted atomic writes, version stores and cache extractions — whatever
+// their age, and returns how many it removed. Nothing else is touched, and
+// symlinks are not followed.
+//
+// Unlike the opportunistic clean-up that runs before a write (which only
+// takes entries older than an hour, since a younger one may belong to a
+// live writer), this assumes nobody else is writing under root: call it
+// while holding whatever lock makes that true — a registry server at
+// startup, once it holds its storage lock.
+func RemoveTempFiles(root string) (removed int, err error) {
+	var errs []error
+	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root {
+				return err
+			}
+			errs = append(errs, err)
+			return nil
+		}
+		if path == root || !isTempName(d.Name()) {
+			return nil
+		}
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, err)
+		} else {
+			removed++
+		}
+		if d.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	if errors.Is(walkErr, fs.ErrNotExist) {
+		walkErr = nil
+	}
+	return removed, errors.Join(append(errs, walkErr)...)
+}
+
+// CleanTemps removes every temporary file and directory left under the
+// layout root by interrupted writes (see RemoveTempFiles, including when it
+// is safe to call).
+func (l Layout) CleanTemps() (int, error) {
+	return RemoveTempFiles(l.Root)
+}

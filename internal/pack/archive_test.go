@@ -296,3 +296,60 @@ func TestBuildRejectsOversizedMetadata(t *testing.T) {
 		t.Error("a rejected build wrote a tarball")
 	}
 }
+
+// TestBuildAppliesReaderNameRules: every name the reader refuses is refused
+// when packing, by name, so an author never builds a pack that can't be
+// published or installed.
+func TestBuildAppliesReaderNameRules(t *testing.T) {
+	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
+	for name, tc := range map[string]struct {
+		files []string
+		want  string
+	}{
+		"case-fold duplicate":  {[]string{"fixtures/A.txt", "fixtures/a.txt"}, "differ only in letter case"},
+		"reserved device name": {[]string{"fixtures/nul.txt"}, "reserved device name"},
+		"colon":                {[]string{"fixtures/a:b.txt"}, "not allowed in file names on Windows"},
+		"trailing space":       {[]string{"fixtures/notes "}, "ends in a dot or a space"},
+		"metadata name":        {[]string{"manifest.json"}, "reserved for the pack's own metadata"},
+		"metadata case":        {[]string{"Info.JSON"}, "info.json only in letter case"},
+		"segment too long":     {[]string{"fixtures/" + strings.Repeat("x", 129)}, "over the 128-byte limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "pack.yaml"), "include:\n  - \"**\"\n")
+			writeFile(t, filepath.Join(dir, "mockly.yaml"), sampleEntrypoint)
+			for _, f := range tc.files {
+				writeFile(t, filepath.Join(dir, f), "x")
+			}
+			if entries, _ := os.ReadDir(filepath.Join(dir, filepath.Dir(tc.files[0]))); name == "case-fold duplicate" && len(entries) < 2 {
+				t.Skip("case-insensitive filesystem")
+			}
+			for mode, opts := range map[string]pack.BuildOptions{
+				"build":   {OutputPath: filepath.Join(t.TempDir(), "out.tar.gz")},
+				"dry run": {DryRun: true},
+			} {
+				_, err := pack.Build(dir, ref, opts)
+				if err == nil || !strings.Contains(err.Error(), "cannot bundle") || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%s: err = %v, want \"cannot bundle ...\" mentioning %q", mode, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestBuildOutputPassesInspection: what Build writes is what InspectArchive
+// accepts, with the digest Build reported.
+func TestBuildOutputPassesInspection(t *testing.T) {
+	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
+	res, err := pack.Build(sampleSource(t), ref, pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "out.tar.gz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := pack.InspectArchiveFile(res.TarballPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Tarball != *res.Tarball || len(info.Files) != len(res.Files) {
+		t.Fatalf("inspected %+v (%d files), built %+v (%d files)", info.Tarball, len(info.Files), res.Tarball, len(res.Files))
+	}
+}

@@ -69,7 +69,7 @@ func startCmd() *cobra.Command {
 	}
 	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
-	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the lock's digests (cached packs are re-hashed). Packs missing from the cache are still downloaded")
+	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing, empty or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the digests pinned in mockly.lock — cached packs included (the cached tarball must have the pinned digest and the extracted files must be exactly its content). Packs missing from the cache are still downloaded")
 	cmd.Flags().BoolVar(&watch, "watch", false, "Watch the config file (and any included files) for changes and reload mocks in place, without restarting")
 	return cmd
 }

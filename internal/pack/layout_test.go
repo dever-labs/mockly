@@ -325,8 +325,13 @@ func TestLayoutPublishVersionDirIsAuthoritative(t *testing.T) {
 	if _, err := l.Publish(ref, buildTarball(t, ref, "two"), time.Now()); !errors.Is(err, pack.ErrVersionExists) {
 		t.Fatalf("different content for an unindexed version dir: err = %v, want ErrVersionExists", err)
 	}
-	if _, err := os.Stat(indexPath); !os.IsNotExist(err) {
-		t.Fatal("a rejected publish wrote index.json")
+	// The rejected publish still put the stored version back in the index:
+	// reads are repaired by the first write that notices.
+	if ix := readIndex(t, l, "team/api"); len(ix.Versions) != 1 || ix.Versions[0].SHA256 != first.Tarball.SHA256 {
+		t.Fatalf("index after a rejected publish = %+v, want the stored 1.0.0 re-listed", ix)
+	}
+	if err := os.Remove(indexPath); err != nil {
+		t.Fatal(err)
 	}
 
 	again, err := l.Publish(ref, tb, time.Now())

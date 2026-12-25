@@ -190,9 +190,16 @@ func cacheCmd() *cobra.Command {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "clean",
 		Short: "Remove all downloaded packs and locally built pack tarballs",
-		Args:  cobra.NoArgs,
+		Long: `Remove the local pack cache: every downloaded pack (its verified tarball
+and the files extracted from it), every tarball built by "mockly pack" into
+the local build store, and the cache's lock files.
+
+Packs are downloaded again, and verified against mockly.lock, the next time
+they are needed. Don't run it while another mockly is fetching packs.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			for _, root := range []func() (string, error){pack.PacksRoot, pack.BuildsRoot} {
+			// The lock files go last: they guard the entries removed before.
+			for _, root := range []func() (string, error){pack.PacksRoot, pack.BuildsRoot, pack.LocksRoot} {
 				dir, err := root()
 				if err != nil {
 					return err
@@ -326,7 +333,7 @@ func (p *packProject) resolve(ctx context.Context, specs []pack.Spec, opts pack.
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	in := &pack.Installer{Client: pack.NewClient()}
+	in := &pack.Installer{Client: pack.NewClient(), Log: func(msg string) { fmt.Fprintln(os.Stderr, "note:", msg) }}
 	return in.Install(ctx, specs, p.lock.Clone(), opts)
 }
 

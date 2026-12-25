@@ -1,7 +1,10 @@
 package pack
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -9,18 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
-
-// registryTokenEnvPrefix + the host in UPPER_SNAKE form names the env var
-// holding a bearer token for that registry, e.g. for
-// "mockly-registry.acme.internal:5000":
-//
-//	MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL_5000
-//
-// It lets ephemeral CI runners authenticate without any stored session.
-const registryTokenEnvPrefix = "MOCKLY_REGISTRY_TOKEN_"
 
 // Response size caps for the small JSON documents. The tarball cap is
 // MaxTarballBytes. Build and Layout.Publish refuse to produce a manifest.json
@@ -58,9 +53,21 @@ type Client struct {
 	// Token returns a bearer token for host, or "" for anonymous access.
 	// Defaults to TokenFromEnv.
 	Token func(host string) string
-	// IdleTimeout aborts a download when no response body bytes arrive for
-	// this long. Zero means the default (60s).
+	// IdleTimeout aborts a transfer when no body bytes move for this long.
+	// Zero means the default (60s).
 	IdleTimeout time.Duration
+	// MinRate is the slowest a transfer may run, in bytes per second,
+	// averaged over each RateWindow: a body that keeps moving — so the idle
+	// timeout never fires — but at less than this is aborted. Without it a
+	// server dripping one byte just inside the idle timeout could hold a
+	// download open indefinitely (64 MiB at a byte a minute). Zero means the
+	// default (DefaultMinRate, or $MOCKLY_REGISTRY_MIN_RATE when NewClient
+	// built the client); negative disables the rule.
+	MinRate int64
+	// RateWindow is the period MinRate is averaged over, and so also the
+	// grace a transfer gets before the rule first applies. Zero means the
+	// default (30s).
+	RateWindow time.Duration
 }
 
 // NewClient returns a Client whose HTTP client honours
@@ -74,6 +81,7 @@ func NewClient() *Client {
 	transport.TLSHandshakeTimeout = tlsHandshakeTimeout
 	transport.ResponseHeaderTimeout = responseHeaderTimeout
 	return &Client{
+		MinRate: minRateFromEnv(),
 		HTTP: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -112,24 +120,162 @@ func effectivePort(u *url.URL) string {
 	return "80"
 }
 
-// errStalled is the cancellation cause set when a download makes no progress
+// errStalled is the cancellation cause set when a transfer makes no progress
 // for the client's idle timeout.
 var errStalled = errors.New("transfer stalled")
 
-// idleTimeoutReader re-arms timer on every read that delivers bytes; the
-// timer firing cancels the request, which unblocks the pending read.
-type idleTimeoutReader struct {
-	r     io.Reader
-	timer *time.Timer
-	d     time.Duration
+// ErrTooSlow is matched (errors.Is) by the error of a transfer that was
+// aborted for running below the client's minimum rate.
+var ErrTooSlow = errors.New("transfer too slow")
+
+// Defaults of the minimum-throughput rule (see Client.MinRate). 16 KiB/s
+// still lets the largest pack (64 MiB) through in a little over an hour.
+const (
+	DefaultMinRate    = 16 << 10
+	defaultRateWindow = 30 * time.Second
+	// minRateEnv overrides DefaultMinRate for clients built by NewClient: a
+	// number of bytes per second, or 0 to disable the rule (for a link that
+	// really is that slow).
+	minRateEnv = "MOCKLY_REGISTRY_MIN_RATE"
+)
+
+// minRateFromEnv reads minRateEnv: 0 (use the default) when unset or
+// unusable, negative when the rule is disabled.
+func minRateFromEnv() int64 {
+	v := strings.TrimSpace(os.Getenv(minRateEnv))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case err != nil || n < 0:
+		Warning(fmt.Sprintf("ignoring %s=%q: expected a number of bytes per second (0 disables the minimum transfer rate)", minRateEnv, v))
+		return 0
+	case n == 0:
+		return -1
+	}
+	return n
 }
 
-func (i *idleTimeoutReader) Read(p []byte) (int, error) {
-	n, err := i.r.Read(p)
-	if n > 0 {
-		i.timer.Reset(i.d)
+// slowError is the cancellation cause set when a transfer runs below the
+// minimum rate.
+type slowError struct {
+	bytes   int64
+	elapsed time.Duration
+	minRate int64
+}
+
+func (e *slowError) Error() string {
+	return fmt.Sprintf("%v: %d bytes in the last %s (%.0f B/s), below the minimum of %d B/s — the registry or the network is too slow; set %s to a lower number of bytes per second (0 disables the check) if that is expected",
+		ErrTooSlow, e.bytes, e.elapsed.Round(time.Millisecond), float64(e.bytes)/e.elapsed.Seconds(), e.minRate, minRateEnv)
+}
+
+func (e *slowError) Is(target error) bool { return target == ErrTooSlow }
+
+// transferGuard enforces the two rules that bound a transfer without
+// capping its total time: the idle timeout (no bytes at all for too long)
+// and the minimum rate (bytes, but too few). Either cancels the request,
+// which unblocks whatever read or write is pending. One guard serves one
+// request: its upload and then its download.
+type transferGuard struct {
+	cancel  context.CancelCauseFunc
+	idle    time.Duration
+	timer   *time.Timer // the idle timer; disarmed until a body is moving
+	minRate int64       // <= 0: no minimum
+	window  time.Duration
+}
+
+// newTransferGuard returns a guard that cancels through cancel. The caller
+// must call stop when the request is over.
+func (c *Client) newTransferGuard(cancel context.CancelCauseFunc) *transferGuard {
+	g := &transferGuard{cancel: cancel, idle: c.IdleTimeout, minRate: c.MinRate, window: c.RateWindow}
+	if g.idle <= 0 {
+		g.idle = defaultIdleTimeout
+	}
+	if g.minRate == 0 {
+		g.minRate = DefaultMinRate
+	}
+	if g.window <= 0 {
+		g.window = defaultRateWindow
+	}
+	g.timer = time.AfterFunc(g.idle, func() { cancel(errStalled) })
+	g.timer.Stop()
+	return g
+}
+
+func (g *transferGuard) stop() { g.timer.Stop() }
+
+// download wraps a response body and arms the idle timer: from here on
+// bytes must keep arriving, and fast enough.
+func (g *transferGuard) download(body io.Reader) io.Reader {
+	g.timer.Reset(g.idle)
+	return &guardedReader{g: g, r: body}
+}
+
+// upload wraps a request body. The transport only asks for the next chunk
+// once the connection has taken the previous one, so each Read both proves
+// progress and measures it; reaching the end of the body, or closing it,
+// disarms the idle timer until the response body takes over.
+func (g *transferGuard) upload(body io.ReadCloser) io.ReadCloser {
+	return &guardedReader{g: g, r: body, c: body, upload: true}
+}
+
+// explain words a failed transfer: which rule cancelled it, if one did.
+func (g *transferGuard) explain(ctx context.Context, doing, url string, err error) error {
+	var slow *slowError
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errStalled):
+		return fmt.Errorf("pack: %s %s: %w (no data for %s)", doing, url, errStalled, g.idle)
+	case errors.As(cause, &slow):
+		return fmt.Errorf("pack: %s %s: %w", doing, url, slow)
+	}
+	return fmt.Errorf("pack: %s %s: %w", doing, url, err)
+}
+
+// guardedReader is one direction of a guarded transfer.
+type guardedReader struct {
+	g      *transferGuard
+	r      io.Reader
+	c      io.Closer // for an upload
+	upload bool
+
+	winStart time.Time // start of the current rate window
+	winBytes int64
+}
+
+func (gr *guardedReader) Read(p []byte) (int, error) {
+	g := gr.g
+	n, err := gr.r.Read(p)
+	switch {
+	case gr.upload && err != nil:
+		g.timer.Stop() // sent (or failed): nothing more to wait for here
+	case gr.upload || n > 0:
+		g.timer.Reset(g.idle)
+	}
+	if g.minRate > 0 && err == nil {
+		now := time.Now()
+		if gr.winStart.IsZero() {
+			gr.winStart = now
+		}
+		gr.winBytes += int64(n)
+		if elapsed := now.Sub(gr.winStart); elapsed >= g.window {
+			if float64(gr.winBytes) < float64(g.minRate)*elapsed.Seconds() {
+				slow := &slowError{bytes: gr.winBytes, elapsed: elapsed, minRate: g.minRate}
+				g.cancel(slow)
+				return n, slow
+			}
+			gr.winStart, gr.winBytes = now, 0
+		}
 	}
 	return n, err
+}
+
+func (gr *guardedReader) Close() error {
+	gr.g.timer.Stop()
+	if gr.c == nil {
+		return nil
+	}
+	return gr.c.Close()
 }
 
 // DefaultBaseURL uses https for every registry except loopback hosts
@@ -154,25 +300,6 @@ func isLoopbackHost(hostport string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// TokenEnvVar returns the env var name checked for host's bearer token.
-func TokenEnvVar(host string) string {
-	var b strings.Builder
-	b.WriteString(registryTokenEnvPrefix)
-	for _, r := range strings.ToUpper(host) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	return b.String()
-}
-
-// TokenFromEnv returns the token in TokenEnvVar(host), or "".
-func TokenFromEnv(host string) string {
-	return strings.TrimSpace(os.Getenv(TokenEnvVar(host)))
-}
-
 // packURL builds /v1/packs/{namespace}/{name}/<parts...> on ref's registry.
 func (c *Client) packURL(ref Reference, parts ...string) string {
 	return c.BaseURL(ref.Host) + "/v1/packs/" + ref.Namespace + "/" + ref.Name + "/" + strings.Join(parts, "/")
@@ -191,36 +318,77 @@ func (c *Client) FetchIndex(ctx context.Context, ref Reference) (*Index, error) 
 // and as raw bytes (whose digest is what mockly.lock pins as
 // manifest_integrity).
 func (c *Client) FetchManifest(ctx context.Context, ref Reference, tag string) (*Manifest, []byte, error) {
-	data, err := c.get(ctx, ref, c.packURL(ref, tag, manifestFileName), maxManifestBytes)
+	data, err := c.fetchManifestBytes(ctx, ref, tag)
 	if err != nil {
 		return nil, nil, err
 	}
-	m, err := parseManifest(data)
+	m, err := parseServedManifest(ref, tag, data)
 	if err != nil {
 		return nil, nil, err
-	}
-	if m.Name != ref.Repository() || m.Tag != tag {
-		return nil, nil, fmt.Errorf("pack: %s served a manifest for %s:%s when asked for %s:%s",
-			ref.Host, m.Name, m.Tag, ref.Repository(), tag)
-	}
-	if m.Tarball == nil || m.Tarball.SHA256 == "" {
-		return nil, nil, fmt.Errorf("pack: manifest for %s:%s has no tarball digest", ref.RepositoryRef(), tag)
 	}
 	return m, data, nil
 }
 
-// FetchTarball downloads pack.tar.gz for an exact tag. The caller must verify
-// its digest before trusting it.
-func (c *Client) FetchTarball(ctx context.Context, ref Reference, tag string) ([]byte, error) {
-	return c.get(ctx, ref, c.packURL(ref, tag, TarballName), MaxTarballBytes)
+// fetchManifestBytes returns the served manifest.json for an exact tag
+// without looking inside it, for a caller that has a digest to check the
+// bytes against before anything parses them.
+func (c *Client) fetchManifestBytes(ctx context.Context, ref Reference, tag string) ([]byte, error) {
+	return c.get(ctx, ref, c.packURL(ref, tag, manifestFileName), maxManifestBytes)
 }
 
-func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64) ([]byte, error) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// parseServedManifest parses a registry's manifest.json for ref:tag and
+// requires it to be about that pack and to name a tarball.
+func parseServedManifest(ref Reference, tag string, data []byte) (*Manifest, error) {
+	m, err := parseManifest(data)
 	if err != nil {
 		return nil, err
+	}
+	if m.Name != ref.Repository() || m.Tag != tag {
+		return nil, fmt.Errorf("pack: %s served a manifest for %s:%s when asked for %s:%s",
+			ref.Host, m.Name, m.Tag, ref.Repository(), tag)
+	}
+	if m.Tarball == nil || m.Tarball.SHA256 == "" {
+		return nil, fmt.Errorf("pack: manifest for %s:%s has no tarball digest", ref.RepositoryRef(), tag)
+	}
+	return m, nil
+}
+
+// DownloadTarball streams pack.tar.gz for an exact tag into w — never into
+// memory — and returns its sha256 (hex) and size, computed as it arrives.
+// The caller must compare the digest with the one it expects before trusting
+// what was written; on error w may have received a partial tarball. The
+// download is bounded by MaxTarballBytes, the idle timeout and the minimum
+// rate.
+func (c *Client) DownloadTarball(ctx context.Context, ref Reference, tag string, w io.Writer) (sha256hex string, size int64, err error) {
+	h := sha256.New()
+	n, err := c.fetch(ctx, ref, c.packURL(ref, tag, TarballName), MaxTarballBytes, io.MultiWriter(w, h))
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// get returns the body of a small JSON document, at most limit bytes.
+func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64) ([]byte, error) {
+	var buf bytes.Buffer
+	if _, err := c.fetch(ctx, ref, url, limit, &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// fetch GETs url with ref's registry token and streams the body of a 200
+// response into w, refusing one longer than limit. It returns the number of
+// bytes written.
+func (c *Client) fetch(ctx context.Context, ref Reference, url string, limit int64, w io.Writer) (int64, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	guard := c.newTransferGuard(cancel)
+	defer guard.stop()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
 	}
 	req.Header.Set("User-Agent", "mockly")
 	if tok := c.Token(ref.Host); tok != "" {
@@ -228,38 +396,27 @@ func (c *Client) get(ctx context.Context, ref Reference, url string, limit int64
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("pack: fetching %s: %w", url, err)
+		return 0, fmt.Errorf("pack: fetching %s: %w", url, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("pack: %s: %w", url, ErrNotFound)
+		return 0, fmt.Errorf("pack: %s: %w", url, ErrNotFound)
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, fmt.Errorf("pack: %s: %s — %s requires authentication; set %s to a registry token",
+		return 0, fmt.Errorf("pack: %s: %s — %s requires authentication; set %s to a registry token",
 			url, resp.Status, ref.Host, TokenEnvVar(ref.Host))
 	default:
-		return nil, fmt.Errorf("pack: %s: unexpected status %s", url, resp.Status)
+		return 0, fmt.Errorf("pack: %s: unexpected status %s", url, resp.Status)
 	}
 
-	idle := c.IdleTimeout
-	if idle <= 0 {
-		idle = defaultIdleTimeout
-	}
-	timer := time.AfterFunc(idle, func() { cancel(errStalled) })
-	defer timer.Stop()
-	body := &idleTimeoutReader{r: resp.Body, timer: timer, d: idle}
-
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	n, err := io.Copy(w, io.LimitReader(guard.download(resp.Body), limit+1))
 	if err != nil {
-		if errors.Is(context.Cause(ctx), errStalled) {
-			return nil, fmt.Errorf("pack: reading %s: %w (no data for %s)", url, errStalled, idle)
-		}
-		return nil, fmt.Errorf("pack: reading %s: %w", url, err)
+		return n, guard.explain(ctx, "reading", url, err)
 	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("pack: %s is larger than the %d-byte limit", url, limit)
+	if n > limit {
+		return n, fmt.Errorf("pack: %s is larger than the %d-byte limit", url, limit)
 	}
-	return data, nil
+	return n, nil
 }

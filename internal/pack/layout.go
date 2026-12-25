@@ -2,10 +2,10 @@ package pack
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,19 +64,100 @@ func lockPack(dir string) func() {
 // hand-built Reference can't name a path outside the pack's directory.
 func validatePublishRef(ref Reference) error {
 	if !segmentRe.MatchString(ref.Namespace) {
-		return fmt.Errorf("pack: invalid namespace %q", ref.Namespace)
+		return fmt.Errorf("pack: invalid namespace %q", truncateForError(ref.Namespace))
 	}
 	if !segmentRe.MatchString(ref.Name) {
-		return fmt.Errorf("pack: invalid name %q", ref.Name)
+		return fmt.Errorf("pack: invalid name %q", truncateForError(ref.Name))
 	}
 	if !isSemver(ref.Tag) {
-		return fmt.Errorf("pack: publish needs an exact version tag, got %q", ref.Tag)
+		return fmt.Errorf("pack: publish needs an exact version tag, got %q", truncateForError(ref.Tag))
 	}
 	return nil
 }
 
-// Publish ingests a built pack.tar.gz as ref (which must carry an exact semver
-// tag). It validates the ref and the archive, checks the bundled manifest and
+// tarballSource is a validated pack.tar.gz that is about to be stored: what
+// the inspection of it found, and how to put its bytes at a path inside the
+// layout.
+type tarballSource struct {
+	info *ArchiveInfo
+	// place puts the tarball at dst (a path inside a staging directory of
+	// the pack). It may move the source there.
+	place func(dst string) error
+}
+
+// fileSource inspects the tarball at path, streaming, and returns a source
+// that moves it into the layout (or copies it, when it is on another
+// filesystem).
+func fileSource(path string) (*tarballSource, error) {
+	info, err := InspectArchiveFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return &tarballSource{info: info, place: func(dst string) error {
+		if err := os.Rename(path, dst); err != nil {
+			if err := copyFile(path, dst); err != nil {
+				return err
+			}
+		}
+		// What is stored must be what was validated, not merely what the
+		// file holds by now.
+		if sum, _, err := hashFile(dst); err != nil {
+			return err
+		} else if sum != info.Tarball.SHA256 {
+			return fmt.Errorf("pack: %s changed while it was being stored (validated sha256 %s, stored %s)", path, info.Tarball.SHA256, sum)
+		}
+		return nil
+	}}, nil
+}
+
+// copyFile copies src to a new file dst as a stream.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src) //nolint:gosec // the caller's file
+	if err != nil {
+		return err
+	}
+	defer in.Close()                                                       //nolint:errcheck // read-only
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // served publicly by design
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close() //nolint:errcheck,gosec // already failing
+		return err
+	}
+	return out.Close()
+}
+
+// Publish is PublishFile for a tarball held in memory. It exists for tests
+// and small tools; a server must not hold uploads in memory and uses
+// PublishFile.
+func (l Layout) Publish(ref Reference, tarball []byte, publishedAt time.Time) (*Manifest, error) {
+	if err := validatePublishRef(ref); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	info, err := InspectArchive(bytes.NewReader(tarball))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	return l.publish(ref, &tarballSource{info: info, place: func(dst string) error {
+		return os.WriteFile(dst, tarball, 0o644) //nolint:gosec // served publicly by design
+	}}, publishedAt)
+}
+
+// PublishFile ingests the built pack.tar.gz at tarballPath as ref (which must
+// carry an exact semver tag) without ever loading it: the file is validated
+// as a stream (see InspectArchive), its digest computed in the same pass, and
+// then moved into place — renamed when it is on the storage filesystem (a
+// registry stages uploads under its storage directory for exactly this
+// reason), copied otherwise. Memory use is a small constant whatever the
+// size of the pack.
+//
+// wantSHA256, if not empty, is the hex digest the tarball must have — what
+// the caller computed while receiving it; a file that no longer matches is
+// refused. On success the file at tarballPath may be gone (moved); callers
+// remove it afterwards and ignore a not-exist error.
+//
+// It validates the ref and the archive, checks the bundled manifest and
 // info name this ref and fit the size caps clients enforce when reading them,
 // and only then writes anything:
 //
@@ -87,118 +168,204 @@ func validatePublishRef(ref Reference) error {
 //     index entry whose files aren't there yet.
 //
 // A crash between the two leaves a version directory the index doesn't list;
-// publishing the same bytes again repairs the index.
+// the next publish to the pack — or Reconcile, which a server runs at
+// startup — puts it back in the index. The same goes for an index.json that
+// is missing, empty or unparseable: it is rebuilt from the version
+// directories rather than failing every publish from then on.
 //
 // The {tag} directory is what makes a version published: re-publishing
 // identical bytes is a no-op, and different bytes for an existing tag — or a
 // tag differing from an existing one only in letter case, which would be the
 // same directory on a case-insensitive filesystem — return ErrVersionExists.
 // Everything wrong with the request itself returns ErrInvalidPack.
-func (l Layout) Publish(ref Reference, tarball []byte, publishedAt time.Time) (*Manifest, error) {
+func (l Layout) PublishFile(ref Reference, tarballPath, wantSHA256 string, publishedAt time.Time) (*Manifest, error) {
 	if err := validatePublishRef(ref); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
 	}
-	sum := sha256.Sum256(tarball)
-	digest := hex.EncodeToString(sum[:])
+	src, err := fileSource(tarballPath)
+	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			return nil, err // the caller's file could not be read: not the pack's fault
+		}
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	if wantSHA256 != "" && src.info.Tarball.SHA256 != wantSHA256 {
+		// Not ErrInvalidPack: the file is not what the caller received.
+		return nil, fmt.Errorf("pack: %s is not the tarball that was received: expected sha256 %s, got %s", tarballPath, wantSHA256, src.info.Tarball.SHA256)
+	}
+	return l.publish(ref, src, publishedAt)
+}
 
+func (l Layout) publish(ref Reference, src *tarballSource, publishedAt time.Time) (*Manifest, error) {
+	bundled, info := src.info.Manifest, src.info.Info
+	if bundled.Name != ref.Repository() || bundled.Tag != ref.Tag {
+		return nil, fmt.Errorf("%w: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
+			ErrInvalidPack, bundled.Name, bundled.Tag, ref.Repository(), ref.Tag, ref)
+	}
+	if info.Name != ref.Repository() || info.Tag != ref.Tag {
+		return nil, fmt.Errorf("%w: the tarball's %s names %s:%s, not %s:%s",
+			ErrInvalidPack, infoFileName, info.Name, info.Tag, ref.Repository(), ref.Tag)
+	}
+	manifest := *bundled
+	manifest.Tarball = &TarballInfo{SHA256: src.info.Tarball.SHA256, SizeBytes: src.info.Tarball.SizeBytes}
+	manifestJSON, infoJSON, err := marshalMetadata(&manifest, info)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.store(ref, src, manifestJSON, infoJSON, publishedAt, false); err != nil {
+		return nil, err
+	}
+	return &manifest, nil
+}
+
+// ImportFile stores a version fetched from another registry (a pull-through
+// mirror filling its cache) byte-for-byte, so the served manifest.json keeps
+// the digest a client's mockly.lock pinned against the upstream. Like
+// PublishFile it never loads the tarball at tarballPath: it is validated as
+// a stream and moved (or copied) into place, and may be gone afterwards.
+//
+// Everything is verified before anything is written: the served manifest and
+// info.json must name ref and fit the size caps clients enforce, the tarball
+// must have the digest and size the served manifest states and be a valid
+// pack, and the manifest bundled in it must say what the served one says
+// (the check a client makes before installing it). The version is then
+// stored exactly as PublishFile stores one.
+//
+// Importing an identical version again is a no-op (repairing whatever a
+// crash left unwritten); different bytes for a stored tag — tarball or
+// served metadata, or a tag differing from a stored one only in letter case
+// — return ErrVersionExists.
+func (l Layout) ImportFile(ref Reference, manifestRaw, infoRaw []byte, tarballPath string, publishedAt time.Time) error {
+	if err := validatePublishRef(ref); err != nil {
+		return err
+	}
+	if len(manifestRaw) > maxManifestBytes {
+		return fmt.Errorf("pack: %s for %s is %d bytes, over the %d-byte limit", manifestFileName, ref, len(manifestRaw), maxManifestBytes)
+	}
+	if len(infoRaw) > maxInfoBytes {
+		return fmt.Errorf("pack: %s for %s is %d bytes, over the %d-byte limit", infoFileName, ref, len(infoRaw), maxInfoBytes)
+	}
+	m, err := parseManifest(manifestRaw)
+	if err != nil {
+		return err
+	}
+	if m.Name != ref.Repository() || m.Tag != ref.Tag {
+		return fmt.Errorf("pack: manifest names %s:%s, not %s:%s", m.Name, m.Tag, ref.Repository(), ref.Tag)
+	}
+	if m.Tarball == nil {
+		return fmt.Errorf("pack: manifest for %s has no tarball digest", ref)
+	}
+	if _, err := integrityHex(integrityPrefix + m.Tarball.SHA256); err != nil {
+		return fmt.Errorf("pack: manifest for %s: %w", ref, err)
+	}
+	info, err := parseInfo(infoRaw)
+	if err != nil {
+		return err
+	}
+	if info.Name != ref.Repository() || info.Tag != ref.Tag {
+		return fmt.Errorf("pack: info.json names %s:%s, not %s:%s", info.Name, info.Tag, ref.Repository(), ref.Tag)
+	}
+	src, err := fileSource(tarballPath)
+	if err != nil {
+		return err
+	}
+	if src.info.Tarball.SHA256 != m.Tarball.SHA256 {
+		return fmt.Errorf("pack: integrity mismatch for %s: its manifest states sha256 %s, the tarball is %s", ref, m.Tarball.SHA256, src.info.Tarball.SHA256)
+	}
+	if m.Tarball.SizeBytes != src.info.Tarball.SizeBytes {
+		return fmt.Errorf("pack: manifest for %s states a %d-byte tarball, but it is %d bytes", ref, m.Tarball.SizeBytes, src.info.Tarball.SizeBytes)
+	}
+	if err := checkBundledManifest(m, src.info.Manifest); err != nil {
+		return err
+	}
+	return l.store(ref, src, manifestRaw, infoRaw, publishedAt, true)
+}
+
+// store writes a validated version — its tarball and the manifest.json and
+// info.json to serve for it — and lists it in the index, under the pack's
+// write lock. exactMetadata says the served metadata is part of the
+// version's identity (an import: its bytes are what locks pin), so stored
+// metadata that differs is a conflict rather than something to rewrite.
+func (l Layout) store(ref Reference, src *tarballSource, manifestJSON, infoJSON []byte, publishedAt time.Time, exactMetadata bool) error {
+	digest := src.info.Tarball.SHA256
 	dir := l.packDir(ref.Namespace, ref.Name)
 	defer lockPack(dir)()
 
-	ix, err := l.readIndex(ref.Namespace, ref.Name)
+	ix, _, err := l.reconcileLocked(dir, ref.Repository(), true)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	stored, err := storedTag(dir, ix, ref.Tag)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if stored != "" && stored != ref.Tag {
-		return nil, fmt.Errorf("%w: %s collides with the published tag %q (tags may not differ only in letter case)", ErrVersionExists, ref, stored)
+		return fmt.Errorf("%w: %s collides with the published tag %q (tags may not differ only in letter case)", ErrVersionExists, ref, stored)
 	}
 
 	verDir := filepath.Join(dir, ref.Tag)
+	metadata := map[string][]byte{manifestFileName: manifestJSON, infoFileName: infoJSON}
+	version := IndexVersion{Tag: ref.Tag, PublishedAt: publishedAt.UTC(), SHA256: digest}
 	// repair: the directory already holds exactly this tarball, and only
 	// whatever a crash left unwritten around it needs completing.
 	repair := false
 	if stored != "" {
-		have, err := os.ReadFile(filepath.Join(verDir, TarballName))
+		have, _, err := hashFile(filepath.Join(verDir, TarballName))
+		listed := ix.Find(ref.Tag)
 		switch {
 		case err == nil:
-			if !bytes.Equal(have, tarball) {
-				return nil, fmt.Errorf("%w: %s", ErrVersionExists, ref)
+			if have != digest {
+				return fmt.Errorf("%w: %s", ErrVersionExists, ref)
 			}
-			repair = true
-		case !errors.Is(err, os.ErrNotExist):
-			return nil, err
-		case ix.Find(ref.Tag) != nil:
-			return nil, fmt.Errorf("pack: registry storage is inconsistent: %s lists %s but %s is missing",
-				IndexFileName, ref.Tag, filepath.Join(verDir, TarballName))
-		}
-		// Otherwise a directory with no tarball in it: nothing was ever
-		// served from there, so it is replaced below.
-	}
-	if repair {
-		if m := readVersionManifest(verDir, digest); m != nil {
-			// Complete; at most the index entry is missing.
-			if ix.Find(ref.Tag) == nil {
-				v := IndexVersion{Tag: ref.Tag, PublishedAt: fileModTime(filepath.Join(verDir, TarballName), publishedAt), SHA256: digest}
-				if err := l.addToIndex(ref, ix, v); err != nil {
-					return nil, err
+			if exactMetadata {
+				for name, want := range metadata {
+					got, err := os.ReadFile(filepath.Join(verDir, name))
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+					if err == nil && !bytes.Equal(got, want) {
+						return fmt.Errorf("%w: %s (stored %s differs)", ErrVersionExists, ref, name)
+					}
 				}
 			}
-			return m, nil
+			repair = true
+			version.PublishedAt = fileModTime(filepath.Join(verDir, TarballName), publishedAt)
+		case !errors.Is(err, os.ErrNotExist):
+			return err
+		case listed != nil && listed.SHA256 != digest:
+			// The index says this version was published with other content,
+			// and that content is gone: a storage fault, not something a
+			// publish may paper over with new bytes.
+			return fmt.Errorf("pack: registry storage is inconsistent: %s lists %s as sha256 %s but %s is missing",
+				IndexFileName, ref.Tag, listed.SHA256, filepath.Join(verDir, TarballName))
 		}
-	}
-
-	archive, err := ReadArchive(tarball)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
-	}
-	if archive.Manifest.Name != ref.Repository() || archive.Manifest.Tag != ref.Tag {
-		return nil, fmt.Errorf("%w: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
-			ErrInvalidPack, archive.Manifest.Name, archive.Manifest.Tag, ref.Repository(), ref.Tag, ref)
-	}
-	if archive.Info.Name != ref.Repository() || archive.Info.Tag != ref.Tag {
-		return nil, fmt.Errorf("%w: the tarball's %s names %s:%s, not %s:%s",
-			ErrInvalidPack, infoFileName, archive.Info.Name, archive.Info.Tag, ref.Repository(), ref.Tag)
-	}
-
-	manifest := *archive.Manifest
-	manifest.Tarball = &TarballInfo{SHA256: digest, SizeBytes: int64(len(tarball))}
-	manifestJSON, infoJSON, err := marshalMetadata(&manifest, archive.Info)
-	if err != nil {
-		return nil, err
-	}
-	files := map[string][]byte{
-		TarballName:      tarball,
-		manifestFileName: manifestJSON,
-		infoFileName:     infoJSON,
+		// Otherwise a directory with no tarball in it, or an index entry
+		// for exactly these bytes whose files were lost: nothing else was
+		// ever served from there, so the version is (re)stored below.
 	}
 
 	// Work out the new index before touching the disk, so an index that
 	// would outgrow what clients accept fails the publish cleanly.
-	version := IndexVersion{Tag: ref.Tag, PublishedAt: publishedAt.UTC(), SHA256: digest}
-	if repair {
-		version.PublishedAt = fileModTime(filepath.Join(verDir, TarballName), publishedAt)
-	}
 	indexJSON, err := indexWith(ref, ix, version)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
 	if repair {
-		for name, data := range files {
-			if err := writeFileAtomic(filepath.Join(verDir, name), data); err != nil {
-				return nil, err
+		for name, data := range metadata {
+			// Metadata already stored for this very tarball is kept as it
+			// is, byte for byte: it is what clients have pinned.
+			if !exactMetadata && storedMetadataOK(filepath.Join(verDir, name), digest) {
+				continue
+			}
+			if err := WriteFileAtomic(filepath.Join(verDir, name), data); err != nil {
+				return err
 			}
 		}
-	} else if err := l.storeVersion(dir, ref.Tag, files); err != nil {
-		return nil, err
+	} else if err := l.storeVersion(dir, ref.Tag, src, metadata); err != nil {
+		return err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, IndexFileName), indexJSON); err != nil {
-		return nil, err
-	}
-	return &manifest, nil
+	return WriteFileAtomic(filepath.Join(dir, IndexFileName), indexJSON)
 }
 
 // storedTag returns the spelling under which tag is already stored for the
@@ -228,22 +395,20 @@ func storedTag(dir string, ix *Index, tag string) (string, error) {
 	return folded, nil
 }
 
-// readVersionManifest returns the served manifest of a complete version
-// directory holding the tarball with the given digest, or nil if any of its
-// metadata is missing or doesn't belong to that tarball.
-func readVersionManifest(verDir, digest string) *Manifest {
-	if _, err := os.Stat(filepath.Join(verDir, infoFileName)); err != nil {
-		return nil
-	}
-	data, err := os.ReadFile(filepath.Join(verDir, manifestFileName))
+// storedMetadataOK reports whether the manifest.json or info.json at path
+// is already a usable document for the version whose tarball has the given
+// digest.
+func storedMetadataOK(path, digest string) bool {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return false
 	}
-	m, err := parseManifest(data)
-	if err != nil || m.Tarball == nil || m.Tarball.SHA256 != digest {
-		return nil
+	if filepath.Base(path) == manifestFileName {
+		m, err := parseManifest(data)
+		return err == nil && m.Tarball != nil && m.Tarball.SHA256 == digest
 	}
-	return m
+	_, err = parseInfo(data)
+	return err == nil
 }
 
 // fileModTime is path's modification time, or fallback if it can't be read.
@@ -277,6 +442,9 @@ func marshalMetadata(manifest *Manifest, info *Info) (manifestJSON, infoJSON []b
 }
 
 // indexWith returns index.json with v added to ix (ix itself is updated too).
+// An index that would outgrow what clients read is refused with
+// ErrInvalidPack: the pack has too many versions, and that is the
+// publisher's to fix, not a storage failure.
 func indexWith(ref Reference, ix *Index, v IndexVersion) ([]byte, error) {
 	if ix.Name == "" {
 		ix.Name = ref.Repository()
@@ -291,18 +459,10 @@ func indexWith(ref Reference, ix *Index, v IndexVersion) ([]byte, error) {
 		return nil, err
 	}
 	if len(indexJSON) > maxIndexBytes {
-		return nil, fmt.Errorf("pack: %s for %s would be %d bytes, over the %d-byte limit clients accept", IndexFileName, ref.Repository(), len(indexJSON), maxIndexBytes)
+		return nil, fmt.Errorf("%w: %s for %s would be %d bytes, over the %d-byte limit clients accept (the pack has too many versions)",
+			ErrInvalidPack, IndexFileName, ref.Repository(), len(indexJSON), maxIndexBytes)
 	}
 	return indexJSON, nil
-}
-
-// addToIndex records v in ix and rewrites index.json atomically.
-func (l Layout) addToIndex(ref Reference, ix *Index, v IndexVersion) error {
-	indexJSON, err := indexWith(ref, ix, v)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(l.packDir(ref.Namespace, ref.Name), IndexFileName), indexJSON)
 }
 
 // storeVersion writes a version's files into a temporary directory inside
@@ -310,7 +470,7 @@ func (l Layout) addToIndex(ref Reference, ix *Index, v IndexVersion) error {
 // {tag}/ either doesn't exist or is complete, even across a crash. Whatever
 // was at {tag} before (the caller has established it holds no published
 // content) is replaced. The caller holds the pack lock.
-func (l Layout) storeVersion(dir, tag string, files map[string][]byte) error {
+func (l Layout) storeVersion(dir, tag string, src *tarballSource, metadata map[string][]byte) error {
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -332,13 +492,25 @@ func (l Layout) storeVersion(dir, tag string, files map[string][]byte) error {
 		return err
 	}
 	defer os.RemoveAll(tmp) //nolint:errcheck // gone after a successful rename
-	for name, data := range files {
+
+	tarball := filepath.Join(tmp, TarballName)
+	if err := src.place(tarball); err != nil {
+		return err
+	}
+	// A staged upload is private (0600) and not necessarily on disk yet; a
+	// static file server reading the layout as another user needs to get in.
+	if err := os.Chmod(tarball, 0o644); err != nil { //nolint:gosec // served publicly by design
+		return err
+	}
+	if err := syncFile(tarball); err != nil {
+		return err
+	}
+	for name, data := range metadata {
 		if err := writeFileSync(filepath.Join(tmp, name), data); err != nil {
 			return err
 		}
 	}
-	// MkdirTemp creates the directory 0700; a static file server reading the
-	// layout as another user needs to get in.
+	// MkdirTemp creates the directory 0700.
 	if err := os.Chmod(tmp, 0o755); err != nil { //nolint:gosec // served publicly by design
 		return err
 	}
@@ -355,8 +527,9 @@ func (l Layout) storeVersion(dir, tag string, files map[string][]byte) error {
 	return syncDir(dir)
 }
 
-// readIndex loads a pack's index.json, or an empty index if none exists yet.
-func (l Layout) readIndex(namespace, name string) (*Index, error) {
+// ReadIndex loads a pack's index.json, or an empty index if none exists yet.
+// An index that can't be parsed is an error here; Reconcile repairs one.
+func (l Layout) ReadIndex(namespace, name string) (*Index, error) {
 	data, err := os.ReadFile(filepath.Join(l.packDir(namespace, name), IndexFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return &Index{SchemaVersion: SchemaVersion}, nil
@@ -365,13 +538,4 @@ func (l Layout) readIndex(namespace, name string) (*Index, error) {
 		return nil, err
 	}
 	return parseIndex(data)
-}
-
-// writeFileAtomic writes data to a temp file beside path and renames it into
-// place, so readers never observe a partially written file.
-func writeFileAtomic(path string, data []byte) error {
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
-		return nil
-	}
-	return WriteFileAtomic(path, data)
 }

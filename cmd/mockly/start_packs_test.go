@@ -72,7 +72,9 @@ func TestWarmStartLeavesLockUntouched(t *testing.T) {
 
 // TestStartFromReadOnlyConfigDir: a read-only config directory (a ":ro"
 // Docker mount) must not stop a start whose lock is current — but a lock
-// that needs updating and can't be written is still an error.
+// that needs updating and can't be written is still an error. (A writable
+// mockly.lock in a read-only directory is overwritten in place, so the lock
+// file itself is made read-only too.)
 func TestStartFromReadOnlyConfigDir(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
@@ -100,6 +102,9 @@ func TestStartFromReadOnlyConfigDir(t *testing.T) {
 	// Editing the tag makes the lock stale: it has to be rewritten.
 	readOnly(false)
 	writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/api:1.0.0\n")
+	if err := os.Chmod(f.lockPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
 	readOnly(true)
 	if _, err := f.start(pack.InstallOptions{}); err == nil || !strings.Contains(err.Error(), pack.LockFileName) {
 		t.Fatalf("err = %v, want a failure to write %s", err, pack.LockFileName)
@@ -176,8 +181,8 @@ func TestFrozenColdCacheFetchesAndVerifies(t *testing.T) {
 	tarball := filepath.Join(f.layout.Root, "v1", "packs", "team", "api", "1.0.0", "pack.tar.gz")
 	other := filepath.Join(f.layout.Root, "v1", "packs", "team", "api", "1.1.0", "pack.tar.gz")
 	writeTestFile(t, tarball, readFile(t, other))
-	if _, err := f.start(pack.InstallOptions{Mode: pack.ModeFrozen}); err == nil || !strings.Contains(err.Error(), "integrity") {
-		t.Fatalf("err = %v, want an integrity mismatch", err)
+	if _, err := f.start(pack.InstallOptions{Mode: pack.ModeFrozen}); err == nil || !strings.Contains(err.Error(), "changed on the registry") || !strings.Contains(err.Error(), "pack.tar.gz") {
+		t.Fatalf("err = %v, want pack.tar.gz reported as changed on the registry", err)
 	}
 	if n := cachedPacks(t); n != 0 {
 		t.Fatalf("%d pack(s) cached after a failed verification", n)
@@ -247,33 +252,99 @@ func TestWatchReloadReportsNewPackNeedsRestart(t *testing.T) {
 	}
 }
 
-// TestStartFailsOnPackMissingItsEntrypoint is the regression test for a
-// damaged cache entry (entrypoint gone) being served as an empty pack.
-func TestStartFailsOnPackMissingItsEntrypoint(t *testing.T) {
-	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
-	f.publish("team/api:1.0.0", "/x")
-	f.mustStart(pack.InstallOptions{})
-
+// cachedEntrypoint returns the path of the one cached pack's mockly.yaml.
+func cachedEntrypoint(t *testing.T) string {
+	t.Helper()
 	root, err := pack.PacksRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "mockly.yaml"))
+	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "content", "mockly.yaml"))
 	if len(entrypoints) != 1 {
 		t.Fatalf("cached entrypoints = %v", entrypoints)
 	}
-	if err := os.Remove(entrypoints[0]); err != nil {
+	return entrypoints[0]
+}
+
+// TestStartRefetchesPackMissingItsEntrypoint is the regression test for a
+// damaged cache entry (entrypoint gone) being served as an empty pack: such
+// an entry is not a cache entry, so the pack is fetched again — and a run
+// that may not fetch (a --watch reload) says the pack is not cached.
+func TestStartRefetchesPackMissingItsEntrypoint(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustStart(pack.InstallOptions{})
+
+	entrypoint := cachedEntrypoint(t)
+	if err := os.Remove(entrypoint); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.start(pack.InstallOptions{})
-	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
-		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	f.requests.Store(0)
+	_, err := f.start(pack.InstallOptions{Offline: true})
+	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0 is not in the local cache") {
+		t.Fatalf("offline err = %v, want team/api:1.0.0 reported as not in the local cache", err)
+	}
+	if n := f.requests.Load(); n != 0 {
+		t.Fatalf("an offline start made %d registry request(s)", n)
+	}
+
+	cfg := f.mustStart(pack.InstallOptions{})
+	if f.requests.Load() == 0 {
+		t.Fatal("the damaged entry was not fetched again")
+	}
+	if len(cfg.Protocols.HTTP.Mocks) != 1 {
+		t.Fatalf("mocks = %+v, want the pack's mock", cfg.Protocols.HTTP.Mocks)
+	}
+	if _, err := os.Stat(entrypoint); err != nil {
+		t.Fatalf("entrypoint not restored: %v", err)
+	}
+}
+
+// TestOfflineTreatsOldLayoutCacheEntryAsNotCached: an entry written before
+// the cache kept the tarball (files directly in the entry directory) can't be
+// verified, so it does not count as cached — offline, that is an error naming
+// the pack rather than a start from unverifiable files.
+func TestOfflineTreatsOldLayoutCacheEntryAsNotCached(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustStart(pack.InstallOptions{})
+
+	// Rewrite the entry into the old layout: content/* moved up, no tarball.
+	content := filepath.Dir(cachedEntrypoint(t))
+	entry := filepath.Dir(content)
+	files, err := os.ReadDir(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if err := os.Rename(filepath.Join(content, file.Name()), filepath.Join(entry, file.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gone := range []string{content, filepath.Join(entry, "pack.tar.gz")} {
+		if err := os.RemoveAll(gone); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, opts := range map[string]pack.InstallOptions{
+		"offline":        {Offline: true},
+		"offline frozen": {Offline: true, Mode: pack.ModeFrozen},
+	} {
+		f.requests.Store(0)
+		_, err := f.start(opts)
+		if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0 is not in the local cache") {
+			t.Fatalf("%s: err = %v, want team/api:1.0.0 reported as not in the local cache", name, err)
+		}
+		if n := f.requests.Load(); n != 0 {
+			t.Fatalf("%s: made %d registry request(s)", name, n)
+		}
 	}
 }
 
 // TestFrozenStartVerifiesCachedPack is the regression test for
 // --frozen-lockfile trusting whatever sat in the cache: a cached pack that
-// no longer matches what was downloaded must fail a frozen start.
+// is no longer what mockly.lock pins must fail a frozen start.
 func TestFrozenStartVerifiesCachedPack(t *testing.T) {
 	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
 	f.publish("team/api:1.0.0", "/x")
@@ -284,19 +355,12 @@ func TestFrozenStartVerifiesCachedPack(t *testing.T) {
 		t.Fatalf("a warm frozen start made %d registry request(s)", n)
 	}
 
-	root, err := pack.PacksRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	entrypoints, _ := filepath.Glob(filepath.Join(root, "*", "mockly.yaml"))
-	if len(entrypoints) != 1 {
-		t.Fatalf("cached entrypoints = %v", entrypoints)
-	}
-	writeTestFile(t, entrypoints[0], strings.ReplaceAll(readFile(t, entrypoints[0]), "/x", "/tampered"))
+	entrypoint := cachedEntrypoint(t)
+	writeTestFile(t, entrypoint, strings.ReplaceAll(readFile(t, entrypoint), "/x", "/tampered"))
 
-	_, err = f.start(pack.InstallOptions{Mode: pack.ModeFrozen})
-	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
-		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	_, err := f.start(pack.InstallOptions{Mode: pack.ModeFrozen})
+	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "is not what mockly.lock pins as") || !strings.Contains(err.Error(), "mockly cache clean") {
+		t.Fatalf("err = %v, want the pack named, \"is not what mockly.lock pins as\" and `mockly cache clean` suggested", err)
 	}
 }
 

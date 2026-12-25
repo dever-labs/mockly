@@ -182,6 +182,11 @@ What that command relies on:
     `no space left on device`. `/readyz` stays 200 with `"status":"degraded"`
     and `"accepting_publishes":false`, and the `mockly_registry_storage_writable` gauge is 0.
 
+    The server decides this once, at startup: making the storage writable
+    again (remounting the volume read-write, freeing space) does not bring
+    publishing back by itself. **Restart the server** once the storage is
+    writable; it then takes the storage lock and accepts publishes again.
+
 - **No capabilities are needed**; the port is above 1024.
 - The port is published on `127.0.0.1` here because clients only speak plain
   HTTP to loopback. For anything else, put a

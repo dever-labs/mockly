@@ -61,28 +61,35 @@ tokens:
 EOF
 mockly registry serve --config registry.yaml &
 
-# 2. Scaffold, build and publish a pack
-mockly new ./payments-api                 # then edit pack.yaml and mockly.yaml
+# 2. Scaffold, build and publish a pack. The scaffold is a working pack with
+#    one mock, GET /hello; edit pack.yaml and mockly.yaml to make it yours.
+mockly new ./payments-api
 mockly pack ./payments-api -t localhost:5000/payments-team/payments-api:1.0.0
 echo "$TOKEN" | mockly auth login localhost:5000 --token-stdin
 mockly publish localhost:5000/payments-team/payments-api:1.0.0
 
 # 3. Use it from another project
-cat >> shop/mockly.yaml <<'EOF'
+mkdir shop
+cat > shop/mockly.yaml <<'EOF'
 packs:
   - ref: localhost:5000/payments-team/payments-api:^1.0.0
 EOF
 cd shop
 mockly fetch                              # optional: `mockly start` does this too
-mockly start --frozen-lockfile
-curl http://localhost:8080/payments/pay_123
-#   {"id":"pay_123","status":"captured"}
+mockly start --frozen-lockfile &
+sleep 1
+curl http://localhost:8080/hello
+#   hello from your new mock pack
 ```
+
+The pack brings its own server settings (HTTP on port 8080, the management
+API on 9091), so the project's `mockly.yaml` needs nothing but the `packs:`
+entry. Stop both servers with `kill %1 %2` when you are done.
 
 `mockly fetch` prints what each pack resolved to and writes `mockly.lock`:
 
 ```
-  localhost:5000/payments-team/payments-api ^1.0.0 → 1.0.0  sha256-73080a2a70fd1fb49c2efc2d9a7f7a66fa8cfd41e7f84969cd74bb31f63902c0
+  localhost:5000/payments-team/payments-api ^1.0.0 → 1.0.0  sha256-31a457c8d346affced8566acec2a04c6b67a678a9ec638a84384b87f201f639d
 ```
 
 ## Packs and presets

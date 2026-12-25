@@ -119,19 +119,7 @@ func HTTPMatch(
 		if !matchMethod(m.Request.Method, method) {
 			continue
 		}
-		var (
-			pathMatched bool
-			pathParams  map[string]string
-		)
-		if m.Request.PathRegex != "" {
-			re, err := compiledRegex(m.Request.PathRegex)
-			if err != nil || !re.MatchString(path) {
-				continue
-			}
-			pathMatched = true
-		} else {
-			pathMatched, pathParams = matchPath(m.Request.Path, path)
-		}
+		pathMatched, pathParams := MatchRequestPath(m.Request.PathPrefix, m.Request.Path, m.Request.PathRegex, path)
 		if !pathMatched {
 			continue
 		}
@@ -257,20 +245,17 @@ func HTTPDiagnose(
 			}
 			depth++
 
-			var pathMatched bool
-			if m.Request.PathRegex != "" {
-				re, err := compiledRegex(m.Request.PathRegex)
-				pathMatched = err == nil && re.MatchString(path)
-				if !pathMatched {
-					reason = fmt.Sprintf("path_regex %q did not match %q", m.Request.PathRegex, path)
-					break evaluate
+			if pathMatched, _ := MatchRequestPath(m.Request.PathPrefix, m.Request.Path, m.Request.PathRegex, path); !pathMatched {
+				under := ""
+				if m.Request.PathPrefix != "" {
+					under = fmt.Sprintf(" (under path prefix %q)", m.Request.PathPrefix)
 				}
-			} else {
-				pathMatched, _ = matchPath(m.Request.Path, path)
-				if !pathMatched {
-					reason = fmt.Sprintf("path %q did not match %q", m.Request.Path, path)
-					break evaluate
+				if m.Request.PathRegex != "" {
+					reason = fmt.Sprintf("path_regex %q%s did not match %q", m.Request.PathRegex, under, path)
+				} else {
+					reason = fmt.Sprintf("path %q%s did not match %q", m.Request.Path, under, path)
 				}
+				break evaluate
 			}
 			depth++
 
@@ -443,6 +428,43 @@ func WSMatchFrame(rules []config.WebSocketRule, isBinary bool, data []byte) (con
 // that perform their own path/URI matching outside of HTTPMatch.
 func MatchPath(pattern, path string) (bool, map[string]string) {
 	return matchPath(pattern, path)
+}
+
+// StripPathPrefix applies a mock's path prefix (config.HTTPRequest.PathPrefix)
+// to a request path. The path is under the prefix when it is the prefix
+// itself or continues with "/" right after it — a whole-segment match, so
+// "/pay" covers "/pay" and "/pay/x" but neither "/payments" nor "/pay-v2".
+// It returns what follows the prefix, always starting with "/" ("/" when
+// nothing follows), which is what the mock's own path pattern is matched
+// against. An empty prefix leaves the path as it is.
+func StripPathPrefix(prefix, path string) (rest string, ok bool) {
+	switch {
+	case prefix == "":
+		return path, true
+	case path == prefix:
+		return "/", true
+	case strings.HasPrefix(path, prefix) && path[len(prefix)] == '/':
+		return path[len(prefix):], true
+	}
+	return "", false
+}
+
+// MatchRequestPath is the one place a request path is matched against a
+// mock's path fields: prefix (may be empty) is stripped first, see
+// StripPathPrefix, and the remainder is matched against pathRegex if set,
+// else against pattern (see matchPath) — both exactly as written in the
+// mock, never rewritten. A mock with a prefix therefore matches precisely
+// prefix + what it matched without one, and nothing outside the prefix.
+func MatchRequestPath(prefix, pattern, pathRegex, path string) (bool, map[string]string) {
+	rest, ok := StripPathPrefix(prefix, path)
+	if !ok {
+		return false, nil
+	}
+	if pathRegex != "" {
+		re, err := compiledRegex(pathRegex)
+		return err == nil && re.MatchString(rest), nil
+	}
+	return matchPath(pattern, rest)
 }
 
 // ---------------------------------------------------------------------------

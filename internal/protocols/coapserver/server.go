@@ -212,18 +212,7 @@ func (s *Server) matchMock(method, path string) (config.CoAPMock, bool, map[stri
 		if !strings.EqualFold(m.Method, method) {
 			continue
 		}
-		var (
-			matched    bool
-			pathParams map[string]string
-		)
-		if m.PathRegex != "" {
-			re, err := engine.CachedRegex(m.PathRegex)
-			if err == nil && re.MatchString(path) {
-				matched = true
-			}
-		} else {
-			matched, pathParams = engine.MatchPath(m.Path, path)
-		}
+		matched, pathParams := engine.MatchRequestPath(m.PathPrefix, m.Path, m.PathRegex, path)
 		if !matched {
 			continue
 		}

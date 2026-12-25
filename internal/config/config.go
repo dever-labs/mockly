@@ -384,6 +384,15 @@ type HTTPRequest struct {
 	// When set it takes priority over Path.
 	PathRegex string `yaml:"path_regex,omitempty" json:"path_regex,omitempty"`
 
+	// PathPrefix confines the mock to one part of the URL space: the request
+	// path must be PathPrefix itself or continue with "/" after it, and what
+	// follows (with its leading "/"; "/" if nothing follows) is what Path /
+	// PathRegex are matched against. It is set by the pack merge for a pack
+	// declared with path_prefix — never read from YAML — so that a pack's
+	// own patterns, whatever they are, cannot match outside the prefix. See
+	// engine.MatchRequestPath.
+	PathPrefix string `yaml:"-" json:"path_prefix,omitempty"`
+
 	// Query matches URL query parameters (exact value or "*" wildcard).
 	Query map[string]string `yaml:"query,omitempty" json:"query,omitempty"`
 
@@ -1330,13 +1339,15 @@ type CoAPConfig struct {
 }
 
 type CoAPMock struct {
-	ID        string          `yaml:"id" json:"id"`
-	Method    string          `yaml:"method" json:"method"`
-	Path      string          `yaml:"path" json:"path"`
-	PathRegex string          `yaml:"path_regex,omitempty" json:"path_regex,omitempty"`
-	Response  CoAPResponse    `yaml:"response" json:"response"`
-	Delay     Duration        `yaml:"delay,omitempty" json:"delay,omitempty"`
-	State     *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
+	ID        string `yaml:"id" json:"id"`
+	Method    string `yaml:"method" json:"method"`
+	Path      string `yaml:"path" json:"path"`
+	PathRegex string `yaml:"path_regex,omitempty" json:"path_regex,omitempty"`
+	// PathPrefix: see HTTPRequest.PathPrefix (set by the pack merge only).
+	PathPrefix string          `yaml:"-" json:"path_prefix,omitempty"`
+	Response   CoAPResponse    `yaml:"response" json:"response"`
+	Delay      Duration        `yaml:"delay,omitempty" json:"delay,omitempty"`
+	State      *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
 }
 
 type CoAPResponse struct {

@@ -65,7 +65,7 @@ export function HTTPPage() {
               {m.request.method}
             </span>
             <span className="font-mono text-sm text-zinc-300">
-              {m.request.path}
+              {m.request.path_prefix ?? ''}{m.request.path}
               {m.request.query && Object.keys(m.request.query).length > 0 && (
                 <span className="ml-1 text-zinc-500">
                   ?{new URLSearchParams(m.request.query).toString()}

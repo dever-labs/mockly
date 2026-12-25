@@ -1,0 +1,62 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCheckPathPrefix(t *testing.T) {
+	for _, ok := range []string{"/pay", "/api/v2", "/a.b", "/A-b_c~d/9", "/..."} {
+		if err := CheckPathPrefix(ok); err != nil {
+			t.Errorf("CheckPathPrefix(%q) = %v, want it accepted", ok, err)
+		}
+	}
+	for bad, want := range map[string]string{
+		"":          `must start with "/"`,
+		"pay":       `must start with "/"`,
+		"/":         `must not end with "/"`,
+		"/pay/":     `must not end with "/"`,
+		"//pay":     "empty segment",
+		"/pay//v2":  "empty segment",
+		"/.":        `"." segment`,
+		"/pay/..":   `".." segment`,
+		"/../etc":   `".." segment`,
+		"/*":        `contains "*"`,
+		"/pay/*":    `contains "*"`,
+		"/{t}":      `contains "{"`,
+		"/pay v2":   `contains " "`,
+		"/pay?x=1":  `contains "?"`,
+		"/pay#frag": `contains "#"`,
+		"/re:x":     `contains ":"`,
+		"/p%61y":    `contains "%"`,
+		"/päy":      `contains "ä"`,
+		"/pay\\v2":  `contains "\\"`,
+	} {
+		err := CheckPathPrefix(bad)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "literal path segments") {
+			t.Errorf("CheckPathPrefix(%q) = %v, want an error mentioning %s and the rule", bad, err, want)
+		}
+	}
+}
+
+func TestDisplayPath(t *testing.T) {
+	for _, tc := range []struct{ prefix, path, regex, want string }{
+		{"", "/users/{id}", "", "/users/{id}"},
+		{"", "", "^/x$", "re:^/x$"},
+		{"/pay", "/users/{id}", "", "/pay/users/{id}"},
+		{"/pay", "/", "", "/pay"},
+		{"/pay", "", "", "/pay/*"},
+		{"/pay", "*", "", "/pay/*"},
+		{"/pay", "re:^/x$", "", "/pay + re:^/x$"},
+		{"/pay", "", "/status$", "/pay + re:/status$"},
+	} {
+		r := HTTPRequest{PathPrefix: tc.prefix, Path: tc.path, PathRegex: tc.regex}
+		if got := r.DisplayPath(); got != tc.want {
+			t.Errorf("DisplayPath(%q, %q, %q) = %q, want %q", tc.prefix, tc.path, tc.regex, got, tc.want)
+		}
+		c := CoAPMock{PathPrefix: tc.prefix, Path: tc.path, PathRegex: tc.regex}
+		if got := c.DisplayPath(); got != tc.want {
+			t.Errorf("CoAP DisplayPath = %q, want %q", got, tc.want)
+		}
+	}
+}

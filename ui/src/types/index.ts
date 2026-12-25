@@ -3,6 +3,8 @@ export interface HTTPMock {
   request: {
     method: string
     path: string
+    /** Set on mocks from a pack declared with path_prefix; read-only. */
+    path_prefix?: string
     headers?: Record<string, string>
     query?: Record<string, string>
     body?: string

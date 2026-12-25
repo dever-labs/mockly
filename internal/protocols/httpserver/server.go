@@ -652,7 +652,7 @@ func (s *Server) recordAndServe(w http.ResponseWriter, r *http.Request, listener
 // proxy call was in flight) got there first. Must be called with s.mu held.
 func (s *Server) hasEquivalentMockLocked(listener string, req config.HTTPRequest) bool {
 	for _, m := range s.mocks {
-		if m.Listener == listener && m.Request.Method == req.Method && m.Request.Path == req.Path && queryEqual(m.Request.Query, req.Query) {
+		if m.Listener == listener && m.Request.Method == req.Method && m.Request.PathPrefix == req.PathPrefix && m.Request.Path == req.Path && queryEqual(m.Request.Query, req.Query) {
 			return true
 		}
 	}
@@ -684,12 +684,7 @@ func (s *Server) handleNTLM(w http.ResponseWriter, r *http.Request, mocks []conf
 			continue
 		}
 		// Only activate NTLM handling when the path/method could match.
-		pathOK, _ := engine.MatchPath(m.Request.Path, r.URL.Path)
-		if m.Request.PathRegex != "" {
-			if re, err := engine.CachedRegex(m.Request.PathRegex); err == nil {
-				pathOK = re.MatchString(r.URL.Path)
-			}
-		}
+		pathOK, _ := engine.MatchRequestPath(m.Request.PathPrefix, m.Request.Path, m.Request.PathRegex, r.URL.Path)
 		methodOK := m.Request.Method == "" || m.Request.Method == "*" ||
 			strings.EqualFold(m.Request.Method, r.Method)
 		if pathOK && methodOK {

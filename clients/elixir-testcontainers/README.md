@@ -86,7 +86,7 @@ Mocks: `add_mock/2`, `list_mocks/1`, `update_mock/3`, `patch_mock/3`, `delete_mo
 State: `get_state/1`, `set_state/2`, `delete_state/2`, `reset/1`
 Scenarios: `list_scenarios/1`, `create_scenario/2`, `get_scenario/2`, `activate_scenario/2`, `deactivate_scenario/2`, `list_active_scenarios/1`
 Faults: `set_fault/2`, `clear_fault/1`
-Logs & calls: `get_logs/2`, `clear_logs/1`, `get_calls/2`, `clear_calls/2`, `wait_for_calls/3`
+Logs & calls: `get_logs/3`, `get_logs_count/3`, `clear_logs/1`, `get_calls/2`, `clear_calls/2`, `wait_for_calls/3`
 
 ## Testing this package
 

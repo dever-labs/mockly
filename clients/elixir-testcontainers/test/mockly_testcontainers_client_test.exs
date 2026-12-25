@@ -83,6 +83,14 @@ defmodule Mockly.Testcontainers.ClientTest do
     assert FakeApi.last_request(fake).path == "/api/logs"
   end
 
+  test "get_logs_count returns the count", %{fake: fake, base_url: base_url} do
+    FakeApi.set_response(fake, 200, ~s({"count":3}))
+    assert {:ok, 3} = Client.get_logs_count(base_url, "m1")
+    assert FakeApi.last_request(fake).path == "/api/logs/count?matched_id=m1"
+    assert {:ok, 3} = Client.get_logs_count(base_url)
+    assert FakeApi.last_request(fake).path == "/api/logs/count"
+  end
+
   test "get_logs with a matched_id appends the query string", %{fake: fake, base_url: base_url} do
     FakeApi.set_response(fake, 200, "[]")
     assert {:ok, []} = Client.get_logs(base_url, "m1")
@@ -248,7 +256,11 @@ defmodule Mockly.Testcontainers.ClientTest do
         {"", &Client.clear_calls(base_url, "m1", &1), "/api/calls/http/m1"},
         {~s({"count":1}), &Client.wait_for_calls(base_url, "m1", [count: 1] ++ &1),
          "/api/calls/http/m1/wait"},
-        {"[]", &Client.get_logs(base_url, "m1", &1), "/api/logs?matched_id=m1"}
+        {"[]", &Client.get_logs(base_url, "m1", &1), "/api/logs?matched_id=m1"},
+        {"[]", &Client.get_logs(base_url, &1), "/api/logs"},
+        {~s({"count":0}), &Client.get_logs_count(base_url, "m1", &1),
+         "/api/logs/count?matched_id=m1"},
+        {~s({"count":0}), &Client.get_logs_count(base_url, &1), "/api/logs/count"}
       ]
 
       for {body, call, bare} <- cases do
@@ -261,6 +273,15 @@ defmodule Mockly.Testcontainers.ClientTest do
         call.(pack: nil)
         assert FakeApi.last_request(fake).path == bare
       end
+    end
+
+    test "get_logs takes the options second, without a matched_id", %{
+      fake: fake,
+      base_url: base_url
+    } do
+      FakeApi.set_response(fake, 200, "[]")
+      assert {:ok, []} = Client.get_logs(base_url, pack: @pack)
+      assert FakeApi.last_request(fake).path == "/api/logs?" <> @pack_q
     end
 
     test "get_logs passes matched_source through", %{fake: fake, base_url: base_url} do

@@ -98,10 +98,38 @@ defmodule Mockly.Testcontainers.Client do
   `matched_id` (with `pack: "host/namespace/name"`, that mock pack's mock).
   Each entry is a map of the wire format; `"matched_source"` is the pack the
   matched mock came from, absent for a local mock.
+
+  The options may come second, without a `matched_id`:
+  `get_logs(base_url, pack: pack)` is `get_logs(base_url, nil, pack: pack)`.
   """
-  @spec get_logs(base_url(), String.t() | nil, pack_opts()) :: {:ok, [map()]} | {:error, term()}
-  def get_logs(base_url, matched_id \\ nil, opts \\ []),
+  @spec get_logs(base_url(), String.t() | pack_opts() | nil, pack_opts()) ::
+          {:ok, [map()]} | {:error, term()}
+  def get_logs(base_url, matched_id \\ nil, opts \\ [])
+
+  def get_logs(base_url, opts, []) when is_list(opts), do: get_logs(base_url, nil, opts)
+
+  def get_logs(base_url, matched_id, opts),
     do: get(base_url, with_query("/api/logs", matched_id: matched_id, pack: opts[:pack]))
+
+  @doc """
+  Returns how many request-log entries there are, optionally only those that
+  matched the mock `matched_id` (with `pack:`, that mock pack's mock). Takes
+  its arguments as `get_logs/3` does.
+  """
+  @spec get_logs_count(base_url(), String.t() | pack_opts() | nil, pack_opts()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def get_logs_count(base_url, matched_id \\ nil, opts \\ [])
+
+  def get_logs_count(base_url, opts, []) when is_list(opts),
+    do: get_logs_count(base_url, nil, opts)
+
+  def get_logs_count(base_url, matched_id, opts) do
+    case get(base_url, with_query("/api/logs/count", matched_id: matched_id, pack: opts[:pack])) do
+      {:ok, %{"count" => count}} -> {:ok, count}
+      {:ok, other} -> {:error, {:unexpected_body, other}}
+      error -> error
+    end
+  end
 
   @spec clear_logs(base_url()) :: :ok | {:error, term()}
   def clear_logs(base_url), do: delete(base_url, "/api/logs") |> as_ok()

@@ -92,12 +92,16 @@ defmodule Mockly.Testcontainers.IntegrationTest do
           fn ->
             Client.wait_for_calls(base_url, "m1", count: 0, timeout_seconds: 1, pack: pack)
           end,
-          fn -> Client.get_logs(base_url, "m1", pack: pack) end
+          fn -> Client.get_logs(base_url, "m1", pack: pack) end,
+          fn -> Client.get_logs(base_url, pack: pack) end,
+          fn -> Client.get_logs_count(base_url, "m1", pack: pack) end,
+          fn -> Client.get_logs_count(base_url, pack: pack) end
         ] do
       assert {:error, {:unexpected_status, 404, %{"error" => message}}} = call.()
       assert message =~ want
     end
 
     assert {:ok, []} = Client.get_logs(base_url, "m1")
+    assert {:ok, 0} = Client.get_logs_count(base_url, "m1")
   end
 end

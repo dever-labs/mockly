@@ -48,6 +48,11 @@ func startCmd() *cobra.Command {
 		Use:   "start",
 		Short: "Start all configured mock servers",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Before anything is loaded: a config that was asked for by
+			// name and is not there must not become "no config".
+			if err := requireExplicitConfig(cmd); err != nil {
+				return err
+			}
 			mode := pack.ModeLocked
 			if frozenLockfile {
 				mode = pack.ModeFrozen

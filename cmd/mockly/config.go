@@ -20,8 +20,26 @@ func configCmd() *cobra.Command {
 	return cmd
 }
 
+// requireExplicitConfig fails if the user named a config with -c/--config and
+// nothing is there. The loader reads a missing file as an empty config —
+// that is how mockly runs without a mockly.yaml at all — which is right for
+// the default path and wrong for one somebody typed: "-c typo.yaml" would
+// start with the defaults, serving none of the mocks (and checking none of
+// the packs) the file was supposed to bring.
+func requireExplicitConfig(cmd *cobra.Command) error {
+	flag := cmd.Flags().Lookup("config")
+	if flag == nil || !flag.Changed {
+		return nil
+	}
+	if _, err := os.Stat(cfgFile); err != nil {
+		return fmt.Errorf("config %q: %w", cfgFile, err)
+	}
+	return nil
+}
+
 func configValidateCmd() *cobra.Command {
-	return &cobra.Command{
+	var frozenLockfile bool
+	cmd := &cobra.Command{
 		Use:   "validate [file]",
 		Short: "Validate a config file without starting any servers",
 		Long: `Parses and structurally validates a Mockly config file with no side
@@ -41,6 +59,15 @@ from mockly.lock and the local cache only. If a declared pack is not pinned
 or not cached, the config cannot be validated and the command fails saying
 so: run "mockly fetch" first.
 
+With --frozen-lockfile the packs are held to what "mockly start
+--frozen-lockfile" holds them to: mockly.lock must exist and match packs:
+exactly, and every cached pack is verified against the digests the lock pins
+(the cached tarball must have the pinned digest and the extracted files must
+be exactly its content), so a config that validates this way is one a frozen
+start accepts from the same lock and cache. It is still offline: where a
+frozen start downloads a pack that is missing from the cache, validation
+fails and says to run "mockly fetch".
+
 Exits non-zero if the file is missing or invalid, so this can be wired into
 a CI step or pre-commit hook.`,
 		Args: cobra.MaximumNArgs(1),
@@ -52,7 +79,11 @@ a CI step or pre-commit hook.`,
 			if _, err := os.Stat(path); err != nil {
 				return fmt.Errorf("config %q: %w", path, err)
 			}
-			proj, err := loadEffectiveProject(cmd.Context(), path, pack.InstallOptions{Offline: true})
+			opts := pack.InstallOptions{Offline: true}
+			if frozenLockfile {
+				opts.Mode = pack.ModeFrozen
+			}
+			proj, err := loadEffectiveProject(cmd.Context(), path, opts)
 			var missing *pack.NotAvailableOfflineError
 			if errors.As(err, &missing) {
 				return fmt.Errorf("config %q: cannot validate: pack %s %s, and validation never uses the network — run `mockly fetch` first",
@@ -78,4 +109,6 @@ a CI step or pre-commit hook.`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Validate the packs as \"mockly start --frozen-lockfile\" would use them: fail if mockly.lock is missing, empty or out of sync with packs:, and verify every cached pack against the digests pinned in mockly.lock. Still never downloads anything")
+	return cmd
 }

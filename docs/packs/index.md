@@ -18,8 +18,8 @@ mockly start        # resolves, downloads, verifies and merges the pack, then st
 ```
 
 - [Using packs](using-packs.md) — declare packs, `mockly fetch` / `mockly update`,
-  `mockly.lock`, the cache, how packs merge into `mockly start`, conflicts and
-  remaps, `--frozen-lockfile`, CI.
+  `mockly.lock`, the cache, how packs merge into `mockly start`, conflicts,
+  remaps and capabilities, `--frozen-lockfile`, CI.
 - [Authoring packs](authoring-packs.md) — `mockly new`, `pack.yaml`,
   `mockly pack`, what a pack may contain, `mockly publish`, `mockly auth`.
 - [Pack Registry](../registry/index.md) — run your own registry with
@@ -30,10 +30,11 @@ mockly start        # resolves, downloads, verifies and merges the pack, then st
 | Piece | What it is |
 |---|---|
 | **Reference** | `host/namespace/name:tag` — names a pack and the registry it lives on. The host segment *is* the registry; there is no list of registries to configure. |
-| **Registry** | An HTTP server (or any static file host) serving `index.json`, `manifest.json`, `info.json` and `pack.tar.gz` per version. Run one with [`mockly registry serve`](../registry/index.md). |
+| **Registry** | An HTTP server (or any static file host) serving an `index.json` per pack and a `manifest.json`, `info.json` and `pack.tar.gz` per version. Run one with [`mockly registry serve`](../registry/index.md). |
 | **`pack.tar.gz`** | The pack: its entrypoint config, the files it lists, and checksums. Built by `mockly pack`. |
-| **`mockly.lock`** | Written next to `mockly.yaml`: the exact version and sha256 digests each declared pack resolved to. Commit it. |
-| **Cache** | Verified, extracted packs on the local machine, keyed by digest. A pack that is locked and cached needs no network. |
+| **`mockly.lock`** | Written next to `mockly.yaml`: the exact version and sha256 digests each declared pack resolved to, ending with an `end: true` line. Commit it. |
+| **Cache** | Verified packs on the local machine, tarball and extracted files, keyed by digest. A pack that is locked and cached needs no network. |
+| **Sandbox** | A pack is third-party content. It is loaded without your environment, it can't move or shadow your mocks, and its webhooks, SNMP traps and protocol-wide faults are off unless its `packs:` entry has `allow:`. |
 
 ## A two-minute tour
 
@@ -96,8 +97,6 @@ describes more than is implemented. These do **not** exist yet:
   search endpoint ([`GET /v1/search`](../registry/index.md#search)) and each
   version's `info.json`, which you can query with `curl`.
 - A registry web UI. The registry is an HTTP API only.
-- Enforcement of `mockly_min_version`. The field is accepted in `pack.yaml` and
-  recorded in `manifest.json`, but no Mockly version refuses a pack because of it.
 - Inline single-mock references (`from: host/ns/name:tag#mock-id`). A reference
   with a `#fragment` is rejected in `packs:`.
 - Interactive or browser login. `mockly auth login` takes a token or a

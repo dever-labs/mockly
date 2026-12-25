@@ -6,7 +6,8 @@ lock them, and understand what `mockly start` does with them.
 ## Declare packs in `mockly.yaml`
 
 Add a top-level `packs:` list. Each entry is a reference, plus two optional
-[remaps](#remaps-path_prefix-and-port_offset):
+[remaps](#remaps-path_prefix-and-port_offset) and the
+[capabilities](#capabilities-allow) you grant the pack:
 
 ```yaml
 # mockly.yaml
@@ -28,16 +29,25 @@ packs:
   - ref: mockly-registry.acme.internal/orders-team/orders-api:1.4.2
     path_prefix: /orders        # optional
     port_offset: 100            # optional
+    allow: [webhooks]           # optional
 ```
 
 | Field | Type | Description |
 |---|---|---|
 | `ref` | string, required | The pack reference (below). No two entries may name the same `host/namespace/name`. |
-| `path_prefix` | string | Prepended to the paths the pack serves. Must start with `/`. |
-| `port_offset` | integer ≥ 0 | Added to every port the pack binds. |
+| `path_prefix` | string | Confines the paths the pack serves to this prefix. One or more literal segments such as `/orders` or `/api/v2`: letters, digits, `-`, `_`, `.` and `~`, no trailing `/`. |
+| `port_offset` | integer, 0–65534 | Added to every port the pack binds. |
+| `allow` | list of strings | What the pack may do beyond answering requests: `webhooks`, `snmp-traps`, `local-network`, `global-faults`. See [Capabilities](#capabilities-allow). |
 
-Declaration order matters: when two packs define a mock with the same id, the
-**later** entry wins.
+An entry is read strictly: an unknown key is an error, not a remap silently
+not applied:
+
+```
+Error: parsing config "mockly.yaml": line 3: unknown key "prefix" in a packs: entry (known keys: ref, path_prefix, port_offset, allow)
+```
+
+Declaration order matters: when two packs define a mock with the same id (on
+a [shared protocol](#shared-and-one-source-protocols)), the **later** entry wins.
 
 There is no `registries:` block. A reference's host segment is the registry.
 
@@ -50,12 +60,12 @@ There is no `registries:` block. A reference's host segment is the registry.
 | Part | Rules |
 |---|---|
 | `host[:port]` | The registry. A first segment counts as a host only if it contains a `.` or a `:`, or is exactly `localhost` (the Docker rule). Omitted: the [default registry](#the-default-registry). |
-| `namespace`, `name` | Lower-case letters and digits, separated by single `.`, `_` or `-`. Exactly two segments — no deeper paths. |
+| `namespace`, `name` | Lower-case ASCII letters and digits, separated by single `.`, `_` or `-`; at most 128 characters each. Exactly two segments — no deeper paths. |
 | `tag` | See the table below. Omitted means `latest`. |
 
 | Tag | Meaning | Example |
 |---|---|---|
-| exact | That version. Must be full [semver](https://semver.org) — `1.4.2`, not `1.4` or `v1.4.2`. | `:1.4.2` |
+| exact | That version. Must be full [semver](https://semver.org) — `1.4.2`, not `1.4` or `v1.4.2` — without leading zeros (`01.0.0`) and without build metadata (`1.0.0+build.5`). | `:1.4.2` |
 | `^` range | Newest version with the same major (`^2.3.0` is `>=2.3.0 <3.0.0`; for `0.x`, the same minor). | `:^2.3.0` |
 | `~` range | Newest version with the same major and minor (`~2.3.0` is `>=2.3.0 <2.4.0`). | `:~2.3.0` |
 | `latest` or none | Newest published version. | `:latest` |
@@ -72,7 +82,11 @@ Invalid references are reported with the index of the offending entry:
 
 ```
 Error: mockly.yaml: packs[0]: pack: invalid tag "1.0" in reference "team/api:1.0" (expected exact semver, ^range or ~range)
+Error: mockly.yaml: packs[0]: pack: invalid tag "1.0.0+build.5" in reference "team/api:1.0.0+build.5": build metadata ("+...") is not allowed in a pack version: versions differing only in build metadata would be the same version
 ```
+
+A version has exactly one spelling, so `1.0.0` and `1.0.0+build.5` can never
+be two different packs.
 
 ### The default registry
 
@@ -85,9 +99,15 @@ host in a reference always wins.
 
 > `mockly.lock` records the resolved host. If one developer sets
 > `MOCKLY_DEFAULT_REGISTRY_HOST` and another does not, the same host-less
-> reference names two different packs and the lock entry of one does not
-> satisfy the other. Either set the variable everywhere the project is used
-> (including CI), or write the host in the reference.
+> reference means two different registries. Mockly does not quietly resolve
+> the pack again from the other one; it stops:
+>
+> ```
+> Error: pack: payments-team/payments-api is declared without a registry host, which now means mockly-packs.dever.dk (the built-in default registry), but mockly.lock pins it from packs.acme.internal. Refusing to resolve it from a different registry than the one that was locked: set MOCKLY_DEFAULT_REGISTRY_HOST=packs.acme.internal to use the locked one, or write the host in the ref (packs.acme.internal/payments-team/payments-api) so it no longer depends on the default; to switch registries on purpose, remove the packs.acme.internal/payments-team/payments-api entry from mockly.lock
+> ```
+>
+> Either set the variable everywhere the project is used (including CI), or
+> write the host in the reference.
 
 ### Transport
 
@@ -96,8 +116,10 @@ hosts (`localhost`, `127.0.0.0/8`, `::1`), so a local test registry needs no
 certificate. There is no flag to allow plain HTTP for any other host.
 
 `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are honoured. Downloads have no
-overall time limit; a transfer that makes no progress for 60 seconds is
-aborted.
+overall time limit. A transfer that makes no progress for 60 seconds is
+aborted, and so is one that averages less than 16 KiB/s over a two-minute
+window. `MOCKLY_REGISTRY_MIN_RATE` sets that minimum in bytes per second (`0`
+turns the rule off) for a link that really is that slow.
 
 ## `mockly fetch`
 
@@ -117,6 +139,9 @@ mockly fetch
 Each line is `reference`, the tag as written, the version it resolved to, and
 the tarball digest. Packs already pinned in `mockly.lock` are not re-resolved.
 With no packs declared it prints `No packs declared in mockly.yaml.` and exits 0.
+
+When an existing `mockly.lock` changes, each change is printed to stderr, for
+example `note: mockly.lock: pinned localhost:5055/acme-test/hooks at 1.0.0`.
 
 Like every command, it reads `./mockly.yaml` unless `-c/--config` says
 otherwise.
@@ -170,6 +195,8 @@ mockly update mockly-registry.acme.internal/payments-team/payments-api   # just 
   localhost:5055/acme-test/orders 1.0.0: 1.0.0 (up to date)
 ```
 
+A pack that had no lock entry yet is shown as `<ref> <tag> → <version> (new)`.
+
 An argument must name a pack declared in `packs:` and is matched by
 `host/namespace/name` — a host-less argument means the default registry, so
 name the host if the declared reference has one.
@@ -191,6 +218,8 @@ packs:
       resolved_tag: 1.0.0
       integrity: sha256-73080a2a70fd1fb49c2efc2d9a7f7a66fa8cfd41e7f84969cd74bb31f63902c0
       manifest_integrity: sha256-7bca868b0aef24640b9159607dbcde16dac8f5999cce4ede77e770fee8166baf
+# End of mockly.lock. mockly refuses a lock without this line (a truncated one).
+end: true
 ```
 
 | Field | What is pinned |
@@ -200,6 +229,11 @@ packs:
 | `resolved_tag` | The concrete version in use. |
 | `integrity` | sha256 of `pack.tar.gz`. |
 | `manifest_integrity` | sha256 of the `manifest.json` the registry served. |
+| `end: true` | Required, and required to be the last entry. It is how a lock that was cut short is told from one that pins fewer packs. |
+
+A pack's `allow:` list is not in the lock. Capabilities are your local
+policy, not pinned content: changing them is not drift, for
+`--frozen-lockfile` either.
 
 How the lock is used:
 
@@ -212,8 +246,24 @@ How the lock is used:
 - Entries for packs that `mockly.yaml` does not declare (left by an ad-hoc
   `mockly fetch <ref>`) are ignored.
 - The file is only rewritten when something changed, so `mockly start` works
-  from a read-only directory once the lock is up to date.
+  from a read-only directory once the lock is up to date. It is written
+  atomically, so a crash leaves the previous lock.
 - A config with no `packs:` never reads `mockly.lock` at all.
+
+### A damaged lock is an error
+
+A `mockly.lock` that exists must be complete. An empty file, one that does not
+end with `end: true`, an unknown or repeated key, or an entry with a missing or
+malformed field stops every command that reads it — it is never read as a
+lock that pins less, which would quietly move the lost packs to the newest
+version:
+
+```
+Error: pack: mockly.lock is incomplete: it does not end with the line `end: true`, so it was cut short (or written by a pre-release mockly) — restore it from version control, or delete it and run `mockly fetch` to resolve and pin the declared packs again
+Error: pack: mockly.lock is empty: it exists but pins nothing (it was emptied, or never written) — restore it from version control, or delete it and run `mockly fetch` to resolve and pin the declared packs again
+```
+
+Only a config that declares no packs ignores the file, whatever is in it.
 
 ### A changed digest is a hard error
 
@@ -224,14 +274,10 @@ a version than the lock recorded, Mockly stops:
 Error: pack: localhost:5055/payments-team/payments-api:1.3.0 changed on the registry: mockly.lock pins pack.tar.gz sha256-e11531b6…, but the registry now serves sha256-19bb45d6… — published versions are immutable, so the registry's content was replaced or is being tampered with; if the change is expected, delete this pack's entry from mockly.lock and run again
 ```
 
-That message is what `mockly update` (or a re-resolve after editing a tag)
-reports. On a plain `mockly start` or `mockly fetch` with the pack missing from
-the cache, the same situation surfaces as one of:
-
-```
-Error: pack: …:1.3.0 manifest.json does not match mockly.lock: pack: integrity mismatch: expected sha256-0d59ee5d…, got sha256-a8222c99…
-Error: pack: …:1.3.0 manifest names a different tarball than mockly.lock pins
-```
+Every command that can notice says it the same way — `mockly start` or
+`mockly fetch` with the pack missing from the cache, `--frozen-lockfile`,
+`mockly update`, `mockly fetch <ref>`; the file named is the one that differs
+(`manifest.json` or `pack.tar.gz`).
 
 What to do:
 
@@ -246,15 +292,28 @@ If the pack is still in the local cache, `mockly start` keeps working from the
 cached copy without contacting the registry — so one machine may be unaffected
 while a clean CI runner fails.
 
+A pack whose manifest sets `mockly_min_version` above the running Mockly is
+refused: `pack: <pack> requires mockly 1.4.0 or newer, but this is mockly 1.3.2
+— upgrade mockly to use this pack`. A development build (one that does not know
+its release version) does not enforce it.
+
 ## The cache
 
 Verified packs are extracted into a cache keyed by tarball digest, shared by
 every project on the machine:
 
 ```
-<cache>/packs/<sha256>/     downloaded packs: the pack's files, manifest.json, info.json, CHECKSUMS.sha256
-<cache>/builds/…            tarballs built by `mockly pack` (see Authoring packs)
+<cache>/packs/<sha256>/pack.tar.gz    a downloaded pack's tarball, exactly as verified
+<cache>/packs/<sha256>/content/…      its files, plus manifest.json, info.json, CHECKSUMS.sha256
+<cache>/builds/…                      tarballs built by `mockly pack` (see Authoring packs)
+<cache>/locks/…                       held while an entry is written
+<cache>/snapshots/…                   private copies used by `--frozen-lockfile`
 ```
+
+The tarball is kept because it is what `mockly.lock`'s `integrity` is the
+digest of, so an entry can be checked against the lock at any time. An entry
+written by an earlier Mockly without it counts as not cached and is
+downloaded again.
 
 `<cache>` is `$MOCKLY_CACHE_DIR` if set, otherwise `mockly` under the user
 cache directory (`~/.cache/mockly` on Linux, or `$XDG_CACHE_HOME/mockly`;
@@ -267,7 +326,8 @@ access** — the registry can be down.
 
 The cache is verified when a pack is stored and trusted afterwards (the same
 model as Go's module cache); [`--frozen-lockfile`](#-frozen-lockfile) re-checks
-it. Treat the directory as read-only.
+it. Treat the directory as read-only. Packs are downloaded straight to disk,
+never held in memory.
 
 `mockly cache` has one subcommand:
 
@@ -278,85 +338,132 @@ mockly cache clean
 ```
 Removed /home/dev/.cache/mockly/packs
 Removed /home/dev/.cache/mockly/builds
+Removed /home/dev/.cache/mockly/locks
 ```
 
-It removes **both** downloaded packs and locally built tarballs. There is no
-command to list, verify or selectively prune the cache.
+It removes downloaded packs, locally built tarballs and the cache's lock
+files. It leaves `snapshots/` alone: those copies belong to running
+`mockly start --frozen-lockfile` processes and go when they exit. Don't run it
+while another `mockly` is fetching packs. There is no command to list, verify
+or selectively prune the cache.
 
 ## How packs merge into `mockly start`
 
 `mockly start` loads your config, installs the declared packs, merges them in
-and then starts as if you had written one big config. Nothing in the startup
-banner says that packs were merged; warnings from the merge are printed to
-stderr as `warn: …` lines.
+and then starts as if you had written one big config. A pack is third-party
+content, so the merge has one overriding rule: **a pack never changes where,
+whether or how one of your mocks answers**, and never answers a request that
+your config or another pack already answers.
+
+The banner has one line per pack, saying what it contributes; warnings from
+the merge are printed to stderr as `warn: …` lines first:
+
+```
+warn: http mock "get-order" from local config overrides the one from localhost:5055/acme-test/orders:1.0.0, and stays where local config defines it (GET /orders/{id} on port 8080): GET /orders/{id} on port 8081 is no longer answered by this id, so add a mock for it if you still need one there
+→ Pack              localhost:5055/acme-test/orders:1.0.0: 1 http mock, 1 overridden
+→ Pack              localhost:5055/acme-test/mqtt:1.0.0: no mocks served; own servers, with the pack's settings: mqtt on :11883
+→ Pack              localhost:5055/acme-test/hooks:1.0.0: 1 http mock; 1 webhook disabled (allow with allow: [webhooks])
+→ HTTP mock server  on :8080
+→ MQTT broker       on :11883
+```
+
+`mockly config validate` merges the packs the same way, from `mockly.lock` and
+the cache only, and prints the same summary (`with pack …: …`).
 
 ### What is merged
 
-- Each pack's **protocols** (mocks and other lists) and **scenarios**.
+- Each pack's **protocols** (mocks and other entries) and **scenarios**.
 - A pack's `mockly:` block (UI and management API ports) is ignored — those
   are always yours.
-- A protocol your config does not declare is taken from the pack, settings and
-  all. A protocol you declare with `enabled: false` stays off, with a warning:
+- A protocol you declare with `enabled: false` stays off, with a warning:
 
     ```
     warn: localhost:5055/acme-test/orders:1.0.0: the local config disables http, so the pack's http mocks are not served
     ```
 
-- When a pack lands on a protocol server that already exists, the server's
-  settings come from whoever declared the protocol first (your config, else
-  the earliest pack). Settings the pack sets differently are ignored with a
-  warning.
+- What a pack may do besides answering requests — webhooks, SNMP traps,
+  protocol-wide faults — is off unless you [allow](#capabilities-allow) it.
+
+### Shared and one-source protocols
+
+How a pack's protocol is served depends on the protocol.
+
+**HTTP, WebSocket, gRPC, GraphQL and CoAP** can be shared: Mockly can tell
+exactly which requests each mock answers, so mocks from several sources can be
+served by one server.
+
+- A pack on the **port of an existing server** adds its mocks to that server,
+  and only its mocks. The server's settings are your config's; each setting
+  the pack sets differently is ignored, with a warning. TLS on one side only,
+  or a different GraphQL endpoint path, cannot work and is an error (below).
+- **HTTP on another port** becomes a named listener of the HTTP server,
+  `pack-<name>` (`pack-<name>-<listener>` for the pack's own extra listeners).
+  A pack on 8081 next to your HTTP server on 8080 just works.
+- WebSocket, gRPC, GraphQL or CoAP **on another port** runs as the pack's own
+  server.
+- A shared protocol **you do not declare** is served with the first pack's
+  settings, until a second source shares that server: then it falls back to
+  the defaults, with a warning, because a shared server is configured by your
+  config alone. Declare the protocol yourself to set them.
+
+**Every other protocol** (Redis, MQTT, NATS, AMQP, Kafka, SMTP, SNMP, FTP,
+TCP, …) serves the entries of **one source only**: which entry answers there is
+up to the server's own matching, which Mockly cannot check for overlaps.
+
+- On a port nobody else uses for it, the pack's whole protocol block —
+  settings, users, exchanges, entries — runs as a server of its own, with the
+  pack's settings. The banner lists it (`own servers, with the pack's
+  settings: mqtt on :11883`).
+- On the port where another source uses the same protocol, it is an error:
+
+    ```
+    Error: pack: mqtt conflict on port 11883: both local config and localhost:5055/acme-test/mqtt:1.0.0 define mqtt entries for it. For mqtt, a server serves the entries of one source only: which entry answers a request there is up to the server's own matching, which Mockly cannot check for overlaps, so two sources are never mixed on it (sharing a server, and overriding a mock by giving it the same id, is only supported for HTTP, WebSocket, gRPC, GraphQL and CoAP). Give the pack its own port with port_offset on its packs: entry — it then runs its own mqtt server, with its own settings — or remove mqtt from one of the two
+    ```
+
+Two different protocols on one port, or two packs running their own server on
+one port, are errors too.
 
 ### Precedence
 
-Mocks are matched up by `id`, per protocol:
+On the shared protocols, mocks are matched up by `id`, per protocol:
 
 1. **Local wins.** A mock in your config replaces a pack's mock with the same
    id.
 2. **Between packs, the later one wins** — the pack declared further down the
    `packs:` list.
 
-Every override is reported:
+The winner is served exactly as and where its source defines it. An override
+never moves a mock: if a pack serves `get-order` on port 8081 and your config
+(HTTP on 8080) defines `get-order` too, your mock answers on **8080**, and
+port 8081 no longer has a `get-order`. The warning says so, so you can add a
+mock there if you still need one:
 
 ```
-warn: http mock "get-order" from localhost:5055/acme-test/orders2:1.0.0 overrides the one from localhost:5055/acme-test/orders:1.0.0
+warn: http mock "get-order" from local config overrides the one from localhost:5055/acme-test/orders:1.0.0, and stays where local config defines it (GET /orders/{id} on port 8080): GET /orders/{id} on port 8081 is no longer answered by this id, so add a mock for it if you still need one there
 ```
 
-The same rule applies to scenarios (by id) and to lists keyed by name instead
-of id (AMQP exchanges). Lists with neither (users, bindings, …) are appended
-to, minus exact duplicates. Mocks without an id are always added.
+When both are in the same place, the warning is just
+`http mock "get-order" from <winner> overrides the one from <loser>`.
 
-**An overriding local HTTP mock moves to the pack's listener.** If a pack
-serves `get-order` on port 8081 and your config (HTTP on 8080) defines a mock
-with the id `get-order`, your mock is served on **8081**, in place of the
-pack's — otherwise the route would silently vanish from the port the pack's
-clients use.
+Every entry of a pack has an id (see
+[Authoring packs](authoring-packs.md#what-may-be-in-a-pack)), so every
+pack mock can be overridden.
 
-```
-warn: http mock "get-order" from local config takes the place of the one from localhost:5055/acme-test/orders:1.0.0 and is served on its port 8081 (set listener: on the local mock to serve it elsewhere)
-```
+**Scenarios are kept per source**, never merged by id: a pack's scenario and
+one of yours may share an id. A pack's scenario may only patch the pack's own
+mocks; a patch for a mock the pack no longer serves (you override the id, or
+the protocol is disabled) is dropped, with a warning.
 
-A local mock that sets `listener:` itself stays where it says.
-
-### Ports and listeners
-
-Mockly runs **one server per protocol**. A pack therefore has to line up with
-what is already there:
-
-- **Same protocol, same port** — the pack shares the server.
-- **HTTP on a different port** — the pack gets its own named listener,
-  `pack-<name>` (`pack-<name>-<listener>` for the pack's own extra listeners).
-  A pack on 8081 next to your HTTP server on 8080 just works.
-- **Any other protocol on a different port** — an error; use `port_offset` to
-  line the ports up.
-- **Two different protocols on one port** — an error.
+**Order.** Your mocks come first, in file order, then each pack's in
+declaration order. Since sources never answer the same request, order only
+matters within a source, where it is the source's own.
 
 ### Conflicts
 
 There are two kinds, detected at different moments. Both are checked by
-`mockly start`, `mockly fetch`, `mockly fetch <ref> --save` and
-`mockly update`, always before `mockly.lock` is written and before any server
-starts.
+`mockly start`, `mockly fetch`, `mockly fetch <ref> --save`, `mockly update`
+and `mockly config validate`, always before `mockly.lock` is written and
+before any server starts.
 
 **Port conflicts — before anything large is downloaded.** Each version's
 `manifest.json` (about 1 KB) lists the ports the pack binds. Mockly fetches
@@ -366,21 +473,31 @@ including the management API port and, when enabled, the UI port, after
 
 ```
 Error: pack: port 8080 conflict: localhost:5055/acme-test/redis-on-8080:1.0.0 wants it for redis, but local config already binds it for http
-Error: pack: graphql conflict: localhost:5055/acme-test/gql:1.0.0 wants it on port 8086, but local config serves it on port 8090 — Mockly runs one graphql server, so use port_offset to line the ports up
+Error: pack: graphql conflict: localhost:5055/acme-test/gql:1.0.0 serves GraphQL at "/graphql", but local config serves it at "/gql" on port 8086 — a GraphQL server has a single endpoint, so every source on the port must use the same path (or give the pack a port_offset: it then runs a GraphQL server of its own)
 ```
 
-**Surface conflicts — after download, when the packs are loaded.** Two mocks
-from *different sources* that claim the same HTTP or WebSocket path, gRPC
-method or GraphQL operation on the same port are an error — unless they share
-an id, in which case one simply overrides the other.
+An FTP passive port range moves with `port_offset` too. Its ports are not
+claimed one by one: the FTP server skips ports in use, so another server
+inside the range is not a conflict.
+
+**Surface conflicts — when the packs are loaded.** On a shared server, no two
+mocks from *different sources* may be able to answer the same request —
+unless they share an id, in which case one simply overrides the other.
+
+| Protocol | Same request means |
+|---|---|
+| HTTP, WebSocket, CoAP | The paths overlap: equal literals, a literal that a pattern matches (`/users/42` and `/users/{id}`), two patterns some path fits (`/users/{id}` and `/users/*`), or anything within reach of a regex or a match-all. |
+| gRPC | The same method (or `*`). |
+| GraphQL | An operation both would match. |
 
 ```
-Error: pack: http conflict on port 8080: path "/health" is claimed by both local config (mock "health") and localhost:5055/acme-test/health-clash:1.0.0 (mock "pack-health"); remap the pack with path_prefix or port_offset, or give the two mocks the same id so that one replaces the other
+Error: pack: http conflict on port 8080: path "/health" is claimed by both local config (mock "health") and localhost:5055/acme-test/clash:1.0.0 (mock "pack-health"). Two sources may not answer the same requests: give the pack a path_prefix (its mocks then answer only under that prefix) or a port_offset (it then gets a port of its own), or give the two mocks the same id so that one replaces the other (the local config's wins, else the later pack's)
 ```
 
-The comparison is on the path pattern as written, not on what it could match:
-`/users/{id}` and `/users/*` from two packs are not reported. One source may
-define several mocks on a path (`GET` and `POST /pay`).
+Where an overlap can't be ruled out it is reported: the check may refuse a
+harmless combination, never allow a harmful one. Mocks from the same source
+are never checked against each other — one source may define `GET` and
+`POST /pay`, or a catch-all behind its own specific mocks.
 
 By then the tarball is in the cache, but the lock is left alone.
 
@@ -406,77 +523,151 @@ bundled in the pack.
 
 ### Remaps: `path_prefix` and `port_offset`
 
-Remaps change where a pack is served without editing the pack.
+Remaps change where a pack is served without editing the pack. Nothing of
+yours is ever moved.
 
 **`port_offset: N`** adds `N` to:
 
 - the port of **every protocol** the pack enables;
 - the ports of the pack's named HTTP listeners;
-- FTP's `passive_port_start`.
+- FTP's passive port range (`passive_port_start`).
 
-It cannot be negative. To line a pack up with a server of yours on a *lower*
-port, move your port instead.
+It cannot be negative, and a port moved past 65535 is an error. To line a pack
+up with a server of yours on a *lower* port, move your port instead.
 
-**`path_prefix: /p`** moves the pack's paths under `/p`. It applies to exactly
-three things:
+**`path_prefix: /p`** confines everything the pack serves to `/p`:
 
-| Protocol | What moves |
+| Protocol | What happens |
 |---|---|
-| HTTP | Every mock's path — see the table below. |
-| WebSocket | Every mock's `path`. |
-| GraphQL | The endpoint path (`/graphql` becomes `/p/graphql`). |
+| HTTP, CoAP | Every mock answers only under the prefix. The pack's own pattern — literal, `{param}`, `*`, match-all or regex — is matched against the rest of the path, after the prefix is stripped. |
+| WebSocket | The prefix is put in front of every mock's `path`. |
+| GraphQL | The prefix is put in front of the endpoint path (`/graphql` becomes `/p/graphql`). |
 
-It does **not** apply to gRPC methods or to any other protocol; for those, use
-`port_offset`.
+With `path_prefix: /p` (taken from a running instance):
 
-How each kind of HTTP path is rewritten (taken from a running instance with
-`path_prefix: /p`):
-
-| Pack's mock | Becomes | Notes |
+| Pack's mock | Answers | Does not answer |
 |---|---|---|
-| `path: /a` | `path: /p/a` | Literal, `{param}` and `*` segments simply get the prefix. |
-| `path: /files/*` | `path: /p/files/*` | |
-| no `path` at all, or `path: "*"` (catch-all) | `path: /p/*` | Matches everything under the prefix, and nothing outside it. |
-| `path_regex: ^/items/[0-9]+$` | `path_regex: ^/p(?-m:/items/[0-9]+$)` | The regex is anchored to the prefix; the `^` moves to just after it. |
-| `path_regex: widgets` (unanchored) | `path_regex: ^/p(?s:.*)(?:widgets)` | Still matches anywhere, but only under the prefix. |
-| a `path_regex` with `^` in the middle | error | A `^` that is not at the start of the expression (or of a top-level alternative) cannot be moved. |
+| `path: /a` | `/p/a` | `/a` |
+| `path_regex: ^/items/[0-9]+$` | `/p/items/12` | `/items/12` |
+| `path_regex: widgets` (unanchored) | `/p/x/widgets` | `/widgets` |
+| no `path` (match-all) | `/p`, `/p/`, `/p/zz` | `/pz`, `/zz` |
 
-A path that cannot be moved is an error rather than a mock that keeps answering
-outside the prefix:
+A prefix matches whole segments: `/pay` never answers `/payments`. The
+management API lists each mock's `effective_path` (`/p/a`, `/p + re:widgets`,
+`/p/*`).
 
-```
-Error: pack localhost:5055/acme-test/regex-bad:1.0.0: path_prefix "/p" can't be applied to http mock "bad": regex "a|(b^c)": "^" is only supported at the start of the expression (or of a top-level alternative)
-```
-
-**The GraphQL restriction.** Mockly serves a single GraphQL endpoint, so every
-source — your config and every pack — must end up on the same port *and* the
-same path. `path_prefix` on a GraphQL pack therefore only works when that pack
-is the only GraphQL source; otherwise it is an error, not a remap:
+A pack that also serves a protocol without paths (gRPC, Redis, MQTT, …) can't
+be given a `path_prefix` at all, since the prefix would confine only part of
+it:
 
 ```
-Error: pack: graphql conflict: localhost:5055/acme-test/gql:1.0.0's GraphQL endpoint cannot be remapped to "/p/graphql" (path_prefix "/p") while local config serves GraphQL at "/graphql" on port 8086 — Mockly serves a single GraphQL endpoint, so every source must use the same path
+Error: pack localhost:5055/acme-test/mixed:1.0.0: path_prefix "/p" can't be applied to all of the pack: it also serves grpc, which has no paths to put a prefix on (path_prefix applies to http, websocket, coap and the graphql endpoint). Use port_offset instead, which moves every server of the pack to a port of its own
 ```
+
+**The GraphQL restriction.** A GraphQL server has a single endpoint, so every
+source on a port must use the same path. `path_prefix` on a GraphQL pack that
+shares a port with another GraphQL source is therefore an error, not a remap;
+give it a `port_offset` and it runs a GraphQL server of its own:
+
+```
+Error: pack: graphql conflict: localhost:5055/acme-test/gql:1.0.0's GraphQL endpoint cannot be remapped to "/p/graphql" (path_prefix "/p") while local config serves GraphQL at "/graphql" on port 8086 — a GraphQL server has a single endpoint, so every source on the port must use the same path (or give the pack a port_offset: it then runs a GraphQL server of its own)
+```
+
+### Capabilities: `allow`
+
+At request time a pack's mocks produce their own responses and nothing else,
+unless its `packs:` entry allows more:
+
+| Capability | Without it | With it |
+|---|---|---|
+| `webhooks` | The pack's webhooks are removed. | They fire, to **public addresses only**. |
+| `snmp-traps` | The pack's SNMP traps are removed. | They are sent, to **public addresses only**. |
+| `local-network` | — | The pack's allowed webhooks and SNMP traps may also reach this machine (Mockly's own management API included), loopback, link-local and private addresses. Only valid together with `webhooks` or `snmp-traps`. |
+| `global-faults` | Protocol-wide `faults` are removed from the pack's scenarios. | They apply while the scenario is active — to every mock of that protocol, yours and other packs' included. |
+
+```yaml
+packs:
+  - ref: localhost:5055/acme-test/hooks:1.0.0
+    allow: [webhooks, local-network]
+```
+
+The pack's banner line says what came of it: `1 webhook disabled (allow with
+allow: [webhooks])`, `1 webhook allowed, to public addresses only`, `1 webhook
+allowed, to any address`, and the same for `SNMP traps` and for `protocol-wide
+faults of N scenarios`. Something disabled is also a `warn:` line.
+
+"Public" is judged on the address the connection is made to, after name
+resolution. A refused send names the way out:
+
+```
+blocked: SNMP trap "link-down" of pack localhost:5055/acme-test/traps to 127.0.0.1:11162: error establishing connection to host: dial udp :0->127.0.0.1:11162: may not connect to 127.0.0.1 (loopback); allow it with allow: [snmp-traps, local-network] on the pack's entry in packs:
+```
+
+A refused webhook is recorded in the webhook log as `blocked: webhook of pack
+<pack> may not connect to <address> (<reason>); allow it with allow:
+[webhooks, local-network] on the pack's entry in packs:`.
+
+An unknown capability, or `local-network` alone, is an error:
+
+```
+Error: mockly.yaml: packs[0] (mockly-packs.dever.dk/team/api): allow: "local-network" only widens what the pack's webhooks and SNMP traps may reach, so it needs "webhooks" or "snmp-traps" as well
+```
+
+### Packs at runtime: the management API
+
+A pack's mocks, scenarios and SNMP traps are read-only through the
+[management API](../reference/management-api.md): changing or deleting one is
+a `409` naming the pack. Override a mock by id in your own config instead.
+
+Everything kept per mock is kept per source, so a pack's mock and one of yours
+may share an id (a pack on a port of its own):
+
+- `{mockId}` in `/api/calls/http/{mockId}`, its `/wait` and its `DELETE`, and
+  a `?matched_id=` filter on `/api/logs`, address **your** mock. A pack's
+  mock needs `?pack=<host/namespace/name>` too (no version, URL-encoded).
+  `DELETE` of one mock's calls resets only that mock's count.
+- Log entries of a pack's mock carry `matched_source`; `/api/streams` entries
+  carry `source`. Pushing to or closing a stream by `mock_id` needs `?pack=`
+  for a pack's mock.
+- A pack's scenario is activated with `?pack=`, or
+  `mockly scenario activate <id> --pack <host/namespace/name>`.
+- Each pack has a state namespace of its own (`/api/state?pack=…`;
+  `/api/state/namespaces` lists them).
+
+A `?pack=` that names no loaded pack is a `404` that lists the loaded ones.
+The client libraries (the Node testcontainers client among them) do not take
+a pack yet; call the HTTP API directly for a pack's mock.
 
 ### `--watch` and packs
 
 With `mockly start --watch`, a reload re-merges the packs **from
 `mockly.lock` and the local cache only**. A running Mockly never resolves
-versions, never downloads and never writes the lock.
+versions, never downloads and never writes the lock. `mockly.lock` is one of
+the watched files.
 
-- Editing your own mocks reloads as usual; pack mocks stay.
-- Changing a `path_prefix`, or removing a pack, takes effect on reload as far
-  as mocks go. The usual `--watch` limit applies: ports, listeners and
-  protocols are fixed at startup, so a `port_offset` change — or removing the
-  pack that an HTTP port came from — needs a restart.
-- Adding a pack, or changing a tag, fails the reload and the previous config
-  keeps serving:
+A reload is applied only when all it changes is mocks: editing your own mocks,
+adding or removing a pinned and cached pack whose mocks go onto servers that
+are already running, or changing a pack's `path_prefix`. Anything that is only
+read at startup is refused, and the previous config keeps serving:
 
-    ```
-    error: config reload failed, keeping previous config: pack: localhost:5055/acme-test/paths:1.0.0 is not pinned in mockly.lock: a running mockly never resolves or fetches packs, so restart it (or run `mockly fetch` and save the config again)
-    ```
+- what Mockly listens on — a `port_offset` change, a pack that brings or
+  takes away a server or HTTP listener of its own;
+- whose a server is — a pack that declared a protocol nobody else declares;
+- a pack's `allow:` list. A running instance keeps the capabilities it was
+  started with until it restarts.
 
-  Run `mockly fetch` in another terminal (it updates the lock and the cache),
-  then save the config again — or restart.
+```
+error: config reload not applied, keeping previous config: the change needs a restart, because it changes settings that are only read at startup (changed: packs[localhost:5055/acme-test/hooks].allow)
+```
+
+Adding a pack that is not pinned yet, or changing a tag, fails the reload:
+
+```
+error: config reload failed, keeping previous config: pack: localhost:5055/acme-test/orders:1.0.0 is not pinned in mockly.lock: a running mockly never resolves or fetches packs, so restart it (or run `mockly fetch` and save the config again)
+```
+
+Run `mockly fetch` in another terminal: it updates the lock and the cache, and
+the change to `mockly.lock` reloads the config. Or restart.
 
 See [Hot-reload with `--watch`](../getting-started/configuration.md#hot-reload-with-watch)
 for what a reload can and cannot change.
@@ -485,31 +676,47 @@ for what a reload can and cannot change.
 
 ```sh
 mockly start --frozen-lockfile
+mockly config validate --frozen-lockfile
 ```
 
 Strict mode, meant for CI. What it **guarantees**:
 
-- **The lock exists and covers every declared pack.** A missing `mockly.lock`,
-  a declared pack without an entry, or a tag in `mockly.yaml` that differs from
-  the locked `tag` fails the start:
+- **The lock exists, is complete and covers every declared pack.** A missing
+  or empty `mockly.lock`, a declared pack without an entry, or a tag in
+  `mockly.yaml` that differs from the locked `tag` fails the start:
 
     ```
     Error: pack: mockly.lock is missing (run `mockly start` once to create it, then commit it)
-    Error: pack: mockly.yaml tag for localhost:5055/payments-team/payments-api is "^1.0.0" but mockly.lock pins ""
+    Error: pack: mockly.lock is empty: it pins none of the 1 pack(s) mockly.yaml declares (run `mockly fetch` to fill it in, then commit it)
+    Error: pack: mockly.yaml tag for localhost:5055/payments-team/payments-api is "1.0.0" but mockly.lock pins "^1.0.0"
     ```
 
 - **No version is resolved** — the registry's version list is never consulted,
   so a new release cannot change what runs.
 - **`mockly.lock` is never written.**
-- **Cached packs are re-verified.** Every file of a cached pack is re-hashed
-  against the pack's own checksum file (`CHECKSUMS.sha256`, kept in the cache
-  directory); a changed, added or removed file fails the start:
+- **Every pack is verified against the lock, cached ones included.** The
+  cached tarball must still have the digest the lock pins, and the files
+  extracted from it must be exactly its content — a changed, added or removed
+  file fails the start:
 
     ```
-    Error: pack: localhost:5055/payments-team/payments-api:1.3.0: the cached copy in /home/dev/.cache/mockly/packs/e11531b6… no longer matches what was downloaded (pack: checksum mismatch for "fixtures/payment.json"); run `mockly cache clean` to fetch it again
+    Error: pack: localhost:5055/payments-team/payments-api:1.0.0: the cached copy in /home/dev/.cache/mockly/packs/5052339433902ea67b222885a79f51b6c3018195bef0eeb2fb0ec180ce7d51ab is not what mockly.lock pins as sha256-5052339433902ea67b222885a79f51b6c3018195bef0eeb2fb0ec180ce7d51ab (cached files: "fixtures/payment.json" does not match the tarball); it was modified after it was downloaded — run `mockly cache clean` to fetch it again
     ```
 
   Without the flag, the same edited cache entry is served as is.
+- **Packs are served from private copies.** Each pack is extracted, in the
+  same pass that checks its digest, into a directory of its own under
+  `<cache>/snapshots/` that only your user can read, and loaded from there,
+  so nothing that changes the shared cache afterwards reaches a running
+  instance. The copies are kept until Mockly shuts down; under `--watch`, a
+  config that a reload replaced keeps its copies for one more minute, for
+  requests still reading its files. On shutdown Mockly waits up to 10 seconds
+  for the servers to stop before it removes them. Copies left by a process
+  that crashed are removed by the next frozen start.
+
+`mockly config validate --frozen-lockfile` holds the packs to the same rules,
+offline: where a frozen start would download a pack missing from the cache,
+validation fails and says to run `mockly fetch`.
 
 What it does **not** do:
 
@@ -518,18 +725,12 @@ What it does **not** do:
   and `integrity`). A cold CI runner needs network access and, for a private
   registry, a token. Pre-warm the cache (`mockly fetch`, or a restored CI
   cache) if the run must not touch the network.
-- **It does not re-check the tarball digest of a cached pack.** The tarball is
-  not kept; the checksum file was verified against the lock's digest when the
-  pack was stored. A change that rewrites both a file *and* its line in
-  `CHECKSUMS.sha256` is not detected, and the cache's own `manifest.json` /
-  `info.json` copies are not covered.
 - **It does not notice extra lock entries.** Entries for packs that are no
   longer declared are ignored, not reported.
-- **It does not change `--watch` reloads**, which never resolve, download or
-  write the lock in any mode.
+- **It does not look at `allow:`**, which the lock does not record.
 - It does nothing at all for a config with no `packs:`.
 
-The flag exists on `mockly start` only; `mockly fetch` has no equivalent.
+With `--watch`, every reload is held to the lock the same way.
 
 ## Using packs in CI
 
@@ -539,7 +740,7 @@ A typical job:
 # GitHub Actions
 - name: Start Mockly with packs
   env:
-    MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL: ${{ secrets.MOCKLY_REGISTRY_TOKEN }}
+    MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL: ${{ secrets.MOCKLY_REGISTRY_TOKEN }}
     MOCKLY_CACHE_DIR: ${{ runner.temp }}/mockly-cache
   run: |
     mockly start --frozen-lockfile &
@@ -560,48 +761,44 @@ environment variable named after the registry host instead of running
 needs no home directory.
 
 The name is `MOCKLY_REGISTRY_TOKEN_` followed by the host, upper-cased, with
-**every character that is not a letter or digit replaced by `_`** (a trailing
+`.` written as `_`, `-` as `__` and the `:` before a port as `___` (a trailing
 dot on the hostname is dropped first):
 
 | Host in the reference | Variable |
 |---|---|
-| `mockly-packs.dever.dk` | `MOCKLY_REGISTRY_TOKEN_MOCKLY_PACKS_DEVER_DK` |
-| `mockly-registry.acme.internal:5000` | `MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL_5000` |
-| `localhost:5055` | `MOCKLY_REGISTRY_TOKEN_LOCALHOST_5055` |
+| `mockly-packs.dever.dk` (the default registry) | `MOCKLY_REGISTRY_TOKEN_MOCKLY__PACKS_DEVER_DK` |
+| `mockly-registry.acme.internal:5000` | `MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL___5000` |
+| `localhost:5055` | `MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055` |
+
+Two different hosts never share a variable — `packs.acme.com` is
+`MOCKLY_REGISTRY_TOKEN_PACKS_ACME_COM` and `packs-acme.com` is
+`MOCKLY_REGISTRY_TOKEN_PACKS__ACME_COM` — so a token set for one registry is
+never sent to a look-alike. Letter case, a trailing dot and leading zeros of
+a port don't make a different variable. `mockly auth status` prints the exact
+name for each host, and lists a `MOCKLY_REGISTRY_TOKEN_*` variable that
+stands for no valid host as one that Mockly ignores.
 
 When a registry answers 401, the error names the variable to set:
 
 ```
-Error: pack: http://localhost:5056/v1/packs/payments-team/payments-api/index.json: 401 this registry is private; a token is required — localhost:5056 requires authentication; run `mockly auth login localhost:5056` or set MOCKLY_REGISTRY_TOKEN_LOCALHOST_5056
+Error: pack: http://localhost:5056/v1/packs/payments-team/payments-api/index.json: 401 this registry is private; a token is required — localhost:5056 requires authentication; run `mockly auth login localhost:5056` or set MOCKLY_REGISTRY_TOKEN_LOCALHOST___5056
 ```
-
-**One variable must not stand for two hosts.** Because `.`, `-` and `:` all
-become `_`, different hosts can share a name — `packs.acme.com` and
-`packs-acme.com`, for instance. If such a variable is set and the project
-(its declared packs plus the default registry host) involves both hosts,
-Mockly refuses to send the token to either, before making any request:
-
-```
-Error: pack: refusing to send a registry token: MOCKLY_REGISTRY_TOKEN_PACKS_ACME_COM is set but stands for packs-acme.com and packs.acme.com — unset it and use `mockly auth login <host>` for the registry it is meant for
-```
-
-The default registry host is always part of that check, so
-`MOCKLY_REGISTRY_TOKEN_MOCKLY_PACKS_DEVER_DK` is refused in any project that
-also references a look-alike such as `mockly.packs.dever.dk`. The way out is a
-stored session ([`mockly auth login`](authoring-packs.md#mockly-auth)), which
-is keyed by the exact host.
 
 ### Read-only mounts
 
 `mockly start` writes in two places: `mockly.lock` (only when it changed) and
-the cache.
+the cache — with `--frozen-lockfile` always the cache, for its
+[private copies](#-frozen-lockfile).
 
 - **Config directory mounted read-only** (a ConfigMap, a `:ro` bind mount):
   works as long as the committed `mockly.lock` is up to date — it is then not
   rewritten. If it is missing or stale, a plain `mockly start` fails with
   `pack: writing mockly.lock: … permission denied`; `--frozen-lockfile` fails
   earlier with the drift message instead.
-- **Read-only root filesystem**: point `MOCKLY_CACHE_DIR` at a writable volume
-  (or a pre-populated one — a fully cached, locked project writes nothing).
+- **Read-only root filesystem**: point `MOCKLY_CACHE_DIR` at a writable volume.
+  A plain `mockly start` of a fully cached, locked project writes nothing, so
+  a pre-populated read-only cache works for it; `--frozen-lockfile` needs the
+  cache writable, and otherwise fails with `making a private copy of the pack
+  … mkdir …/snapshots: permission denied`.
 - **No home directory**: set `MOCKLY_CACHE_DIR`. Tokens from the environment
   work without one; a missing session store is simply "no session".

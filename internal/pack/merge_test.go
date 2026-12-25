@@ -81,8 +81,11 @@ func TestMergePrecedence(t *testing.T) {
 	if _, ok := m["b-only"]; !ok || len(local.Protocols.HTTP.Mocks) != 3 {
 		t.Errorf("mocks = %+v", local.Protocols.HTTP.Mocks)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], `"dup"`) || !strings.Contains(warnings[0], "team/a") || !strings.Contains(warnings[0], "team/b") {
-		t.Errorf("warnings = %v, want one naming dup and both packs", warnings)
+	// Every override is reported: the local one and the pack-vs-pack one.
+	if len(warnings) != 2 ||
+		!strings.Contains(warnings[0], `"shared"`) || !strings.Contains(warnings[0], "local config") || !strings.Contains(warnings[0], "team/a") ||
+		!strings.Contains(warnings[1], `"dup"`) || !strings.Contains(warnings[1], "team/a") || !strings.Contains(warnings[1], "team/b") {
+		t.Errorf("warnings = %v, want shared (local over a) and dup (b over a)", warnings)
 	}
 }
 
@@ -191,8 +194,8 @@ func TestMergeGRPCMocksAcrossServices(t *testing.T) {
 	if count["keep"] != 1 || count["shared"] != 1 || count["b1"] != 1 {
 		t.Fatalf("mock counts = %v (each id must appear once)", count)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "shared") {
-		t.Fatalf("warnings = %v", warnings)
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "keep") || !strings.Contains(warnings[1], "shared") {
+		t.Fatalf("warnings = %v, want keep (local over a) and shared (b over a)", warnings)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/pack"
 )
 
@@ -296,5 +297,201 @@ func TestFrozenStartVerifiesCachedPack(t *testing.T) {
 	_, err = f.start(pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
 		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	}
+}
+
+// testHTTP renders a protocols.http section with the given mocks, each
+// written as "id METHOD /path" (answering with its id as the body).
+func testHTTP(port string, mocks ...string) string {
+	y := "protocols:\n  http:\n    enabled: true\n    port: " + port + "\n    mocks:\n"
+	for _, m := range mocks {
+		f := strings.Fields(m)
+		y += "      - id: " + f[0] + "\n        request: {method: " + f[1] + ", path: \"" + f[2] + "\"}\n        response: {status: 200, body: " + f[0] + "}\n"
+	}
+	return y
+}
+
+// servedBy returns the id of the mock that answers a request on the HTTP
+// listener bound to port, or "" if none does.
+func servedBy(t *testing.T, cfg *config.Config, port int, method, path string) string {
+	t.Helper()
+	h := cfg.Protocols.HTTP
+	listener, found := "", h.Port == port
+	for _, l := range h.Listeners {
+		if l.Port == port {
+			listener, found = l.Name, true
+		}
+	}
+	if !found {
+		t.Fatalf("nothing listens on port %d: %+v", port, h.Listeners)
+	}
+	var mocks []config.HTTPMock
+	for _, m := range h.Mocks {
+		if m.Listener == listener {
+			mocks = append(mocks, m)
+		}
+	}
+	res, _ := engine.HTTPMatch(mocks, method, path, nil, nil, "", nil)
+	return res.MockID
+}
+
+// TestStartLocalMockOverridesPackMock is the regression test for the
+// documented "local wins on id" failing at startup: the override shares the
+// pack mock's path and port, which the conflict pre-check rejected before
+// the merge ever saw the ids.
+func TestStartLocalMockOverridesPackMock(t *testing.T) {
+	f := newPackFixture(t, testHTTP("8080", "pay GET /pay", "mine GET /mine")+"packs:\n  - ref: HOST/team/payments:1.0.0\n")
+	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("8080", "pay GET /pay", "pay-create POST /pay"), "body: pay\n", "body: from-pack\n"))
+	cfg := f.mustStart(pack.InstallOptions{})
+
+	if got := servedBy(t, cfg, 8080, "GET", "/pay"); got != "pay" {
+		t.Fatalf("GET /pay served by %q", got)
+	}
+	for _, m := range cfg.Protocols.HTTP.Mocks {
+		if m.ID == "pay" && m.Response.Body.Literal != "pay" {
+			t.Fatalf("pay answers %q: the pack's definition won", m.Response.Body.Literal)
+		}
+	}
+	if got := servedBy(t, cfg, 8080, "POST", "/pay"); got != "pay-create" {
+		t.Fatalf("POST /pay served by %q, want the pack's other mock on that path", got)
+	}
+	if len(cfg.Protocols.HTTP.Mocks) != 3 {
+		t.Fatalf("mocks = %+v", cfg.Protocols.HTTP.Mocks)
+	}
+	if errs := config.Validate(cfg); len(errs) > 0 {
+		t.Fatalf("merged config invalid: %v", errs)
+	}
+}
+
+// TestStartRejectsTwoMocksOnOnePath: the override rule must not hide a real
+// conflict — different mocks from different sources on one path and port.
+func TestStartRejectsTwoMocksOnOnePath(t *testing.T) {
+	f := newPackFixture(t, testHTTP("8080", "mine GET /pay")+"packs:\n  - ref: HOST/team/payments:1.0.0\n")
+	f.publishConfig("team/payments:1.0.0", testHTTP("8080", "theirs POST /pay"))
+
+	for name, run := range map[string]func() error{
+		"start": func() error { _, err := f.start(pack.InstallOptions{}); return err },
+		"fetch": func() error { return f.run(fetchCmd) },
+	} {
+		err := run()
+		if err == nil || !strings.Contains(err.Error(), "/pay") || !strings.Contains(err.Error(), "team/payments:1.0.0") || !strings.Contains(err.Error(), "local config") {
+			t.Fatalf("%s: err = %v, want a /pay conflict between the local config and the pack", name, err)
+		}
+		if _, err := os.Stat(f.lockPath); !os.IsNotExist(err) {
+			t.Fatalf("%s: a rejected pack was locked (stat err = %v)", name, err)
+		}
+	}
+
+	// path_prefix resolves it.
+	writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"    path_prefix: /payments\n")
+	cfg := f.mustStart(pack.InstallOptions{})
+	if servedBy(t, cfg, 8080, "GET", "/pay") != "mine" || servedBy(t, cfg, 8080, "POST", "/payments/pay") != "theirs" {
+		t.Fatalf("mocks = %+v", cfg.Protocols.HTTP.Mocks)
+	}
+}
+
+// TestStartLocalOverrideServedOnPackListener is the regression test for a
+// local override of a mock on a pack's own port ending up on the local
+// default port, leaving the pack's port without that route.
+func TestStartLocalOverrideServedOnPackListener(t *testing.T) {
+	f := newPackFixture(t, testHTTP("8080", "pay GET /pay", "mine GET /mine")+"packs:\n  - ref: HOST/team/payments:1.0.0\n")
+	f.publishConfig("team/payments:1.0.0", strings.ReplaceAll(testHTTP("9000", "pay GET /pay", "refund GET /refund"), "body: pay\n", "body: from-pack\n"))
+	cfg := f.mustStart(pack.InstallOptions{})
+
+	if got := servedBy(t, cfg, 9000, "GET", "/pay"); got != "pay" {
+		t.Fatalf("GET /pay on the pack's port 9000 served by %q", got)
+	}
+	if got := servedBy(t, cfg, 8080, "GET", "/pay"); got != "" {
+		t.Fatalf("GET /pay on 8080 served by %q, want nothing there", got)
+	}
+	for _, m := range cfg.Protocols.HTTP.Mocks {
+		if m.ID == "pay" && m.Response.Body.Literal != "pay" {
+			t.Fatalf("pay answers %q: the pack's definition won", m.Response.Body.Literal)
+		}
+	}
+	if servedBy(t, cfg, 9000, "GET", "/refund") != "refund" || servedBy(t, cfg, 8080, "GET", "/mine") != "mine" {
+		t.Fatalf("mocks = %+v", cfg.Protocols.HTTP.Mocks)
+	}
+	if errs := config.Validate(cfg); len(errs) > 0 {
+		t.Fatalf("merged config invalid: %v", errs)
+	}
+}
+
+// TestStartPathPrefixMovesRegexAndMatchAllPaths is the regression test for
+// path_prefix breaking or skipping every path that isn't a plain literal.
+func TestStartPathPrefixMovesRegexAndMatchAllPaths(t *testing.T) {
+	f := newPackFixture(t, testHTTP("8080", "mine GET /users/1")+"packs:\n  - ref: HOST/team/users:1.0.0\n    path_prefix: /api\n")
+	f.publishConfig("team/users:1.0.0", testHTTP("8080", `re-path GET re:^/users/\\d+$`, "fallback GET *")+
+		"      - id: path-regex\n        request: {method: POST, path_regex: \"^/users/\\\\d+$\"}\n        response: {status: 200}\n")
+	cfg := f.mustStart(pack.InstallOptions{})
+
+	for request, want := range map[string]string{
+		"GET /users/1":       "mine",
+		"GET /api/users/1":   "re-path",
+		"POST /api/users/1":  "path-regex",
+		"GET /api/whatever":  "fallback",
+		"POST /users/1":      "",
+		"GET /users/2":       "",
+		"GET /whatever":      "",
+		"POST /v1/api/users": "",
+	} {
+		method, path, _ := strings.Cut(request, " ")
+		if got := servedBy(t, cfg, 8080, method, path); got != want {
+			t.Errorf("%s served by %q, want %q", request, got, want)
+		}
+	}
+}
+
+// TestStartGraphQLPrefixCannotSplitTheEndpoint is the regression test for a
+// path_prefix that only silenced the conflict check for GraphQL: both mock
+// sets were then served on the local path. It is now refused, before
+// anything is downloaded.
+func TestStartGraphQLPrefixCannotSplitTheEndpoint(t *testing.T) {
+	gql := func(id string) string {
+		return "protocols:\n  graphql:\n    enabled: true\n    port: 4000\n    mocks:\n      - {id: " + id + ", operation_type: query, operation_name: " + id + "}\n"
+	}
+	f := newPackFixture(t, gql("mine")+"packs:\n  - ref: HOST/team/gql:1.0.0\n    path_prefix: /api\n")
+	f.publishConfig("team/gql:1.0.0", gql("theirs"))
+	_, err := f.start(pack.InstallOptions{})
+	if err == nil || !strings.Contains(err.Error(), "team/gql:1.0.0") || !strings.Contains(err.Error(), "/api/graphql") || !strings.Contains(err.Error(), "port 4000") {
+		t.Fatalf("err = %v, want the pack's GraphQL endpoint reported as not remappable on port 4000", err)
+	}
+	if n := cachedPacks(t); n != 0 {
+		t.Fatalf("%d pack(s) downloaded before the pre-check failed", n)
+	}
+
+	// Without the prefix the two share the endpoint.
+	writeTestFile(t, f.cfgPath, strings.ReplaceAll(readFile(t, f.cfgPath), "    path_prefix: /api\n", ""))
+	cfg := f.mustStart(pack.InstallOptions{})
+	if g := cfg.Protocols.GraphQL; g.Path != "/graphql" || len(g.Mocks) != 2 {
+		t.Fatalf("graphql = %+v", g)
+	}
+}
+
+// TestStartBlamesThePackForItsDefects: what is wrong with a pack is reported
+// against the pack, not as a validation error in the user's mockly.yaml.
+func TestStartBlamesThePackForItsDefects(t *testing.T) {
+	onAdmin := "      - id: m\n        listener: admin\n        request: {method: GET, path: /x}\n        response: {status: 200}\n"
+	for name, tc := range map[string]struct{ local, packYAML, want string }{
+		"undeclared listener": {"", "protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n" + onAdmin, `listener "admin"`},
+		// ... which must not bind to a local listener of that name either.
+		"listener only the local config declares": {
+			"protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: admin, port: 8081}\n",
+			"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n" + onAdmin, `listener "admin"`,
+		},
+		"duplicate ids": {"", testHTTP("8080", "dup GET /a", "dup GET /b"), "dup"},
+		"tls on a port the local config serves without": {
+			testHTTP("8080", "mine GET /mine"),
+			strings.Replace(testHTTP("8080", "theirs GET /theirs"), "    mocks:", "    tls: {enabled: true}\n    mocks:", 1), "TLS",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPackFixture(t, tc.local+"packs:\n  - ref: HOST/team/bad:1.0.0\n")
+			f.publishConfig("team/bad:1.0.0", tc.packYAML)
+			_, err := f.start(pack.InstallOptions{})
+			if err == nil || !strings.Contains(err.Error(), "team/bad:1.0.0") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one naming the pack and %q", err, tc.want)
+			}
+		})
 	}
 }

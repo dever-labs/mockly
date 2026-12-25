@@ -45,7 +45,8 @@ type InstallOptions struct {
 	// against. Ignored when SkipConflictCheck is set.
 	Local Footprint
 	// SkipConflictCheck skips the footprint pre-check — for ad-hoc
-	// `mockly fetch <ref>`, whose pack isn't merged into any config.
+	// `mockly fetch <ref>`, whose pack isn't merged into any config. The
+	// pre-check covers ports only; MergePacks checks paths, on loaded packs.
 	SkipConflictCheck bool
 	// Offline fails instead of touching the network: every pack must already
 	// be pinned in the lock and present in the cache. Used when a running
@@ -84,8 +85,8 @@ type resolved struct {
 //     resolve the tag via index.json; then take the footprint from the cached
 //     pack if present, else fetch the tiny manifest.json and verify it
 //     against manifest_integrity when the lock pins one;
-//  2. footprint conflict pre-check across local config + all packs, in
-//     declaration order;
+//  2. footprint conflict pre-check (ports) across local config + all packs,
+//     in declaration order;
 //  3. per uncached pack, concurrently: fetch pack.tar.gz, verify its digest
 //     against the lock / manifest, validate it, require the manifest bundled
 //     inside to be the one the registry served (so the footprint that was

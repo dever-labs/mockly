@@ -293,6 +293,9 @@ func (p *packProject) fetchAndSave(ctx context.Context, args []string, adhoc []p
 	if err != nil {
 		return err
 	}
+	if err := p.mergePacks(installed); err != nil {
+		return err
+	}
 
 	// mockly.yaml before mockly.lock: if the second write fails, a declared
 	// pack whose lock entry is stale or missing is simply resolved on the
@@ -327,15 +330,43 @@ func (p *packProject) resolve(ctx context.Context, specs []pack.Spec, opts pack.
 	return in.Install(ctx, specs, p.lock.Clone(), opts)
 }
 
-// install runs the installer and persists the updated lock. Frozen and
-// offline runs never write it: they only ever verify what's pinned. Nor does
-// a run that changed nothing: an up-to-date mockly.lock is left untouched
-// (mtime, comments and all), so `mockly start` works from a read-only
-// directory. A lock that did change and can't be written is an error.
+// mergePacks loads the installed packs (sandboxed) and merges them into
+// p.cfg under the local-wins / later-pack-wins rules, printing the merge's
+// warnings to stderr. It is also the second half of the conflict check: the
+// installer's pre-check only sees ports, and it takes the loaded mocks and
+// their ids to tell two sources fighting over a path from an override.
+func (p *packProject) mergePacks(installed []pack.Installed) error {
+	packCfgs, warnings, err := pack.LoadInstalled(installed)
+	if err != nil {
+		return err
+	}
+	mergeWarnings, err := pack.MergePacks(p.cfg, packCfgs)
+	if err != nil {
+		return err
+	}
+	for _, w := range append(warnings, mergeWarnings...) {
+		fmt.Fprintln(os.Stderr, "warn:", w)
+	}
+	return nil
+}
+
+// install runs the installer, merges the packs into p.cfg (unless
+// opts.SkipConflictCheck says they aren't part of this config) and persists
+// the updated lock — in that order, so a conflict leaves the lock alone.
+// Frozen and offline runs never write it: they only ever verify what's
+// pinned. Nor does a run that changed nothing: an up-to-date mockly.lock is
+// left untouched (mtime, comments and all), so `mockly start` works from a
+// read-only directory. A lock that did change and can't be written is an
+// error.
 func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, error) {
 	installed, lock, err := p.resolve(ctx, specs, opts)
 	if err != nil {
 		return nil, err
+	}
+	if !opts.SkipConflictCheck {
+		if err := p.mergePacks(installed); err != nil {
+			return nil, err
+		}
 	}
 	if opts.Mode != pack.ModeFrozen && !opts.Offline && !lock.Equal(p.lock) {
 		if err := lock.Save(p.lockPath); err != nil {
@@ -348,8 +379,8 @@ func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.
 
 // loadEffectiveConfig loads the config at path and merges in every pack its
 // packs: list declares — installing whatever is missing (per opts), loading
-// each pack sandboxed, and applying the local-wins / later-pack-wins merge.
-// Warnings go to stderr. A config without packs: is returned as loaded,
+// each pack sandboxed, and applying the local-wins / later-pack-wins merge
+// (see packProject.install). Warnings go to stderr. A config without packs: is returned as loaded,
 // without mockly.lock ever being read.
 //
 // The --ui-port/--api-port overrides are applied here, before anything else
@@ -373,20 +404,8 @@ func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOpti
 		return nil, err
 	}
 	opts.Local = localFootprint(proj.cfg)
-	installed, err := proj.install(ctx, proj.specs, opts)
-	if err != nil {
+	if _, err := proj.install(ctx, proj.specs, opts); err != nil {
 		return nil, err
-	}
-	packCfgs, warnings, err := pack.LoadInstalled(installed)
-	if err != nil {
-		return nil, err
-	}
-	mergeWarnings, err := pack.MergePacks(proj.cfg, packCfgs)
-	if err != nil {
-		return nil, err
-	}
-	for _, w := range append(warnings, mergeWarnings...) {
-		fmt.Fprintln(os.Stderr, "warn:", w)
 	}
 	return proj.cfg, nil
 }

@@ -339,21 +339,23 @@ func TestConflictPreCheckRunsBeforeAnyTarballDownload(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	reg := newTestRegistry(t)
 	reg.publish("team/a:1.0.0", "a", 8080)
-	reg.publish("team/b:1.0.0", "b", 8080) // same port + same /hello path
+	reg.publish("team/b:1.0.0", "b", 8080)
+	local := pack.Footprint{"grpc": {{Port: 8080}}} // the port both packs want for HTTP
 
 	sp := specs(reg.ref("team/a:1.0.0"), reg.ref("team/b:1.0.0"))
-	_, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
-	if err == nil || !strings.Contains(err.Error(), "/hello") {
-		t.Fatalf("err = %v, want a /hello conflict", err)
+	_, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
+	if err == nil || !strings.Contains(err.Error(), "port 8080") {
+		t.Fatalf("err = %v, want a port 8080 conflict", err)
 	}
 	if n := reg.count(pack.TarballName); n != 0 {
 		t.Fatalf("%d tarball(s) downloaded before the conflict pre-check failed", n)
 	}
 
-	// path_prefix on the second pack resolves it.
-	sp[1].PathPrefix = "/b"
-	if _, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{}); err != nil {
-		t.Fatalf("with path_prefix: %v", err)
+	// port_offset on both packs resolves it. That they then share a port and
+	// a path is not for the pre-check to judge: see MergePacks.
+	sp[0].PortOffset, sp[1].PortOffset = 100, 100
+	if _, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local}); err != nil {
+		t.Fatalf("with port_offset: %v", err)
 	}
 }
 

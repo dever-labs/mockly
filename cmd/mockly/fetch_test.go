@@ -173,11 +173,14 @@ func newPackFixture(t *testing.T, config string) *packFixture {
 }
 
 // publish publishes namespace/name:tag as a pack with one HTTP mock for path
-// on port 8080.
+// on port 8080. The mock's id is the pack's name ("team/api" -> "team-api"),
+// so two packs' mocks are different mocks, not overrides of one another.
 func (f *packFixture) publish(nameTag, path string) {
 	f.t.Helper()
+	name, _, _ := strings.Cut(nameTag, ":")
 	f.publishConfig(nameTag, fmt.Sprintf(
-		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: m\n        request: {method: GET, path: %s}\n        response: {status: 200, body: %q}\n", path, nameTag))
+		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: %s\n        request: {method: GET, path: %s}\n        response: {status: 200, body: %q}\n",
+		strings.ReplaceAll(name, "/", "-"), path, nameTag))
 }
 
 // publishConfig publishes namespace/name:tag as a pack whose entrypoint is

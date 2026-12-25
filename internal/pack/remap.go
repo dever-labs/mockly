@@ -67,7 +67,7 @@ func applyRemaps(cfg *config.Config, spec Spec, label string) error {
 	if p.GraphQL != nil {
 		path := p.GraphQL.Path
 		if path == "" {
-			path = "/graphql"
+			path = defaultGraphQLPath
 		}
 		p.GraphQL.Path = pre + path
 	}

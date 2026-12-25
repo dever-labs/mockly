@@ -2,8 +2,9 @@ package pack
 
 // Unexported helpers the external tests exercise directly.
 var (
-	PrefixPath  = prefixPath
-	PrefixRegex = prefixRegex
+	ProtocolShapeError = protocolShapeError
+	PrefixPath         = prefixPath
+	PrefixRegex        = prefixRegex
 )
 
 // ReadArchiveWithLimits is ReadArchive with test-sized limits, so the size and

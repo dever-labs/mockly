@@ -35,6 +35,7 @@ Testing against real third-party services — payment gateways, auth providers, 
 | **PATCH mocks** | Change only specific response fields at runtime without replacing the whole mock |
 | **Preset configs** | Drop-in YAML for Keycloak, Authelia, OAuth2, GitHub, Stripe, OpenAI, Slack, Twilio, SendGrid, Anthropic, Resend, PagerDuty, AWS S3, NTLM, Nets/Nexi |
 | **Spec-driven generation** | `mockly generate <spec>` turns an OpenAPI, AsyncAPI, or Protobuf spec into a ready-to-run config |
+| **Mock packs** | Versioned, shareable bundles of mocks: publish once, pull in by reference (`packs:`), pinned by digest in `mockly.lock` — with a self-hostable registry built into the binary |
 | **Web UI + Management API** | Served from the binary itself — 60+ REST endpoints covering every protocol, scenario, fault, state, log, and webhook |
 | **Observability** | Opt-in Prometheus `/metrics` endpoint |
 | **CI-friendly** | Zero dependencies, single binary, YAML config, Docker image |
@@ -54,6 +55,27 @@ Open `http://localhost:9091` for the web UI, or call the management API at the s
 
 **→ [Full quickstart](docs/getting-started/quickstart.md) · [Configuration guide](docs/getting-started/configuration.md)**
 
+## Mock packs
+
+A mock pack is a versioned bundle of Mockly config that one team publishes and others pull in by reference — like a container image for mocks. Packs are pinned by sha256 in a committed `mockly.lock`, cached locally, and merged into your own config at startup (your mocks win on an id collision).
+
+```yaml
+# mockly.yaml
+packs:
+  - ref: mockly-registry.acme.internal/payments-team/payments-api:^2.3.0
+```
+
+```sh
+mockly start --frozen-lockfile                    # consume: resolve, verify, merge, serve
+mockly new ./payments-api                         # author: scaffold a pack ...
+mockly publish ./payments-api -t mockly-registry.acme.internal/payments-team/payments-api:2.3.0
+mockly registry serve --config registry.yaml      # operate: run your own registry
+```
+
+The registry is a single-process HTTP server over a directory of files, with token-scoped publishing, an optional pull-through mirror mode, Prometheus metrics, and a Helm chart (`oci://ghcr.io/dever-labs/charts/mockly-registry`).
+
+**→ [Using packs](docs/packs/using-packs.md) · [Authoring packs](docs/packs/authoring-packs.md) · [Running a registry](docs/registry/index.md)**
+
 ## Documentation
 
 | Topic | Link |
@@ -62,6 +84,8 @@ Open `http://localhost:9091` for the web UI, or call the management API at the s
 | All 20 protocols (HTTP, gRPC, GraphQL, Kafka, SNMP, ...) | [docs/protocols/](docs/protocols/) |
 | Component testing, scenarios, fault injection | [docs/testing/](docs/testing/) |
 | Preset configs | [docs/presets.md](docs/presets.md) |
+| Mock packs: using, authoring, publishing | [docs/packs/](docs/packs/) |
+| Pack registry: running, configuring, deploying, mirroring | [docs/registry/](docs/registry/) |
 | CLI & Management API reference | [docs/reference/](docs/reference/) |
 | Client libraries (Go, Node, Java, Kotlin, .NET, Python, PHP, Rust) | [docs/clients/](docs/clients/) |
 | CI integration (GitHub Actions, GitLab CI, Docker) | [docs/ci-integration.md](docs/ci-integration.md) |

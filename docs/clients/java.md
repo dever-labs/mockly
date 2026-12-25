@@ -182,6 +182,20 @@ System.out.println(updatedState.get("retry-count"));
 server.deleteState("retry-count");
 ```
 
+#### Mocks from a pack
+
+A mock from a [mock pack](../packs/using-packs.md) is addressed by its id together with the pack's `host/namespace/name` (without a version), which the client sends as the [management API](../reference/management-api.md#call-verification-http)'s `?pack=`. Leave the pack out and the call addresses the local config's mock, as before; log entries carry `matched_source`, the pack the matched mock came from.
+
+```java
+String pack = "registry.example.com/acme/payments";
+CallSummary summary = server.getCalls("get-orders", pack);
+server.waitForCalls("get-orders", 1, Duration.ofSeconds(5), pack);
+server.clearCalls("get-orders", pack);
+List<CallEntry> logs = server.getLogs("get-orders", pack); // logs.get(0).getMatchedSource()
+```
+
+The overloads taking a pack exist on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs` and `getLogsCount`, in the driver and in `MocklyContainer`; a `null` pack means the local mock.
+
 ### Logs
 
 ```java

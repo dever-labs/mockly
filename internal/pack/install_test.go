@@ -133,7 +133,35 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-func installer() *pack.Installer { return &pack.Installer{Client: pack.NewClient()} }
+// installer returns an Installer that is closed when the test ends: a
+// frozen install holds its snapshot's lock file open until Close, and on
+// Windows an open file can't be deleted, so the test's TempDir cleanup
+// fails without it.
+//
+// After Close, no snapshot lock may still be held: that is what Windows
+// checks (by failing the cleanup), and what this checks everywhere.
+func installer(t testing.TB) *pack.Installer {
+	in := &pack.Installer{Client: pack.NewClient()}
+	root, rootErr := pack.SnapshotsRoot()
+	t.Cleanup(func() {
+		if err := in.Close(); err != nil {
+			t.Errorf("closing the installer: %v", err)
+		}
+		if rootErr != nil {
+			return
+		}
+		locks, _ := filepath.Glob(filepath.Join(root, "*.lock"))
+		for _, path := range locks {
+			l, err := pack.TryLockFile(path)
+			if err != nil {
+				t.Errorf("%s is still held after the installer was closed: %v", path, err)
+				continue
+			}
+			_ = l.Unlock()
+		}
+	})
+	return in
+}
 
 func specs(refs ...pack.Reference) []pack.Spec {
 	out := make([]pack.Spec, len(refs))
@@ -159,7 +187,7 @@ func TestInstallResolvesRangeAndWritesLock(t *testing.T) {
 	reg.publish("team/api:1.2.0", "v1.2.0", 8080)
 	reg.publish("team/api:2.0.0", "v2.0.0", 8080)
 
-	got, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
+	got, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +212,7 @@ func TestInstallWithLockAndCacheIsOffline(t *testing.T) {
 	reg.publish("team/api:1.0.0", "v1", 8080)
 	sp := specs(reg.ref("team/api:^1.0.0"))
 
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +220,7 @@ func TestInstallWithLockAndCacheIsOffline(t *testing.T) {
 	reg.srv.Close() // registry gone: must not be needed
 
 	for _, mode := range []pack.Mode{pack.ModeLocked, pack.ModeFrozen} {
-		got, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
+		got, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
 		if err != nil {
 			t.Fatalf("mode %d: %v", mode, err)
 		}
@@ -208,13 +236,13 @@ func TestLockedModeNeverReResolvesButUpdateDoes(t *testing.T) {
 	reg.publish("team/api:1.0.0", "v1.0.0", 8080)
 	sp := specs(reg.ref("team/api:^1.0.0"))
 
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg.publish("team/api:1.5.0", "v1.5.0", 8080)
 
-	got, lock, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{})
+	got, lock, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +250,7 @@ func TestLockedModeNeverReResolvesButUpdateDoes(t *testing.T) {
 		t.Fatalf("locked mode re-resolved to %s", got[0].Entry.ResolvedTag)
 	}
 
-	got, lock, err = installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
+	got, lock, err = installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,14 +265,14 @@ func TestUpdateOnlyNamedPacks(t *testing.T) {
 	reg.publish("team/a:1.0.0", "a1", 8080)
 	reg.publish("team/b:1.0.0", "b1", 8081)
 	sp := specs(reg.ref("team/a:^1.0.0"), reg.ref("team/b:^1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg.publish("team/a:1.1.0", "a2", 8080)
 	reg.publish("team/b:1.1.0", "b2", 8081)
 
-	got, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{
+	got, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{
 		Mode: pack.ModeUpdate, Update: map[string]bool{reg.host + "/team/a": true},
 	})
 	if err != nil {
@@ -260,11 +288,11 @@ func TestEditedTagIsReResolvedInLockedMode(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
 	reg.publish("team/api:2.0.0", "v2", 8080)
-	_, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _, err := installer().Install(context.Background(), specs(reg.ref("team/api:^2.0.0")), lock, pack.InstallOptions{})
+	got, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^2.0.0")), lock, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,16 +306,16 @@ func TestFrozenRequiresLockAndNoDrift(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
 
-	_, _, err := installer().Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{Mode: pack.ModeFrozen})
+	_, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("missing lock: err = %v", err)
 	}
 
-	_, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = installer().Install(context.Background(), specs(reg.ref("team/api:~1.0.0")), lock, pack.InstallOptions{Mode: pack.ModeFrozen})
+	_, _, err = installer(t).Install(context.Background(), specs(reg.ref("team/api:~1.0.0")), lock, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err == nil || !strings.Contains(err.Error(), "pins") {
 		t.Fatalf("drift: err = %v", err)
 	}
@@ -299,14 +327,14 @@ func TestFrozenFetchesMissingCacheAndVerifiesManifest(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
 	sp := specs(reg.ref("team/api:1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Fresh CI machine: empty cache, committed lock.
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
-	if _, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
+	if _, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -318,7 +346,7 @@ func TestFrozenFetchesMissingCacheAndVerifiesManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, mpath, strings.Replace(string(data), "8080", "8181", 1))
-	_, _, err = installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
+	_, _, err = installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err == nil || !strings.Contains(err.Error(), "changed on the registry") || !strings.Contains(err.Error(), "manifest.json") {
 		t.Fatalf("tampered manifest: err = %v", err)
 	}
@@ -336,7 +364,7 @@ func TestTamperedTarballIsRejectedAndNotCached(t *testing.T) {
 	data[len(data)-1] ^= 0xff
 	writeFile(t, tpath, string(data))
 
-	_, _, err = installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	_, _, err = installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
 	if err == nil || !strings.Contains(err.Error(), "integrity mismatch") {
 		t.Fatalf("err = %v", err)
 	}
@@ -355,7 +383,7 @@ func TestConflictPreCheckRunsBeforeAnyTarballDownload(t *testing.T) {
 	local := pack.Footprint{"grpc": {{Port: 8080}}} // the port both packs want for HTTP
 
 	sp := specs(reg.ref("team/a:1.0.0"), reg.ref("team/b:1.0.0"))
-	_, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
+	_, _, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
 	if err == nil || !strings.Contains(err.Error(), "port 8080") {
 		t.Fatalf("err = %v, want a port 8080 conflict", err)
 	}
@@ -366,7 +394,7 @@ func TestConflictPreCheckRunsBeforeAnyTarballDownload(t *testing.T) {
 	// port_offset on both packs resolves it. That they then share a port and
 	// a path is not for the pre-check to judge: see MergePacks.
 	sp[0].PortOffset, sp[1].PortOffset = 100, 100
-	if _, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local}); err != nil {
+	if _, _, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{Local: local}); err != nil {
 		t.Fatalf("with port_offset: %v", err)
 	}
 }
@@ -376,11 +404,11 @@ func TestConflictWithLocalFootprint(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/a:1.0.0", "a", 8080)
 	local := pack.Footprint{"grpc": {{Port: 8080}}}
-	_, _, err := installer().Install(context.Background(), specs(reg.ref("team/a:1.0.0")), nil, pack.InstallOptions{Local: local})
+	_, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/a:1.0.0")), nil, pack.InstallOptions{Local: local})
 	if err == nil || !strings.Contains(err.Error(), "port 8080") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, _, err := installer().Install(context.Background(), specs(reg.ref("team/a:1.0.0")), nil,
+	if _, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/a:1.0.0")), nil,
 		pack.InstallOptions{Local: local, SkipConflictCheck: true}); err != nil {
 		t.Fatalf("SkipConflictCheck: %v", err)
 	}
@@ -390,13 +418,13 @@ func TestNotFoundAndAuthErrors(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	reg := newTestRegistry(t)
 
-	_, _, err := installer().Install(context.Background(), specs(reg.ref("team/nope:^1.0.0")), nil, pack.InstallOptions{})
+	_, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/nope:^1.0.0")), nil, pack.InstallOptions{})
 	if !errors.Is(err, pack.ErrNotFound) {
 		t.Fatalf("missing pack: err = %v, want ErrNotFound", err)
 	}
 
 	reg.status = http.StatusUnauthorized
-	_, _, err = installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	_, _, err = installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
 	if err == nil || !strings.Contains(err.Error(), pack.TokenEnvVar(reg.host)) {
 		t.Fatalf("401: err = %v, want a hint naming %s", err, pack.TokenEnvVar(reg.host))
 	}
@@ -407,7 +435,7 @@ func TestTokenFromEnvIsSentAsBearer(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
 	t.Setenv(pack.TokenEnvVar(reg.host), "s3cret")
-	if _, _, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{}); err != nil {
+	if _, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	reg.mu.Lock()
@@ -485,7 +513,7 @@ func TestServedManifestMustMatchBundledManifest(t *testing.T) {
 
 	local := pack.Footprint{"grpc": {{Port: 9090}}} // what the smuggled pack would collide with
 	sp := specs(reg.ref("team/api:1.0.0"))
-	_, _, err = installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
+	_, _, err = installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
 	if err == nil || !strings.Contains(err.Error(), "does not match the manifest inside") || !strings.Contains(err.Error(), "other/evil:9.9.9") {
 		t.Fatalf("err = %v, want a served/bundled manifest mismatch naming other/evil:9.9.9", err)
 	}
@@ -494,10 +522,10 @@ func TestServedManifestMustMatchBundledManifest(t *testing.T) {
 	}
 
 	// Same tarball already in the cache under its real name: still refused.
-	if _, _, err := installer().Install(context.Background(), specs(reg.ref("other/evil:9.9.9")), nil, pack.InstallOptions{}); err != nil {
+	if _, _, err := installer(t).Install(context.Background(), specs(reg.ref("other/evil:9.9.9")), nil, pack.InstallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = installer().Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
+	_, _, err = installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{Local: local})
 	if err == nil || !strings.Contains(err.Error(), "does not match the manifest inside") {
 		t.Fatalf("warm cache: err = %v, want a served/bundled manifest mismatch", err)
 	}
@@ -508,7 +536,7 @@ func TestServedManifestMustMatchBundledManifest(t *testing.T) {
 		Ref: reg.host + "/team/api", Tag: "1.0.0", ResolvedTag: "1.0.0",
 		Integrity: pack.DigestBytes(evil), ManifestIntegrity: pack.DigestBytes([]byte("x")),
 	})
-	_, _, err = installer().Install(context.Background(), sp, lock, pack.InstallOptions{Local: local})
+	_, _, err = installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Local: local})
 	if err == nil || !strings.Contains(err.Error(), "other/evil:9.9.9") {
 		t.Fatalf("locked + cached: err = %v, want it to name other/evil:9.9.9", err)
 	}
@@ -525,7 +553,7 @@ func TestServedFootprintMustMatchBundledFootprint(t *testing.T) {
 	// Right name and tag, but the served footprint hides the port it binds.
 	reg.serveRaw("team/api:1.0.0", tarball, `{"http":[{"port":8181,"paths":["/hello"]}]}`)
 
-	_, _, err = installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	_, _, err = installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
 	if err == nil || !strings.Contains(err.Error(), "footprint differs") {
 		t.Fatalf("err = %v, want a footprint mismatch", err)
 	}
@@ -552,7 +580,7 @@ func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "original", 8080)
 	sp := specs(reg.ref("team/api:^1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +594,7 @@ func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
 
 	check := func(name string, sp []pack.Spec, opts pack.InstallOptions) {
 		t.Helper()
-		_, _, err := installer().Install(context.Background(), sp, lock, opts)
+		_, _, err := installer(t).Install(context.Background(), sp, lock, opts)
 		if err == nil {
 			t.Fatalf("%s: accepted different content for a locked version", name)
 		}
@@ -595,7 +623,7 @@ func TestChangedContentForLockedVersionIsAnError(t *testing.T) {
 
 	// Moving to a genuinely new version is still fine.
 	reg.publish("team/api:1.1.0", "newer", 8080)
-	got, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
+	got, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
 	if err != nil || got[0].Entry.ResolvedTag != "1.1.0" {
 		t.Fatalf("update to a new version: %+v, %v", got, err)
 	}
@@ -608,13 +636,13 @@ func TestNoLockUpdateFetchesWithoutRepinning(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1.0.0", 8080)
 	reg.publish("team/api:1.1.0", "v1.1.0", 8080)
-	_, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pinned := *lock.Find(reg.host + "/team/api")
 
-	got, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.1.0")), lock, pack.InstallOptions{
+	got, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:1.1.0")), lock, pack.InstallOptions{
 		NoLockUpdate: map[string]bool{reg.host + "/team/api": true},
 	})
 	if err != nil {

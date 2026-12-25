@@ -148,7 +148,7 @@ func TestResolveTokenWithoutAHomeDirectory(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
-	if _, _, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{}); err != nil {
+	if _, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{}); err != nil {
 		t.Fatalf("install with no HOME: %v", err)
 	}
 }

@@ -170,7 +170,7 @@ func TestPackOperationsUseBoundedMemory(t *testing.T) {
 	var installed []pack.Installed
 	var lock *pack.LockFile
 	measureMemory(t, "client install", func() {
-		if installed, lock, err = installer().Install(context.Background(), specs(ref), nil, pack.InstallOptions{}); err != nil {
+		if installed, lock, err = installer(t).Install(context.Background(), specs(ref), nil, pack.InstallOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -180,7 +180,7 @@ func TestPackOperationsUseBoundedMemory(t *testing.T) {
 
 	// --frozen-lockfile on a warm cache: the entry is re-verified in full.
 	measureMemory(t, "frozen verify of the cache", func() {
-		if _, _, err := installer().Install(context.Background(), specs(ref), lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
+		if _, _, err := installer(t).Install(context.Background(), specs(ref), lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
 			t.Fatal(err)
 		}
 	})

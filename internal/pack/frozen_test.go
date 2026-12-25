@@ -37,7 +37,7 @@ func frozenFixture(t *testing.T) (reg *testRegistry, sp []pack.Spec, lock *pack.
 	reg = newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "genuine", 8080)
 	sp = specs(reg.ref("team/api:^1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func frozenFixture(t *testing.T) (reg *testRegistry, sp []pack.Spec, lock *pack.
 // now returns a private copy made from the pinned tarball.
 func TestFrozenInstallHandsOutPrivateSnapshots(t *testing.T) {
 	_, sp, lock, cacheEntry := frozenFixture(t)
-	in := installer()
+	in := installer(t)
 	got, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestFrozenInstallHandsOutPrivateSnapshots(t *testing.T) {
 func TestOnlyFrozenInstallsMakeSnapshots(t *testing.T) {
 	_, sp, lock, cacheEntry := frozenFixture(t)
 	for name, mode := range map[string]pack.Mode{"locked": pack.ModeLocked, "update": pack.ModeUpdate} {
-		in := installer()
+		in := installer(t)
 		got, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
 		if err != nil {
 			t.Fatal(err)
@@ -170,7 +170,7 @@ func TestOnlyFrozenInstallsMakeSnapshots(t *testing.T) {
 func TestFrozenSnapshotOfAFreshDownload(t *testing.T) {
 	_, sp, lock, _ := frozenFixture(t)
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir()) // a cold cache
-	in := installer()
+	in := installer(t)
 	defer in.Close() //nolint:errcheck
 	got, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err != nil {
@@ -197,7 +197,7 @@ func TestFrozenSnapshotIsMadeFromThePinnedBytes(t *testing.T) {
 			t.Error(err)
 		}
 	})()
-	in := installer()
+	in := installer(t)
 	defer in.Close() //nolint:errcheck
 	_, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if !swapped {
@@ -232,7 +232,7 @@ func TestSnapshotsOfDeadProcessesAreRemoved(t *testing.T) {
 	}
 	defer held.Unlock() //nolint:errcheck
 
-	in := installer()
+	in := installer(t)
 	defer in.Close() //nolint:errcheck
 	if _, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
 		t.Fatal(err)
@@ -247,13 +247,13 @@ func TestSnapshotsOfDeadProcessesAreRemoved(t *testing.T) {
 		t.Errorf("a snapshot whose lock is held was touched")
 	}
 	// Two Installers at once do not clear each other's.
-	other := installer()
+	other := installer(t)
 	defer other.Close() //nolint:errcheck
 	theirs, _, err := other.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err != nil {
 		t.Fatal(err)
 	}
-	third := installer()
+	third := installer(t)
 	defer third.Close() //nolint:errcheck
 	if _, _, err := third.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestMinVersionIsCheckedOnTheLockedWarmCachePath(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publishPack("team/api:1.0.0", "v1", 8080, "description: needs a new mockly\nmockly_min_version: 2.5.0\n")
 	sp := specs(reg.ref("team/api:1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{}) // a development build: not enforced
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{}) // a development build: not enforced
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestMinVersionIsCheckedOnTheLockedWarmCachePath(t *testing.T) {
 		"frozen, with a conflict":   {Mode: pack.ModeFrozen, Local: conflicting},
 		"locked, no conflict check": {SkipConflictCheck: true},
 	} {
-		in := installer()
+		in := installer(t)
 		_, _, err := in.Install(context.Background(), sp, lock, opts)
 		in.Close() //nolint:errcheck,gosec
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -298,7 +298,7 @@ func TestMinVersionIsCheckedOnTheLockedWarmCachePath(t *testing.T) {
 		t.Errorf("%d requests were made with a lock and a warm cache", n)
 	}
 	withMocklyVersion(t, "v2.5.0")
-	in := installer()
+	in := installer(t)
 	defer in.Close() //nolint:errcheck
 	if _, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
 		t.Fatalf("new enough: %v", err)
@@ -321,7 +321,7 @@ func TestSnapshotLockFilesAreRemovedWhereOpenFilesCantBe(t *testing.T) {
 	writeFile(t, filepath.Join(root, "0123456789abcdef", "1-x", "content", "f"), "left behind")
 	writeFile(t, filepath.Join(root, "0123456789abcdef.lock"), "")
 
-	in := installer()
+	in := installer(t)
 	if _, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
 		t.Fatal(err)
 	}

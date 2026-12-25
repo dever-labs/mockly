@@ -169,7 +169,7 @@ func e2eRun(t *testing.T, cfg *config.Config) *e2eServers {
 	store := state.New()
 	engine.SetStore(store)
 	engine.ResetSequences() // the counters are process-wide
-	rt := runtime{store: store, sc: scenarios.New(cfg.Scenarios), log: logger.New(500), wh: webhook.New(500)}
+	rt := serverRuntime{store: store, sc: scenarios.New(cfg.Scenarios), log: logger.New(500), wh: webhook.New(500)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 100)

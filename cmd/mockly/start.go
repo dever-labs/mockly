@@ -91,8 +91,8 @@ func launch(ctx context.Context, errCh chan<- error, start func(context.Context)
 	go func() { errCh <- start(ctx) }()
 }
 
-// runtime is what every protocol server of an instance shares.
-type runtime struct {
+// serverRuntime is what every protocol server of an instance shares.
+type serverRuntime struct {
 	store *state.Store
 	sc    *scenarios.Store
 	log   *logger.Logger
@@ -135,7 +135,7 @@ type protocolServers struct {
 
 // startProtocols starts a server for every enabled protocol block of p. note
 // is appended to each server's line of the start banner.
-func startProtocols(ctx context.Context, errCh chan<- error, p *config.ProtocolsConfig, rt runtime, note string) *protocolServers {
+func startProtocols(ctx context.Context, errCh chan<- error, p *config.ProtocolsConfig, rt serverRuntime, note string) *protocolServers {
 	ps := &protocolServers{}
 
 	if p.HTTP != nil && p.HTTP.Enabled {
@@ -399,7 +399,7 @@ func runServers(cfg *config.Config, watch, frozen bool) error {
 
 	errCh := make(chan error, 20)
 
-	rt := runtime{store: store, sc: sc, log: log, wh: wh}
+	rt := serverRuntime{store: store, sc: sc, log: log, wh: wh}
 	ps := startProtocols(ctx, errCh, &cfg.Protocols, rt, "")
 	httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv := ps.http, ps.ws, ps.grpc, ps.graphql, ps.tcp, ps.redis, ps.smtp, ps.mqtt, ps.nats, ps.snmp, ps.dns, ps.amqp, ps.kafka, ps.ldap, ps.imap, ps.ftp, ps.memcached, ps.stomp, ps.coap, ps.sip
 

@@ -1,0 +1,11 @@
+# registry.yaml. Tokens appear here only as a sha256 or as the name of an
+# environment variable, so nothing in this ConfigMap is a secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mockly-registry.fullname" . }}
+  labels:
+    {{- include "mockly-registry.labels" . | nindent 4 }}
+data:
+  registry.yaml: |
+    {{- include "mockly-registry.config" . | nindent 4 }}

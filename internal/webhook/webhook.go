@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -37,9 +38,11 @@ const maxCapturedResponseBody = 64 * 1024
 
 // Record captures the outcome of a single outbound webhook attempt.
 type Record struct {
-	ID           string    `json:"id"`
-	MockID       string    `json:"mock_id,omitempty"`
-	Protocol     string    `json:"protocol,omitempty"`
+	ID       string `json:"id"`
+	MockID   string `json:"mock_id,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	// Source is the pack the webhook's mock came from ("" for a local mock).
+	Source       string    `json:"source,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
 	URL          string    `json:"url"`
 	Method       string    `json:"method"`
@@ -105,14 +108,19 @@ func (s *Store) Clear() {
 type Sender struct {
 	store  *Store
 	client *http.Client
+	// publicClient sends the webhooks marked config.Webhook.PublicOnly
+	// (those of a mock pack): it refuses to connect to anything but a
+	// public address that is not this machine's. See guard.go.
+	publicClient *http.Client
 }
 
 // New creates a Sender whose attempt history holds up to historySize
 // records (defaults applied when historySize <= 0).
 func New(historySize int) *Sender {
 	return &Sender{
-		store:  NewStore(historySize),
-		client: &http.Client{Timeout: defaultTimeout},
+		store:        NewStore(historySize),
+		client:       &http.Client{Timeout: defaultTimeout},
+		publicClient: newPublicOnlyClient(dialGuard{interfaceAddrs: net.InterfaceAddrs}.control),
 	}
 }
 
@@ -123,6 +131,10 @@ func (s *Sender) History() *Store { return s.store }
 // resulting HTTP request asynchronously in a background goroutine — it
 // returns immediately without blocking the caller's response. wh.Delay and
 // wh.Retries are honoured; every attempt is recorded in s.History().
+//
+// A webhook with wh.PublicOnly set may only connect to public addresses
+// that are not this machine's (see guard.go). A refused attempt is recorded
+// with an Error starting "blocked:" and is not retried.
 //
 // protocol and mockID are metadata attached to the resulting Record(s) so
 // the management API can show which mock/protocol triggered the callback.
@@ -151,6 +163,7 @@ func (s *Sender) dispatch(protocol, mockID string, wh config.Webhook, reqCtx eng
 			ID:        xid.New().String(),
 			MockID:    mockID,
 			Protocol:  protocol,
+			Source:    wh.Source,
 			Timestamp: time.Now().UTC(),
 			URL:       wh.URL,
 			Method:    wh.Method,
@@ -182,9 +195,12 @@ func (s *Sender) dispatch(protocol, mockID string, wh config.Webhook, reqCtx eng
 
 	var rec Record
 	for attempt := 1; attempt <= attempts; attempt++ {
-		rec = s.attempt(protocol, mockID, url, method, headers, body, attempt)
+		var blocked bool
+		rec, blocked = s.attempt(protocol, mockID, wh, url, method, headers, body, attempt)
 		s.store.add(rec)
-		if rec.Error == "" && rec.StatusCode < 500 {
+		// A policy refusal is not a transient failure: retrying it would
+		// only repeat the refusal.
+		if blocked || (rec.Error == "" && rec.StatusCode < 500) {
 			break
 		}
 		if attempt < attempts {
@@ -194,12 +210,15 @@ func (s *Sender) dispatch(protocol, mockID string, wh config.Webhook, reqCtx eng
 	return rec
 }
 
-func (s *Sender) attempt(protocol, mockID, url, method string, headers map[string]string, body string, attempt int) Record {
+// attempt makes one HTTP call and returns its Record. blocked reports that
+// the call was refused by the PublicOnly policy rather than having failed.
+func (s *Sender) attempt(protocol, mockID string, wh config.Webhook, url, method string, headers map[string]string, body string, attempt int) (rec Record, blocked bool) {
 	start := time.Now()
-	rec := Record{
+	rec = Record{
 		ID:          xid.New().String(),
 		MockID:      mockID,
 		Protocol:    protocol,
+		Source:      wh.Source,
 		Timestamp:   time.Now().UTC(),
 		URL:         url,
 		Method:      method,
@@ -214,7 +233,16 @@ func (s *Sender) attempt(protocol, mockID, url, method string, headers map[strin
 	if err != nil {
 		rec.Error = err.Error()
 		rec.DurationMS = time.Since(start).Milliseconds()
-		return rec
+		return rec, false
+	}
+	client := s.client
+	if wh.PublicOnly {
+		if refusal := checkScheme(req.URL.Scheme); refusal != nil {
+			rec.Error = blockedMessage(wh.Source, refusal)
+			rec.DurationMS = time.Since(start).Milliseconds()
+			return rec, true
+		}
+		client = s.publicClient
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -223,15 +251,19 @@ func (s *Sender) attempt(protocol, mockID, url, method string, headers map[strin
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	rec.DurationMS = time.Since(start).Milliseconds()
 	if err != nil {
+		if refusal, ok := asBlocked(err); ok {
+			rec.Error = blockedMessage(wh.Source, refusal)
+			return rec, true
+		}
 		rec.Error = err.Error()
-		return rec
+		return rec, false
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxCapturedResponseBody))
 	rec.StatusCode = resp.StatusCode
 	rec.ResponseBody = string(respBody)
-	return rec
+	return rec, false
 }

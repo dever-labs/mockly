@@ -10,6 +10,7 @@ import io.mockly.driver.model.Scenario;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -226,5 +228,24 @@ class MocklyContainerIntegrationTest {
 
         CallSummary summary = container.waitForCalls("java-wait", 1, Duration.ofSeconds(10));
         assertTrue(summary.getCount() >= 1, "waitForCalls() should observe at least one call");
+    }
+
+    @Test
+    void packOverloadsReachTheServer() {
+        // No pack is loaded, so every helper given a pack is refused naming it:
+        // proof that ?pack= arrives decoded as the pack's host/namespace/name.
+        String pack = "reg.example.com/acme/pay";
+        String want = "no pack \\\"" + pack + "\\\" is loaded";
+        List<Executable> calls = List.of(
+                () -> container.getCalls("m1", pack),
+                () -> container.clearCalls("m1", pack),
+                () -> container.waitForCalls("m1", 0, Duration.ofSeconds(1), pack),
+                () -> container.getLogs("m1", pack),
+                () -> container.getLogsCount("m1", pack));
+        for (Executable call : calls) {
+            IOException e = assertThrows(IOException.class, call);
+            assertTrue(e.getMessage().contains(want), e.getMessage());
+        }
+        assertDoesNotThrow(() -> container.getLogs("m1", null));
     }
 }

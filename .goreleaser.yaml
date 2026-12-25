@@ -90,8 +90,12 @@ dockers:
     dockerfile: Dockerfile.release
     goos: linux
     goarch: amd64
+    # {{ .Tag }} is "v0.18.0", {{ .Version }} is "0.18.0". The plain-semver tag is
+    # the one the mockly-registry Helm chart runs (image.tag defaults to the
+    # chart's appVersion) and the one .github/workflows/deploy.yml signs.
     image_templates:
       - "ghcr.io/dever-labs/mockly:{{ .Tag }}"
+      - "ghcr.io/dever-labs/mockly:{{ .Version }}"
       - "ghcr.io/dever-labs/mockly:latest"
     build_flag_templates:
       - "--platform=linux/amd64"

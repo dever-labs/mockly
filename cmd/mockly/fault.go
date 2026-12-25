@@ -60,19 +60,19 @@ func faultSetCmd() *cobra.Command {
 			}
 			if delayStr != "" {
 				if err := fault.Delay.UnmarshalText([]byte(delayStr)); err != nil {
-					return err
+					return asUsageError(cmd, err)
 				}
 			}
 			if delayMinStr != "" || delayMaxStr != "" {
 				if delayMinStr == "" || delayMaxStr == "" {
-					return fmt.Errorf("--delay-min and --delay-max must be set together")
+					return usageErrorf(cmd, "--delay-min and --delay-max must be set together")
 				}
 				dr := &config.DelayRange{}
 				if err := dr.Min.UnmarshalText([]byte(delayMinStr)); err != nil {
-					return err
+					return asUsageError(cmd, err)
 				}
 				if err := dr.Max.UnmarshalText([]byte(delayMaxStr)); err != nil {
-					return err
+					return asUsageError(cmd, err)
 				}
 				fault.DelayRange = dr
 			}

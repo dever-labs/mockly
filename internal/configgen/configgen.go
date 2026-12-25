@@ -14,7 +14,10 @@ package configgen
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/dever-labs/mockly/internal/asyncapi"
 	"github.com/dever-labs/mockly/internal/config"
@@ -166,4 +169,94 @@ func mergeByID[T any](generated, handWritten []T, idOf func(T) string) []T {
 		}
 	}
 	return result
+}
+
+// SpecFiles lists the files Resolve(cfg, baseDir) reads: every spec an
+// inline schema reference in cfg points to (resolved against baseDir the
+// same way), plus the files a .proto spec imports from its own directory.
+// OpenAPI and AsyncAPI specs are single files — their generators refuse
+// external $refs. Intended for callers that watch those files for changes
+// (`start --watch`); nothing is validated, and a file that does not exist
+// is listed all the same.
+func SpecFiles(cfg *config.Config, baseDir string) []string {
+	var files []string
+	seen := map[string]bool{}
+	add := func(ref string) bool {
+		if ref == "" {
+			return false
+		}
+		if !filepath.IsAbs(ref) {
+			ref = filepath.Join(baseDir, ref)
+		}
+		if seen[ref] {
+			return false
+		}
+		seen[ref] = true
+		files = append(files, ref)
+		return true
+	}
+	p := &cfg.Protocols
+	if p.HTTP != nil {
+		add(p.HTTP.OpenAPI)
+	}
+	if p.Kafka != nil {
+		add(p.Kafka.AsyncAPI)
+	}
+	if p.MQTT != nil {
+		add(p.MQTT.AsyncAPI)
+	}
+	if p.AMQP != nil {
+		add(p.AMQP.AsyncAPI)
+	}
+	if p.NATS != nil {
+		add(p.NATS.AsyncAPI)
+	}
+	if p.WebSocket != nil {
+		add(p.WebSocket.AsyncAPI)
+	}
+	if p.GRPC != nil {
+		for _, svc := range p.GRPC.Services {
+			if add(svc.Proto) {
+				files = append(files, protoImports(files[len(files)-1])...)
+			}
+		}
+	}
+	return files
+}
+
+var protoImportRE = regexp.MustCompile(`(?m)^\s*import\s+(?:public\s+|weak\s+)?"([^"]+)"\s*;`)
+
+// protoImports returns the files the .proto file at specPath imports,
+// directly or through another import, from its own directory — the only
+// place protoidl.Generate resolves an import from. Imports found nowhere
+// (the well-known google/protobuf ones) are left out.
+func protoImports(specPath string) []string {
+	root := filepath.Dir(specPath)
+	seen := map[string]bool{specPath: true}
+	var out []string
+	queue := []string{specPath}
+	for len(queue) > 0 {
+		data, err := os.ReadFile(queue[0]) // #nosec G304 -- a spec the user's own config references
+		queue = queue[1:]
+		if err != nil {
+			continue
+		}
+		for _, m := range protoImportRE.FindAllSubmatch(data, -1) {
+			clean := filepath.Clean(string(m[1]))
+			if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+				continue
+			}
+			imp := filepath.Join(root, clean)
+			if seen[imp] {
+				continue
+			}
+			seen[imp] = true
+			if _, err := os.Stat(imp); err != nil {
+				continue
+			}
+			out = append(out, imp)
+			queue = append(queue, imp)
+		}
+	}
+	return out
 }

@@ -205,3 +205,62 @@ func TestMatchCoAPPath_WildcardSuffix(t *testing.T) {
 		t.Error("wildcard prefix should not match wrong prefix")
 	}
 }
+
+// TestCoAP_MatchMock_PathPrefix: a mock from a pack declared with path_prefix
+// answers under the prefix only — sibling prefixes included — whatever kind
+// of path it has.
+func TestCoAP_MatchMock_PathPrefix(t *testing.T) {
+	srv := newTestCoAPServer([]config.CoAPMock{
+		{ID: "temp", Method: "GET", PathPrefix: "/plant", Path: "/sensor/{id}"},
+		{ID: "any-status", Method: "GET", PathPrefix: "/plant", PathRegex: "/status$"},
+	})
+	for path, want := range map[string]string{
+		"/plant/sensor/7":      "temp",
+		"/sensor/7":            "",
+		"/plants/sensor/7":     "",
+		"/plant/a/status":      "any-status",
+		"/plants/a/status":     "",
+		"/plant-b/status":      "",
+		"/status":              "",
+		"/plant/sensor/status": "temp",
+	} {
+		m, ok, params := srv.matchMock("GET", path)
+		if m.ID != want || ok != (want != "") {
+			t.Errorf("GET %s matched %q, want %q", path, m.ID, want)
+		}
+		if path == "/plant/sensor/7" && params["id"] != "7" {
+			t.Errorf("params = %v", params)
+		}
+	}
+}
+
+// TestParseCoAPPacket_PathAlwaysHasALeadingSlash is the regression test for
+// a request whose last Uri-Path option is cut short: its path came back
+// without the leading "/" every other path has ("sensor" for "/sensor"), so
+// no mock path ("/sensor", or a path_prefix'd "/pfx/...") could match it,
+// and a path_regex anchored at "/" behaved differently for it.
+func TestParseCoAPPacket_PathAlwaysHasALeadingSlash(t *testing.T) {
+	header := []byte{0x40, 0x01, 0x00, 0x01} // CON GET, message id 1, no token
+	for name, tc := range map[string]struct {
+		options []byte
+		want    string
+	}{
+		"whole":                    {append([]byte{0xb6}, "sensor"...), "/sensor"},
+		"two segments":             {append(append([]byte{0xb6}, "sensor"...), append([]byte{0x04}, "temp"...)...), "/sensor/temp"},
+		"second segment truncated": {append(append([]byte{0xb6}, "sensor"...), append([]byte{0x04}, "te"...)...), "/sensor"},
+		"first segment truncated":  {append([]byte{0xb6}, "sen"...), "/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			method, path, _, _, _ := parseCoAPPacket(append(append([]byte(nil), header...), tc.options...))
+			if method != "GET" || path != tc.want {
+				t.Fatalf("parseCoAPPacket = %s %q, want GET %q", method, path, tc.want)
+			}
+		})
+	}
+	// And it matches like any other path.
+	srv := newTestCoAPServer([]config.CoAPMock{{ID: "s", Method: "GET", Path: "/sensor"}})
+	_, path, _, _, _ := parseCoAPPacket(append(append(append([]byte(nil), header...), append([]byte{0xb6}, "sensor"...)...), append([]byte{0x04}, "te"...)...))
+	if _, ok, _ := srv.matchMock("GET", path); !ok {
+		t.Fatalf("the truncated request's path %q does not match the mock for /sensor", path)
+	}
+}

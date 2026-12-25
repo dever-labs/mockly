@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
@@ -232,11 +233,11 @@ func (s *Server) processPublish(state *connState, channel uint16, pub *publishSt
 	}
 
 	mock, ok := s.matchMock(pub.exchange, pub.routingKey)
-	matchedID := ""
+	matchedID, matchedSource := "", ""
 	if ok {
-		matchedID = mock.ID
+		matchedID, matchedSource = mock.ID, mock.Source
 	}
-	s.log.Log(logger.Entry{Protocol: "amqp", Method: "PUBLISH", Path: pub.routingKey, Status: 0, Body: body, MatchedID: matchedID})
+	s.log.Log(logger.Entry{Protocol: "amqp", Method: "PUBLISH", Path: pub.routingKey, Status: 0, Body: body, MatchedID: matchedID, MatchedSource: matchedSource})
 	if !ok || mock.Response == nil {
 		return
 	}
@@ -278,11 +279,11 @@ func (s *Server) routePublish(state *connState, pub *publishState, fault *config
 	// higher effective drop probability for the publish as a whole.
 	dropped := fault != nil && s.scenarios.RollFault(fault.ErrorRate)
 
-	matchedID := ""
+	matchedID, matchedSource := "", ""
 	for _, queue := range s.routeToQueues(pub.exchange, pub.routingKey) {
 		mock, ok := s.matchMockByQueue(queue)
 		if ok && matchedID == "" {
-			matchedID = mock.ID
+			matchedID, matchedSource = mock.ID, mock.Source
 		}
 		if !ok || mock.Response == nil || dropped {
 			continue
@@ -298,7 +299,7 @@ func (s *Server) routePublish(state *connState, pub *publishState, fault *config
 			s.deliver(state.conn, cons, mock.Response, pub.routingKey)
 		}
 	}
-	s.log.Log(logger.Entry{Protocol: "amqp", Method: "PUBLISH", Path: pub.routingKey, Status: 0, Body: body, MatchedID: matchedID})
+	s.log.Log(logger.Entry{Protocol: "amqp", Method: "PUBLISH", Path: pub.routingKey, Status: 0, Body: body, MatchedID: matchedID, MatchedSource: matchedSource})
 }
 
 // deliver writes a Basic.Deliver method frame plus content header/body
@@ -439,7 +440,7 @@ func (s *Server) matchMockByQueue(queue string) (config.AMQPMock, bool) {
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}
@@ -456,7 +457,7 @@ func (s *Server) matchMock(exchange, routingKey string) (config.AMQPMock, bool) 
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

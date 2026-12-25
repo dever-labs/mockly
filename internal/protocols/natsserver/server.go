@@ -329,7 +329,7 @@ func (s *Server) matchPlainMock(subject string) (config.NATSMock, bool, map[stri
 			continue
 		}
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}
@@ -413,13 +413,14 @@ func (s *Server) handleMessage(msg *nats.Msg, mock config.NATSMock, params map[s
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	})
 	s.log.Log(logger.Entry{
-		Protocol:   "nats",
-		Method:     "PUB",
-		Path:       msg.Subject,
-		Status:     0,
-		Body:       payload,
-		MatchedID:  mock.ID,
-		PathParams: params,
+		Protocol:      "nats",
+		Method:        "PUB",
+		Path:          msg.Subject,
+		Status:        0,
+		Body:          payload,
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
+		PathParams:    params,
 	})
 
 	if mock.Response == nil {
@@ -434,6 +435,7 @@ func (s *Server) handleMessage(msg *nats.Msg, mock config.NATSMock, params map[s
 		Path:       msg.Subject,
 		Body:       payload,
 		PathParams: params,
+		Namespace:  mock.Source,
 	}
 
 	go func() {
@@ -465,13 +467,14 @@ func (s *Server) handleMessage(msg *nats.Msg, mock config.NATSMock, params map[s
 			return
 		}
 		s.log.Log(logger.Entry{
-			Protocol:   "nats",
-			Method:     "PUB_RESP",
-			Path:       destSubject,
-			Status:     0,
-			Body:       responsePayload,
-			MatchedID:  mock.ID,
-			PathParams: params,
+			Protocol:      "nats",
+			Method:        "PUB_RESP",
+			Path:          destSubject,
+			Status:        0,
+			Body:          responsePayload,
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
+			PathParams:    params,
 		})
 	}()
 }

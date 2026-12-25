@@ -6,10 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/dever-labs/mockly/internal/pack"
@@ -242,4 +246,160 @@ func fileSHA256(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func TestBuildRejectsDotDotFileNames(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"pack.yaml":          "include:\n  - fixtures/**\n",
+		"mockly.yaml":        sampleEntrypoint,
+		"fixtures/a..b.json": "{}",
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
+	if _, err := pack.Build(dir, ref, pack.BuildOptions{DryRun: true}); err == nil {
+		t.Fatal("expected Build to refuse a file name containing \"..\"")
+	}
+}
+
+// TestBuildRejectsOversizedMetadata: the author must find out at build time
+// that the pack's manifest.json would be too large for any client to fetch,
+// not after a registry has accepted (and made immutable) an unusable version.
+func TestBuildRejectsOversizedMetadata(t *testing.T) {
+	dir := t.TempDir()
+	var cfg strings.Builder
+	cfg.WriteString("protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n")
+	for i := 0; i < 6000; i++ {
+		fmt.Fprintf(&cfg, "      - id: m%d\n        request: {method: GET, path: /api/v1/some/fairly/long/resource/path/%05d}\n        response: {status: 200}\n", i, i)
+	}
+	writeFile(t, filepath.Join(dir, "pack.yaml"), "description: big\n")
+	writeFile(t, filepath.Join(dir, "mockly.yaml"), cfg.String())
+	ref, _ := pack.ParseReference("h.io/team/big:1.0.0")
+
+	for name, opts := range map[string]pack.BuildOptions{
+		"build":   {OutputPath: filepath.Join(dir, "out.tar.gz")},
+		"dry run": {DryRun: true},
+	} {
+		_, err := pack.Build(dir, ref, opts)
+		if !errors.Is(err, pack.ErrInvalidPack) || !strings.Contains(err.Error(), "manifest.json") {
+			t.Errorf("%s: err = %v, want ErrInvalidPack about manifest.json", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out.tar.gz")); !os.IsNotExist(err) {
+		t.Error("a rejected build wrote a tarball")
+	}
+}
+
+// TestBuildAppliesReaderNameRules: every name the reader refuses is refused
+// when packing, by name, so an author never builds a pack that can't be
+// published or installed.
+func TestBuildAppliesReaderNameRules(t *testing.T) {
+	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
+	for name, tc := range map[string]struct {
+		files []string
+		want  string
+	}{
+		"case-fold duplicate":  {[]string{"fixtures/A.txt", "fixtures/a.txt"}, "differ only in letter case"},
+		"reserved device name": {[]string{"fixtures/nul.txt"}, "reserved device name"},
+		"colon":                {[]string{"fixtures/a:b.txt"}, "file names in a pack may only use the ASCII letters and digits and . _ - + = , @"},
+		"space":                {[]string{"fixtures/get user.json"}, "it contains ' ' (U+0020)"},
+		"non-ASCII":            {[]string{"fixtures/caf\xc3\xa9.json"}, "U+00E9"},
+		"metadata name":        {[]string{"manifest.json"}, "reserved for the pack's own metadata"},
+		"metadata case":        {[]string{"Info.JSON"}, "info.json only in letter case"},
+		"segment too long":     {[]string{"fixtures/" + strings.Repeat("x", 129)}, "over the 128-byte limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "colon" && runtime.GOOS == "windows" {
+				// NTFS reads "a:b.txt" as the stream "b.txt" of a file "a",
+				// so the fixture is a file named "a", which is a fine name.
+				// No Windows source tree can hold a ':' name; the rule is
+				// covered without the filesystem by TestInspectArchiveNameHygiene.
+				t.Skip("SKIPPED: Windows can't create a file name containing ':'")
+			}
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "pack.yaml"), "include:\n  - \"**\"\n")
+			writeFile(t, filepath.Join(dir, "mockly.yaml"), sampleEntrypoint)
+			for _, f := range tc.files {
+				writeFile(t, filepath.Join(dir, f), "x")
+			}
+			if entries, _ := os.ReadDir(filepath.Join(dir, filepath.Dir(tc.files[0]))); name == "case-fold duplicate" && len(entries) < 2 {
+				t.Skip("SKIPPED: the two fixture files differ only in letter case and this filesystem made them one file; the same rule is covered without the filesystem by TestInspectArchiveNameHygiene")
+			}
+			for mode, opts := range map[string]pack.BuildOptions{
+				"build":   {OutputPath: filepath.Join(t.TempDir(), "out.tar.gz")},
+				"dry run": {DryRun: true},
+			} {
+				_, err := pack.Build(dir, ref, opts)
+				if err == nil || !strings.Contains(err.Error(), "cannot bundle") || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%s: err = %v, want \"cannot bundle ...\" mentioning %q", mode, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestBuildOutputPassesInspection: what Build writes is what InspectArchive
+// accepts, with the digest Build reported.
+func TestBuildOutputPassesInspection(t *testing.T) {
+	ref, _ := pack.ParseReference("h.io/team/sample:1.0.0")
+	res, err := pack.Build(sampleSource(t), ref, pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "out.tar.gz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := pack.InspectArchiveFile(res.TarballPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Tarball != *res.Tarball || len(info.Files) != len(res.Files) {
+		t.Fatalf("inspected %+v (%d files), built %+v (%d files)", info.Tarball, len(info.Files), res.Tarball, len(res.Files))
+	}
+}
+
+// TestBuildChecksumsAreSortedByPath is the regression test for
+// CHECKSUMS.sha256 being sorted by its whole lines — by digest, that is —
+// while it is documented (and read by people) as sorted by path.
+func TestBuildChecksumsAreSortedByPath(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	dir := sampleSource(t)
+	// Contents whose digests sort the other way round from their paths.
+	b := mustRead(t, filepath.Join(dir, "fixtures/nested/b.json"))
+	bSum := sha256.Sum256([]byte(b))
+	for i := 0; ; i++ {
+		a := fmt.Sprintf(`{"a":%d}`, i)
+		if aSum := sha256.Sum256([]byte(a)); hex.EncodeToString(aSum[:]) > hex.EncodeToString(bSum[:]) {
+			writeFile(t, filepath.Join(dir, "fixtures/a.json"), a)
+			break
+		}
+	}
+	ref, err := pack.ParseReference("h.io/team/sample:1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := pack.Build(dir, ref, pack.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(readTarball(t, res.TarballPath)["CHECKSUMS.sha256"]), "\n"), "\n")
+	var paths, digests []string
+	for _, line := range lines {
+		sum, p, ok := strings.Cut(line, "  ")
+		if !ok {
+			t.Fatalf("malformed line %q", line)
+		}
+		digests, paths = append(digests, sum), append(paths, p)
+	}
+	if want := []string{"fixtures/a.json", "fixtures/nested/b.json", "mockly.yaml"}; strings.Join(paths, ",") != strings.Join(want, ",") {
+		t.Fatalf("CHECKSUMS.sha256 lists %v, want %v (sorted by path)", paths, want)
+	}
+	if sort.StringsAreSorted(digests) {
+		t.Fatal("fixture: the digests are in path order too, so this proves nothing")
+	}
 }

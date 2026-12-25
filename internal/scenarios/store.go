@@ -4,6 +4,7 @@ package scenarios
 import (
 	"fmt"
 	"math/rand"
+	"sort"
 	"sync"
 	"time"
 
@@ -28,7 +29,29 @@ type rateWindow struct {
 	count int
 }
 
+// key is where a scenario lives in the store: under its id alone for a local
+// scenario — as before packs existed — and under source and id for a pack's
+// (config.Scenario.Source), so that a pack's scenario can neither replace nor
+// be mistaken for a local one, or another pack's, with the same id.
+func key(source, id string) string {
+	if source == "" {
+		return id
+	}
+	return source + "\x00" + id
+}
+
+// QualifiedID is how a scenario is named where only one string is available
+// (the "active" list of the management API): the id for a local scenario,
+// "<pack>/<id>" for a pack's.
+func QualifiedID(sc config.Scenario) string {
+	if sc.Source == "" {
+		return sc.ID
+	}
+	return sc.Source + "/" + sc.ID
+}
+
 // New creates a Store pre-loaded with the given scenario definitions.
+// Scenarios without an id get one; no two of them ever share an entry.
 func New(initial []config.Scenario) *Store {
 	s := &Store{
 		scenarios:   make(map[string]config.Scenario),
@@ -38,44 +61,77 @@ func New(initial []config.Scenario) *Store {
 	}
 	for _, sc := range initial {
 		if sc.ID == "" {
-			sc.ID = fmt.Sprintf("scenario-%d", time.Now().UnixNano())
+			sc.ID = s.freshID(sc.Source)
 		}
-		s.scenarios[sc.ID] = sc
+		s.scenarios[key(sc.Source, sc.ID)] = sc
 	}
 	return s
 }
 
-// All returns all defined scenarios sorted by ID.
-func (s *Store) All() []config.Scenario {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]config.Scenario, 0, len(s.scenarios))
-	for _, sc := range s.scenarios {
-		out = append(out, sc)
+// freshID returns an id no scenario of source has yet. Callers hold s.mu or
+// own s exclusively.
+func (s *Store) freshID(source string) string {
+	for n := time.Now().UnixNano(); ; n++ {
+		id := fmt.Sprintf("scenario-%d", n)
+		if _, taken := s.scenarios[key(source, id)]; !taken {
+			return id
+		}
 	}
+}
+
+// sorted returns the scenarios stored under keys, ordered by source (local
+// first) and id.
+func (s *Store) sorted(keys map[string]bool, all bool) []config.Scenario {
+	out := make([]config.Scenario, 0, len(s.scenarios))
+	for k, sc := range s.scenarios {
+		if all || keys[k] {
+			out = append(out, sc)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Source != out[j].Source {
+			return out[i].Source < out[j].Source
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
-// Get returns a scenario by ID.
-func (s *Store) Get(id string) (config.Scenario, bool) {
+// All returns all defined scenarios: the local ones, then each pack's, by id.
+func (s *Store) All() []config.Scenario {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	sc, ok := s.scenarios[id]
+	return s.sorted(nil, true)
+}
+
+// Get returns a local scenario by ID.
+func (s *Store) Get(id string) (config.Scenario, bool) {
+	return s.GetFrom("", id)
+}
+
+// GetFrom returns the scenario with the given id of one source ("" for the
+// local config, else a pack).
+func (s *Store) GetFrom(source, id string) (config.Scenario, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sc, ok := s.scenarios[key(source, id)]
 	return sc, ok
 }
 
-// Set creates or replaces a scenario. Auto-assigns an ID if empty.
+// Set creates or replaces a scenario of its Source. Auto-assigns an ID if
+// empty.
 func (s *Store) Set(sc config.Scenario) config.Scenario {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sc.ID == "" {
-		sc.ID = fmt.Sprintf("scenario-%d", time.Now().UnixNano())
+		sc.ID = s.freshID(sc.Source)
 	}
-	s.scenarios[sc.ID] = sc
+	s.scenarios[key(sc.Source, sc.ID)] = sc
 	return sc
 }
 
-// Delete removes a scenario (and deactivates it). Returns false if not found.
+// Delete removes a local scenario (and deactivates it). Returns false if not
+// found.
 func (s *Store) Delete(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,56 +141,75 @@ func (s *Store) Delete(id string) bool {
 	return ok
 }
 
-// Activate marks a scenario as active. Returns false if the scenario doesn't exist.
+// Activate marks a local scenario as active. Returns false if the scenario
+// doesn't exist.
 func (s *Store) Activate(id string) bool {
+	return s.ActivateFrom("", id)
+}
+
+// ActivateFrom is Activate for a scenario of the given source.
+func (s *Store) ActivateFrom(source, id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.scenarios[id]; !ok {
+	k := key(source, id)
+	if _, ok := s.scenarios[k]; !ok {
 		return false
 	}
-	s.active[id] = true
+	s.active[k] = true
 	return true
 }
 
-// Deactivate removes a scenario from the active set.
+// Deactivate removes a local scenario from the active set.
 func (s *Store) Deactivate(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.active, id)
+	s.DeactivateFrom("", id)
 }
 
-// ActiveIDs returns the IDs of all currently active scenarios.
+// DeactivateFrom is Deactivate for a scenario of the given source.
+func (s *Store) DeactivateFrom(source, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.active, key(source, id))
+}
+
+// DeactivateAll empties the active set.
+func (s *Store) DeactivateAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.active = make(map[string]bool)
+}
+
+// ActiveIDs names all currently active scenarios (see QualifiedID), in the
+// order of ActiveScenarios.
 func (s *Store) ActiveIDs() []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	ids := make([]string, 0, len(s.active))
-	for id := range s.active {
-		ids = append(ids, id)
+	active := s.ActiveScenarios()
+	ids := make([]string, len(active))
+	for i, sc := range active {
+		ids[i] = QualifiedID(sc)
 	}
 	return ids
 }
 
-// ActiveScenarios returns all active scenario objects.
+// ActiveScenarios returns all active scenario objects: the local ones, then
+// each pack's, by id.
 func (s *Store) ActiveScenarios() []config.Scenario {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]config.Scenario, 0, len(s.active))
-	for id := range s.active {
-		if sc, ok := s.scenarios[id]; ok {
-			out = append(out, sc)
-		}
-	}
-	return out
+	return s.sorted(s.active, false)
 }
 
-// PatchFor returns the first active scenario patch that targets mockID, or nil.
-// If multiple active scenarios patch the same mock, the first found wins.
-func (s *Store) PatchFor(mockID string) *config.MockPatch {
+// PatchFor returns the active scenario patch that targets the mock with the
+// given id of the given source ("" for a local mock, else the pack; see
+// config.HTTPMock.Source), or nil.
+//
+// A local scenario may patch any mock by id. A pack's scenario only ever
+// patches that pack's own mocks: a mock of another source with the same id
+// is not its to change. If several active scenarios patch the mock, the
+// first in the order of ActiveScenarios wins.
+func (s *Store) PatchFor(source, mockID string) *config.MockPatch {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for id := range s.active {
-		sc, ok := s.scenarios[id]
-		if !ok {
+	for _, sc := range s.sorted(s.active, false) {
+		if sc.Source != "" && sc.Source != source {
 			continue
 		}
 		for i := range sc.Patches {

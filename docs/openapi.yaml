@@ -65,6 +65,8 @@ tags:
     description: Request/response log access and streaming
   - name: Call Verification
     description: HTTP mock call counts and wait-for-call helpers
+  - name: Streams
+    description: Open streaming connections (HTTP keep_open, gRPC keep_open, GraphQL subscriptions), ad-hoc push and close
   - name: Webhooks
     description: Outbound webhook attempt history and manual "send now" dispatch
 
@@ -174,6 +176,8 @@ paths:
                 $ref: "#/components/schemas/HTTPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/http/{id}:
     put:
@@ -200,6 +204,8 @@ paths:
                 $ref: "#/components/schemas/HTTPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
@@ -228,6 +234,8 @@ paths:
                 $ref: "#/components/schemas/HTTPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -239,6 +247,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -289,6 +299,8 @@ paths:
                 $ref: "#/components/schemas/WebSocketMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/websocket/{id}:
     put:
@@ -312,6 +324,8 @@ paths:
                 $ref: "#/components/schemas/WebSocketMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
@@ -335,6 +349,8 @@ paths:
                 $ref: "#/components/schemas/WebSocketMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -346,6 +362,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -393,6 +411,8 @@ paths:
                 $ref: "#/components/schemas/GRPCMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/grpc/{id}:
     put:
@@ -416,6 +436,8 @@ paths:
                 $ref: "#/components/schemas/GRPCMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
@@ -439,6 +461,8 @@ paths:
                 $ref: "#/components/schemas/GRPCMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -450,6 +474,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -500,6 +526,8 @@ paths:
                 $ref: "#/components/schemas/GraphQLMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/graphql/{id}:
     put:
@@ -523,6 +551,8 @@ paths:
                 $ref: "#/components/schemas/GraphQLMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -534,6 +564,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -580,6 +612,8 @@ paths:
                 $ref: "#/components/schemas/TCPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/tcp/{id}:
     put:
@@ -603,6 +637,8 @@ paths:
                 $ref: "#/components/schemas/TCPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -614,6 +650,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -663,6 +701,8 @@ paths:
                 $ref: "#/components/schemas/RedisMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/redis/{id}:
     put:
@@ -686,6 +726,8 @@ paths:
                 $ref: "#/components/schemas/RedisMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -697,6 +739,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -744,6 +788,8 @@ paths:
                 $ref: "#/components/schemas/SMTPRule"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/smtp/{id}:
     put:
@@ -767,6 +813,8 @@ paths:
                 $ref: "#/components/schemas/SMTPRule"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -778,6 +826,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -905,6 +955,8 @@ paths:
                 $ref: "#/components/schemas/MQTTMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/mqtt/{id}:
     put:
@@ -928,6 +980,8 @@ paths:
                 $ref: "#/components/schemas/MQTTMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -939,6 +993,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1021,6 +1077,8 @@ paths:
                 $ref: "#/components/schemas/NATSMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/nats/{id}:
     put:
@@ -1044,6 +1102,8 @@ paths:
                 $ref: "#/components/schemas/NATSMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1055,6 +1115,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1129,6 +1191,8 @@ paths:
                 $ref: "#/components/schemas/SNMPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/snmp/{id}:
     put:
@@ -1156,6 +1220,8 @@ paths:
                 $ref: "#/components/schemas/SNMPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1175,6 +1241,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/StatusMessage"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1224,6 +1292,8 @@ paths:
                 $ref: "#/components/schemas/SNMPTrap"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/snmp/traps/{id}/send:
     post:
@@ -1243,11 +1313,21 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StatusMessage"
+                type: object
+                properties:
+                  sent:
+                    type: string
+                    description: The id of the trap that was sent
         "404":
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          description: SNMP is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   # ---------------------------------------------------------------------------
   # DNS Mocks
@@ -1285,6 +1365,8 @@ paths:
                 $ref: "#/components/schemas/DNSMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/dns/{id}:
     put:
@@ -1308,6 +1390,8 @@ paths:
                 $ref: "#/components/schemas/DNSMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1319,6 +1403,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   # ---------------------------------------------------------------------------
   # AMQP Mocks
@@ -1356,6 +1442,8 @@ paths:
                 $ref: "#/components/schemas/AMQPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/amqp/{id}:
     put:
@@ -1379,6 +1467,8 @@ paths:
                 $ref: "#/components/schemas/AMQPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1390,6 +1480,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/amqp/messages:
     get:
@@ -1453,6 +1545,8 @@ paths:
                 $ref: "#/components/schemas/KafkaMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/kafka/{id}:
     put:
@@ -1476,6 +1570,8 @@ paths:
                 $ref: "#/components/schemas/KafkaMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1487,6 +1583,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/kafka/messages:
     get:
@@ -1550,6 +1648,8 @@ paths:
                 $ref: "#/components/schemas/LDAPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/ldap/{id}:
     put:
@@ -1573,6 +1673,8 @@ paths:
                 $ref: "#/components/schemas/LDAPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1584,6 +1686,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   # ---------------------------------------------------------------------------
   # IMAP Mocks
@@ -1621,6 +1725,8 @@ paths:
                 $ref: "#/components/schemas/IMAPMailbox"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/imap/{id}:
     put:
@@ -1644,6 +1750,8 @@ paths:
                 $ref: "#/components/schemas/IMAPMailbox"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1655,6 +1763,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   # ---------------------------------------------------------------------------
   # FTP Mocks
@@ -1692,6 +1802,8 @@ paths:
                 $ref: "#/components/schemas/FTPFile"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/ftp/{id}:
     put:
@@ -1715,6 +1827,8 @@ paths:
                 $ref: "#/components/schemas/FTPFile"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1726,6 +1840,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   # ---------------------------------------------------------------------------
   # Memcached Mocks
@@ -1763,6 +1879,8 @@ paths:
                 $ref: "#/components/schemas/MemcachedMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/memcached/{id}:
     put:
@@ -1786,6 +1904,8 @@ paths:
                 $ref: "#/components/schemas/MemcachedMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1797,6 +1917,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   # ---------------------------------------------------------------------------
   # STOMP Mocks
@@ -1834,6 +1956,8 @@ paths:
                 $ref: "#/components/schemas/STOMPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/stomp/{id}:
     put:
@@ -1857,6 +1981,8 @@ paths:
                 $ref: "#/components/schemas/STOMPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1868,6 +1994,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/stomp/messages:
     get:
@@ -1931,6 +2059,8 @@ paths:
                 $ref: "#/components/schemas/CoAPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/coap/{id}:
     put:
@@ -1954,6 +2084,8 @@ paths:
                 $ref: "#/components/schemas/CoAPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -1965,6 +2097,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   # ---------------------------------------------------------------------------
   # SIP Mocks
@@ -2002,6 +2136,8 @@ paths:
                 $ref: "#/components/schemas/SIPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   /api/mocks/sip/{id}:
     put:
@@ -2025,6 +2161,8 @@ paths:
                 $ref: "#/components/schemas/SIPMock"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -2036,6 +2174,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
 
   # ---------------------------------------------------------------------------
   # State
@@ -2045,6 +2185,13 @@ paths:
       tags: [State]
       operationId: getState
       summary: Get all state key-value pairs
+      description: >-
+        The state endpoints work on the state of the local config's mocks
+        by default. Each loaded mock pack has a separate state namespace
+        (see GET /api/state/namespaces), addressed with
+        ?pack=<host/namespace/name>.
+      parameters:
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Current state map
@@ -2054,10 +2201,14 @@ paths:
                 type: object
                 additionalProperties:
                   type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [State]
       operationId: setState
       summary: Set one or more state keys
+      parameters:
+        - $ref: "#/components/parameters/pack"
       requestBody:
         required: true
         content:
@@ -2081,6 +2232,61 @@ paths:
                 type: object
                 additionalProperties:
                   type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    delete:
+      tags: [State]
+      operationId: resetStatePrefix
+      summary: Delete the state keys that start with a prefix
+      description: >-
+        Without prefix (or with an empty one) every key of the addressed
+        state is deleted: the local state, or with ?pack= that pack's.
+      parameters:
+        - name: prefix
+          in: query
+          schema:
+            type: string
+          description: Only keys starting with this are deleted
+        - $ref: "#/components/parameters/pack"
+      responses:
+        "200":
+          description: Keys deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reset_prefix:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/state/namespaces:
+    get:
+      tags: [State]
+      operationId: listStateNamespaces
+      summary: List the pack namespaces of the state store
+      description: >-
+        Each loaded mock pack has a state namespace of its own, named after
+        the pack (host/namespace/name), that shares nothing with the local
+        state or another pack's. The state endpoints work on the local state
+        unless ?pack= names one of these. A pack is listed whether or not it
+        has set any key yet.
+      responses:
+        "200":
+          description: The packs, sorted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [namespaces]
+                properties:
+                  namespaces:
+                    type: array
+                    items:
+                      type: string
+                    example: ["registry.example.com/payments-team/payments-api"]
 
   /api/state/{key}:
     delete:
@@ -2093,6 +2299,7 @@ paths:
           required: true
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
@@ -2120,6 +2327,10 @@ paths:
       tags: [Scenarios]
       operationId: createScenario
       summary: Create a scenario
+      description: >-
+        Always creates (or, for an existing local id, replaces) a scenario of
+        the local config. "source" cannot be set (400), and ?pack= is
+        rejected (400): pack scenarios are read-only.
       requestBody:
         required: true
         content:
@@ -2154,7 +2365,10 @@ paths:
       summary: List currently active scenarios
       responses:
         "200":
-          description: Active scenario IDs and their full definitions
+          description: >-
+            Active scenario IDs and their full definitions. A local scenario
+            is named by its id, a mock pack's by "<pack>/<id>" (its source,
+            host/namespace/name, then its id).
           content:
             application/json:
               schema:
@@ -2174,8 +2388,15 @@ paths:
       tags: [Scenarios]
       operationId: getScenario
       summary: Get a scenario by ID
+      description: >-
+        Scenarios are kept per source. Without ?pack= the id is looked up
+        among the scenarios of the local config only; a mock pack's scenario
+        is addressed with ?pack=<host/namespace/name>. An id that only a
+        pack has is a 404 without ?pack= (the error says which pack has it).
+        The same addressing applies to the activate/deactivate endpoints.
       parameters:
         - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Scenario found
@@ -2191,6 +2412,7 @@ paths:
       summary: Replace a scenario
       parameters:
         - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/pack"
       requestBody:
         required: true
         content:
@@ -2206,6 +2428,8 @@ paths:
                 $ref: "#/components/schemas/Scenario"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -2214,9 +2438,12 @@ paths:
       summary: Delete a scenario
       parameters:
         - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
+        "409":
+          $ref: "#/components/responses/PackReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -2225,8 +2452,13 @@ paths:
       tags: [Scenarios]
       operationId: activateScenario
       summary: Activate a scenario
+      description: >-
+        Activates the local scenario with this id, or with ?pack= that
+        pack's (pack scenarios are read-only but can be activated). In
+        "active", a pack's scenario is named "<pack>/<id>".
       parameters:
         - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Scenario activated
@@ -2237,6 +2469,9 @@ paths:
                 properties:
                   activated:
                     type: string
+                  pack:
+                    type: string
+                    description: The pack addressed with ?pack=, if any
                   active:
                     type: array
                     items:
@@ -2249,6 +2484,7 @@ paths:
       summary: Deactivate a scenario
       parameters:
         - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Scenario deactivated
@@ -2263,6 +2499,8 @@ paths:
                     type: array
                     items:
                       type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/scenarios/{id}/deactivate:
     post:
@@ -2271,6 +2509,7 @@ paths:
       summary: Deactivate a scenario (POST alias)
       parameters:
         - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Scenario deactivated
@@ -2285,6 +2524,8 @@ paths:
                     type: array
                     items:
                       type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   # ---------------------------------------------------------------------------
   # Fault Injection
@@ -2432,6 +2673,78 @@ paths:
           description: Unknown protocol
 
   # ---------------------------------------------------------------------------
+  # Streams
+  # ---------------------------------------------------------------------------
+  /api/streams:
+    get:
+      tags: [Streams]
+      operationId: listStreams
+      summary: List open streaming connections
+      description: >-
+        Every currently open streaming connection, across HTTP (stream.keep_open),
+        gRPC (keep_open) and GraphQL subscriptions. A connection to a mock pack's
+        mock carries the pack as "source".
+      responses:
+        "200":
+          description: The open connections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StreamInfo"
+
+  /api/streams/push:
+    post:
+      tags: [Streams]
+      operationId: pushStream
+      summary: Push one ad-hoc event into open connections
+      description: >-
+        Delivers "data" as one more event on the connection named by conn_id,
+        or on every open connection of the mock named by mock_id: the local
+        mock with that id, or with ?pack= that pack's mock with that id.
+      parameters:
+        - $ref: "#/components/parameters/pack"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamTargetRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/StreamsReached"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/streams/close:
+    post:
+      tags: [Streams]
+      operationId: closeStream
+      summary: Close open connections
+      description: >-
+        Closes the connection named by conn_id, or every open connection of
+        the mock named by mock_id (the local mock, or with ?pack= that pack's);
+        a non-empty "error" ends it as an error.
+      parameters:
+        - $ref: "#/components/parameters/pack"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamTargetRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/StreamsReached"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------------------
   # Logs
   # ---------------------------------------------------------------------------
   /api/logs:
@@ -2439,14 +2752,19 @@ paths:
       tags: [Logs]
       operationId: getLogs
       summary: Get captured request/response logs
-      description: Get recent log entries across all protocols. Optionally filter results by matched mock ID.
+      description: >-
+        Get recent log entries across all protocols. Optionally filter results
+        by matched mock: the local mock with that id, or with ?pack= that
+        pack's (an entry's matched_source names the pack of the mock it
+        matched; it is absent for a local mock).
       parameters:
         - name: matched_id
           in: query
           required: false
-          description: Return only log entries captured for the given mock ID.
+          description: Return only log entries captured for the local mock with this id, or with ?pack= for that pack's mock with this id.
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Array of log entries
@@ -2455,8 +2773,9 @@ paths:
               schema:
                 type: array
                 items:
-                  type: object
-                  additionalProperties: true
+                  $ref: "#/components/schemas/LogEntry"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       tags: [Logs]
       operationId: clearLogs
@@ -2474,14 +2793,15 @@ paths:
       tags: [Logs]
       operationId: countLogs
       summary: Count captured request/response logs
-      description: Count recent log entries across all protocols. Optionally filter by matched mock ID.
+      description: Count recent log entries across all protocols. Optionally filter by matched mock, as for GET /api/logs.
       parameters:
         - name: matched_id
           in: query
           required: false
-          description: Count only log entries captured for the given mock ID.
+          description: Count only log entries captured for the local mock with this id, or with ?pack= for that pack's mock with this id.
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Log entry count
@@ -2494,6 +2814,8 @@ paths:
                     type: integer
                     format: int64
                 required: [count]
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/logs/stream:
     get:
@@ -2516,33 +2838,51 @@ paths:
       tags: [Call Verification]
       operationId: getHTTPCalls
       summary: Get call count and details for an HTTP mock
+      description: >-
+        The local mock with this id, or with ?pack= that pack's mock with
+        this id: "count" is its call count and "calls" the logged requests
+        it matched. A local mock and a pack's with the same id are told
+        apart.
       parameters:
         - name: mockId
           in: path
           required: true
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Call count information
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: "#/components/schemas/CallSummary"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       tags: [Call Verification]
       operationId: clearHTTPMockCalls
       summary: Reset call count for a specific HTTP mock
+      description: >-
+        Clears the call count and the logged calls of the local mock with
+        this id, or with ?pack= of that pack's mock with this id, and of no
+        other mock.
       parameters:
         - name: mockId
           in: path
           required: true
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
-          $ref: "#/components/responses/Deleted"
+          description: That mock's calls and count cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessage"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/calls/http:
     delete:
@@ -2562,12 +2902,14 @@ paths:
       tags: [Call Verification]
       operationId: waitHTTPCalls
       summary: Block until a mock has been called at least N times (or timeout)
+      description: The local mock with this id, or with ?pack= that pack's mock with this id.
       parameters:
         - name: mockId
           in: path
           required: true
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       requestBody:
         required: true
         content:
@@ -2589,14 +2931,28 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: "#/components/schemas/CallSummary"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "408":
           description: Timeout waiting for calls
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: timeout waiting for calls
+                  mock_id:
+                    type: string
+                  pack:
+                    type: string
+                    description: The pack addressed with ?pack=, if any
+                  want:
+                    type: integer
+                  got:
+                    type: integer
 
 components:
   parameters:
@@ -2615,6 +2971,19 @@ components:
         type: string
         enum: [http, graphql, websocket, grpc, tcp, redis, mqtt, nats, smtp, snmp, dns, amqp, kafka, ldap, imap, ftp, memcached, stomp, coap, sip]
       description: Protocol name
+    pack:
+      name: pack
+      in: query
+      required: false
+      schema:
+        type: string
+      example: registry.example.com/payments-team/payments-api
+      description: >-
+        Addresses a mock pack's state, scenario, call counter, logged calls
+        or streams instead of the local config's: the pack's reference as host/namespace/name,
+        without a version — the "source" of its mocks and scenarios, and
+        what GET /api/state/namespaces lists. URL-encode it. A pack that is
+        not loaded is answered 404.
 
   responses:
     BadRequest:
@@ -2629,6 +2998,32 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+    InternalError:
+      description: The server failed to carry out the request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    StreamsReached:
+      description: How many open connections the request reached
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              reached:
+                type: integer
+    PackReadOnly:
+      description: >-
+        The mock, rule, mailbox, file, trap or scenario comes from a mock
+        pack (it has a "source") and is read-only: it cannot be updated,
+        patched or deleted through the API, and nothing can be created under
+        its id. Change it in the pack, or override it by defining an entry
+        with the same id in your own config.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PackReadOnlyError"
     Deleted:
       description: Resource deleted
       content:
@@ -2652,11 +3047,127 @@ components:
         error:
           type: string
 
+    PackReadOnlyError:
+      type: object
+      properties:
+        error:
+          type: string
+          example: >-
+            mock "charge" comes from pack
+            registry.example.com/payments-team/payments-api and is read-only;
+            change it in the pack or override it by defining a mock with the
+            same id in your config
+        pack:
+          type: string
+          description: The pack the entry comes from (host/namespace/name)
+
     StatusMessage:
       type: object
       properties:
         status:
           type: string
+
+    LogEntry:
+      type: object
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        protocol:
+          type: string
+        method:
+          type: string
+        path:
+          type: string
+        status:
+          type: integer
+        duration_ms:
+          type: integer
+          format: int64
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          type: string
+        matched_id:
+          type: string
+          description: The id of the mock the request matched; absent when none did
+        matched_source:
+          type: string
+          description: >-
+            The mock pack the matched mock comes from (host/namespace/name);
+            absent for a local mock. A mock is identified by its id within its
+            source.
+        path_params:
+          type: object
+          additionalProperties:
+            type: string
+        near_misses:
+          type: array
+          items:
+            type: object
+            properties:
+              mock_id:
+                type: string
+              reason:
+                type: string
+
+    CallSummary:
+      type: object
+      properties:
+        mock_id:
+          type: string
+        pack:
+          type: string
+          description: The pack addressed with ?pack=, if any
+        count:
+          type: integer
+          format: int64
+        calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogEntry"
+
+    StreamInfo:
+      type: object
+      properties:
+        id:
+          type: string
+          description: The connection id (conn_id)
+        protocol:
+          type: string
+          enum: [http, grpc, graphql]
+        mock_id:
+          type: string
+        source:
+          type: string
+          description: The mock pack the mock comes from (host/namespace/name); absent for a local mock
+        started_at:
+          type: string
+          format: date-time
+
+    StreamTargetRequest:
+      type: object
+      required: [protocol]
+      properties:
+        protocol:
+          type: string
+          enum: [http, grpc, graphql]
+        conn_id:
+          type: string
+          description: One specific connection
+        mock_id:
+          type: string
+          description: Every open connection of this mock (the local one, or with ?pack= that pack's)
+        data:
+          type: string
+          description: Push only, the payload to deliver
+        error:
+          type: string
+          description: Close only, non-empty ends the connection as an error
 
     StateCondition:
       type: object
@@ -2682,6 +3193,18 @@ components:
           type: string
           description: URL path (exact or with wildcards)
           example: /users/{id}
+        path_prefix:
+          type: string
+          readOnly: true
+          description: >-
+            Set on mocks that come from a mock pack declared with
+            path_prefix. The request path must be this prefix or continue
+            with "/" after it; path / path_regex are matched against what
+            follows. It is applied when packs are merged at startup and
+            cannot be set in mockly.yaml or through this API: a request body
+            that sets it is rejected with 400. See the mock's effective_path
+            for the resulting path.
+          example: /payments
         headers:
           type: object
           additionalProperties:
@@ -2749,6 +3272,29 @@ components:
         id:
           type: string
           description: Unique ID (auto-generated if omitted)
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
+        effective_path:
+          type: string
+          readOnly: true
+          description: >-
+            Where the mock answers: its path pattern ("re:<regex>" for a
+            path_regex, "*" for a match-all), under the path prefix of its
+            pack if it has one — e.g. "/payments/charge", "/payments/*" for
+            a match-all under "/payments", "/payments + re:^/v[0-9]+$" for a
+            regex, which is matched against what follows the prefix.
+            Computed by the server; show this instead of combining
+            path_prefix and path yourself. On input it may be left out or
+            sent back as received; a value that does not describe the mock
+            being sent is rejected with 400.
+          example: /payments/charge
         request:
           $ref: "#/components/schemas/HTTPRequest"
         response:
@@ -2813,6 +3359,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         path:
           type: string
           description: WebSocket path to mount (e.g. /ws/chat)
@@ -2850,6 +3405,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         method:
           type: string
           description: Fully-qualified gRPC method name (e.g. SayHello or pkg.Service/Method)
@@ -2893,6 +3457,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         operation_type:
           type: string
           enum: [query, mutation, subscription]
@@ -2920,6 +3493,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         match:
           type: string
           description: Exact string, "re:…" regex, or "hex:…" hex bytes
@@ -2951,6 +3533,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         command:
           type: string
           description: Redis command (e.g. GET, SET, HGET)
@@ -2972,6 +3563,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         from:
           type: string
           description: Sender address filter (exact, "re:…", or wildcard)
@@ -3080,6 +3680,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         topic:
           type: string
           description: MQTT topic pattern (supports + and # wildcards)
@@ -3107,6 +3716,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         subject:
           type: string
           description: NATS subject pattern (supports * and > wildcards, plus {name} captures)
@@ -3125,6 +3743,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         name:
           type: string
           description: DNS name to match (supports * wildcards)
@@ -3160,6 +3787,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         exchange:
           type: string
         routing_key:
@@ -3206,6 +3842,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         topic:
           type: string
         records:
@@ -3240,6 +3885,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         base_dn:
           type: string
         filter:
@@ -3285,6 +3939,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         name:
           type: string
         messages:
@@ -3298,6 +3961,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         path:
           type: string
         content:
@@ -3324,6 +3996,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         command:
           type: string
         key:
@@ -3357,6 +4038,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         destination:
           type: string
           description: "Destination filter (exact, wildcard, or re: regex)"
@@ -3401,6 +4091,37 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
+        effective_path:
+          type: string
+          readOnly: true
+          description: >-
+            Where the mock answers: its path pattern ("re:<regex>" for a
+            path_regex, "*" for a match-all), under the path prefix of its
+            pack if it has one — e.g. "/payments/charge", "/payments/*" for
+            a match-all under "/payments", "/payments + re:^/v[0-9]+$" for a
+            regex, which is matched against what follows the prefix.
+            Computed by the server; show this instead of combining
+            path_prefix and path yourself. On input it may be left out or
+            sent back as received; a value that does not describe the mock
+            being sent is rejected with 400.
+          example: /payments/charge
+        path_prefix:
+          type: string
+          readOnly: true
+          description: >-
+            Set on mocks that come from a mock pack declared with
+            path_prefix: see HTTPRequest.path_prefix. Read-only: a request
+            body that sets it is rejected with 400.
+          example: /payments
         method:
           type: string
           enum: [GET, POST, PUT, DELETE]
@@ -3435,6 +4156,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         method:
           type: string
         uri:
@@ -3474,6 +4204,15 @@ components:
       properties:
         id:
           type: string
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this scenario comes from (host/namespace/name); absent
+            for a scenario of the local config. A pack's scenario is
+            read-only (409 on PUT and DELETE) but can be activated; it is
+            addressed with ?pack=. Set by Mockly only: a request body that sets it is rejected
+            with 400.
         name:
           type: string
         description:
@@ -3803,6 +4542,15 @@ components:
         id:
           type: string
           description: Unique identifier for this mock
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         oid:
           type: string
           description: OID in dotted-decimal notation (e.g. "1.3.6.1.2.1.1.1.0")
@@ -3833,6 +4581,15 @@ components:
         id:
           type: string
           description: Unique identifier for this trap configuration
+        source:
+          type: string
+          readOnly: true
+          description: >-
+            The mock pack this entry comes from (host/namespace/name); absent
+            for an entry of the local config. An entry with a source is
+            read-only (409 on update, patch, delete, or a create under its
+            id). Set by Mockly only: a request body that sets it is rejected
+            with 400.
         target:
           type: string
           description: "Destination host:port for the trap UDP datagram (e.g. \"127.0.0.1:1162\")"

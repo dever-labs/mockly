@@ -169,7 +169,7 @@ func (s *Server) unknownServiceHandler(_ interface{}, stream grpc.ServerStream) 
 		case "INTERNAL":
 			code = codes.Internal
 		}
-		s.logEntry(method, shortMethod, int(code), start, matchedID)
+		s.logEntry(method, shortMethod, int(code), start, mock.Source, matchedID)
 		return status.Error(code, msg)
 	}
 
@@ -185,7 +185,7 @@ func (s *Server) unknownServiceHandler(_ interface{}, stream grpc.ServerStream) 
 			return s.serveServerStream(stream, mock, method, shortMethod, start)
 		case mock.Error != nil:
 			code := safeGRPCCode(mock.Error.Code)
-			s.logEntry(method, shortMethod, int(code), start, mock.ID)
+			s.logEntry(method, shortMethod, int(code), start, mock.Source, mock.ID)
 			return status.Error(code, mock.Error.Message)
 		default:
 			body, err := json.Marshal(mock.Response)
@@ -195,12 +195,12 @@ func (s *Server) unknownServiceHandler(_ interface{}, stream grpc.ServerStream) 
 			if err := stream.SendMsg(&body); err != nil {
 				return err
 			}
-			s.logEntry(method, shortMethod, int(codes.OK), start, mock.ID)
+			s.logEntry(method, shortMethod, int(codes.OK), start, mock.Source, mock.ID)
 			return nil
 		}
 	}
 
-	s.logEntry(method, shortMethod, int(codes.Unimplemented), start, "")
+	s.logEntry(method, shortMethod, int(codes.Unimplemented), start, "", "")
 	return status.Errorf(codes.Unimplemented, "method %s not mocked", shortMethod)
 }
 
@@ -234,7 +234,7 @@ func (s *Server) serveServerStream(stream grpc.ServerStream, mock config.GRPCMoc
 			}
 			if msg.Error != nil {
 				code := safeGRPCCode(msg.Error.Code)
-				s.logEntry(method, shortMethod, int(code), start, mock.ID)
+				s.logEntry(method, shortMethod, int(code), start, mock.Source, mock.ID)
 				return status.Error(code, msg.Error.Message)
 			}
 			body, err := json.Marshal(msg.Response)
@@ -245,11 +245,11 @@ func (s *Server) serveServerStream(stream grpc.ServerStream, mock config.GRPCMoc
 				return err
 			}
 		}
-		s.logEntry(method, shortMethod, int(codes.OK), start, mock.ID)
+		s.logEntry(method, shortMethod, int(codes.OK), start, mock.Source, mock.ID)
 		return nil
 	}
 
-	pushCh, closeCh, unregister := s.registerStream(mock.ID)
+	pushCh, closeCh, unregister := s.registerStream(mock.Source, mock.ID)
 	defer unregister()
 
 	idx := 0
@@ -266,17 +266,17 @@ func (s *Server) serveServerStream(stream grpc.ServerStream, mock config.GRPCMoc
 			if timer != nil {
 				timer.Stop()
 			}
-			s.logEntry(method, shortMethod, int(codes.OK), start, mock.ID)
+			s.logEntry(method, shortMethod, int(codes.OK), start, mock.Source, mock.ID)
 			return nil
 		case errMsg := <-closeCh:
 			if timer != nil {
 				timer.Stop()
 			}
 			if errMsg != "" {
-				s.logEntry(method, shortMethod, int(codes.Aborted), start, mock.ID)
+				s.logEntry(method, shortMethod, int(codes.Aborted), start, mock.Source, mock.ID)
 				return status.Error(codes.Aborted, errMsg)
 			}
-			s.logEntry(method, shortMethod, int(codes.OK), start, mock.ID)
+			s.logEntry(method, shortMethod, int(codes.OK), start, mock.Source, mock.ID)
 			return nil
 		case data := <-pushCh:
 			if timer != nil {
@@ -291,7 +291,7 @@ func (s *Server) serveServerStream(stream grpc.ServerStream, mock config.GRPCMoc
 			idx++
 			if msg.Error != nil {
 				code := safeGRPCCode(msg.Error.Code)
-				s.logEntry(method, shortMethod, int(code), start, mock.ID)
+				s.logEntry(method, shortMethod, int(code), start, mock.Source, mock.ID)
 				return status.Error(code, msg.Error.Message)
 			}
 			body, err := json.Marshal(msg.Response)
@@ -332,7 +332,7 @@ func (s *Server) serveBidiStream(stream grpc.ServerStream, mock config.GRPCMock,
 			}
 			if msg.Error != nil {
 				code := safeGRPCCode(msg.Error.Code)
-				s.logEntry(method, shortMethod, int(code), start, mock.ID)
+				s.logEntry(method, shortMethod, int(code), start, mock.Source, mock.ID)
 				return status.Error(code, msg.Error.Message)
 			}
 			body, err := json.Marshal(msg.Response)
@@ -343,11 +343,11 @@ func (s *Server) serveBidiStream(stream grpc.ServerStream, mock config.GRPCMock,
 				return err
 			}
 		}
-		s.logEntry(method, shortMethod, int(codes.OK), start, mock.ID)
+		s.logEntry(method, shortMethod, int(codes.OK), start, mock.Source, mock.ID)
 		return nil
 	}
 
-	pushCh, closeCh, unregister := s.registerStream(mock.ID)
+	pushCh, closeCh, unregister := s.registerStream(mock.Source, mock.ID)
 	defer unregister()
 
 	type recvResult struct {
@@ -385,14 +385,14 @@ func (s *Server) serveBidiStream(stream grpc.ServerStream, mock config.GRPCMock,
 
 		select {
 		case <-stream.Context().Done():
-			s.logEntry(method, shortMethod, int(codes.OK), start, mock.ID)
+			s.logEntry(method, shortMethod, int(codes.OK), start, mock.Source, mock.ID)
 			return nil
 		case errMsg := <-closeCh:
 			if errMsg != "" {
-				s.logEntry(method, shortMethod, int(codes.Aborted), start, mock.ID)
+				s.logEntry(method, shortMethod, int(codes.Aborted), start, mock.Source, mock.ID)
 				return status.Error(codes.Aborted, errMsg)
 			}
-			s.logEntry(method, shortMethod, int(codes.OK), start, mock.ID)
+			s.logEntry(method, shortMethod, int(codes.OK), start, mock.Source, mock.ID)
 			return nil
 		case data := <-pushCh:
 			body := []byte(data)
@@ -416,7 +416,7 @@ func (s *Server) serveBidiStream(stream grpc.ServerStream, mock config.GRPCMock,
 			}
 			if msg.Error != nil {
 				code := safeGRPCCode(msg.Error.Code)
-				s.logEntry(method, shortMethod, int(code), start, mock.ID)
+				s.logEntry(method, shortMethod, int(code), start, mock.Source, mock.ID)
 				return status.Error(code, msg.Error.Message)
 			}
 			body, err := json.Marshal(msg.Response)
@@ -433,12 +433,12 @@ func (s *Server) serveBidiStream(stream grpc.ServerStream, mock config.GRPCMock,
 // registerStream registers a new streamregistry.Connection for mockID,
 // returning channels fed by the registry's Push/Close closures and an
 // unregister func the caller must defer.
-func (s *Server) registerStream(mockID string) (pushCh chan string, closeCh chan string, unregister func()) {
+func (s *Server) registerStream(source, mockID string) (pushCh chan string, closeCh chan string, unregister func()) {
 	pushCh = make(chan string, 16)
 	closeCh = make(chan string, 1)
 	connID := fmt.Sprintf("grpc-%p", pushCh)
 	unregister = s.streams.Register(&streamregistry.Connection{
-		Info: streamregistry.Info{ID: connID, Protocol: "grpc", MockID: mockID, StartedAt: time.Now()},
+		Info: streamregistry.Info{ID: connID, Protocol: "grpc", MockID: mockID, Source: source, StartedAt: time.Now()},
 		Push: func(data string) error {
 			select {
 			case pushCh <- data:
@@ -470,22 +470,21 @@ func (s *Server) ListStreams() []streamregistry.Info {
 // configured GRPCStreamMessage.Response values are marshalled) — it is not
 // templated. Only calls made with GRPCMock.keep_open: true can be
 // targeted; others return on their own once Stream is sent.
-func (s *Server) PushStream(connID, mockID, data string) (int, error) {
+func (s *Server) PushStream(connID, source, mockID, data string) (int, error) {
 	trimmed := strings.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
 		return 0, fmt.Errorf("data must be a JSON object: %q", data)
 	}
-	return s.streams.Push(connID, mockID, data)
+	return s.streams.Push(connID, source, mockID, data)
 }
 
 // CloseStream ends either one specific streaming call (connID) or every
 // currently open call serving mockID. If errMsg is non-empty the call ends
 // with a codes.Aborted status carrying errMsg; otherwise it ends with
 // codes.OK.
-func (s *Server) CloseStream(connID, mockID, errMsg string) (int, error) {
-	return s.streams.CloseConn(connID, mockID, errMsg)
+func (s *Server) CloseStream(connID, source, mockID, errMsg string) (int, error) {
+	return s.streams.CloseConn(connID, source, mockID, errMsg)
 }
-
 
 func (s *Server) findMock(method string) (config.GRPCMock, bool) {
 	s.mu.RLock()
@@ -498,14 +497,15 @@ func (s *Server) findMock(method string) (config.GRPCMock, bool) {
 	return config.GRPCMock{}, false
 }
 
-func (s *Server) logEntry(path, method string, grpcStatus int, start time.Time, matchedID string) {
+func (s *Server) logEntry(path, method string, grpcStatus int, start time.Time, matchedSource, matchedID string) {
 	s.log.Log(logger.Entry{
-		Protocol:  "grpc",
-		Method:    method,
-		Path:      path,
-		Status:    grpcStatus,
-		Duration:  time.Since(start).Milliseconds(),
-		MatchedID: matchedID,
+		Protocol:      "grpc",
+		Method:        method,
+		Path:          path,
+		Status:        grpcStatus,
+		Duration:      time.Since(start).Milliseconds(),
+		MatchedID:     matchedID,
+		MatchedSource: matchedSource,
 	})
 }
 

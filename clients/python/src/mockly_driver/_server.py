@@ -225,16 +225,19 @@ class MocklyServer:
         path = f"/api/state/{urllib.parse.quote(key, safe='')}"
         self._request("DELETE", path, expected=(200,))
 
-    def get_logs(self, matched_id: str | None = None) -> list[CallEntry]:
-        path = _with_optional_matched_id("/api/logs", matched_id)
+    def get_logs(self, matched_id: str | None = None, *, pack: str | None = None) -> list[CallEntry]:
+        """Recorded logs, optionally filtered by matched mock ID; with ``pack``
+        (a mock pack's ``host/namespace/name``) that pack's mock with that ID."""
+        path = _with_query("/api/logs", matched_id=matched_id, pack=pack)
         data = json.loads(self._request("GET", path, expected=(200,)))
         return [_parse_call_entry(item) for item in data]
 
     def clear_logs(self) -> None:
         self._request("DELETE", "/api/logs", expected=(200,))
 
-    def get_logs_count(self, matched_id: str | None = None) -> int:
-        path = _with_optional_matched_id("/api/logs/count", matched_id)
+    def get_logs_count(self, matched_id: str | None = None, *, pack: str | None = None) -> int:
+        """The number of recorded logs, filtered as :meth:`get_logs` is."""
+        path = _with_query("/api/logs/count", matched_id=matched_id, pack=pack)
         data = json.loads(self._request("GET", path, expected=(200,)))
         return data.get("count", 0)
 
@@ -289,22 +292,31 @@ class MocklyServer:
     def clear_fault(self) -> None:
         self._request("DELETE", "/api/fault", expected=(200, 204))
 
-    def get_calls(self, mock_id: str) -> CallSummary:
-        data = json.loads(self._request("GET", f"/api/calls/http/{urllib.parse.quote(mock_id, safe='')}", expected=(200,)))
+    def get_calls(self, mock_id: str, *, pack: str | None = None) -> CallSummary:
+        """Recorded calls of the local mock with that ID, or with ``pack`` (a
+        mock pack's ``host/namespace/name``) that pack's mock."""
+        path = _with_query(f"/api/calls/http/{urllib.parse.quote(mock_id, safe='')}", pack=pack)
+        data = json.loads(self._request("GET", path, expected=(200,)))
         return _parse_call_summary(data)
 
-    def clear_calls(self, mock_id: str) -> None:
-        self._request("DELETE", f"/api/calls/http/{urllib.parse.quote(mock_id, safe='')}", expected=(200,))
+    def clear_calls(self, mock_id: str, *, pack: str | None = None) -> None:
+        """Clears the recorded calls of a mock, addressed as :meth:`get_calls` is."""
+        path = _with_query(f"/api/calls/http/{urllib.parse.quote(mock_id, safe='')}", pack=pack)
+        self._request("DELETE", path, expected=(200,))
 
     def clear_all_calls(self) -> None:
         self._request("DELETE", "/api/calls/http", expected=(200,))
 
-    def wait_for_calls(self, mock_id: str, count: int = 1, timeout_seconds: int = 10) -> CallSummary:
+    def wait_for_calls(
+        self, mock_id: str, count: int = 1, timeout_seconds: int = 10, *, pack: str | None = None
+    ) -> CallSummary:
+        """Blocks until a mock, addressed as :meth:`get_calls` is, has been
+        called at least ``count`` times."""
         body = {"count": count, "timeout": f"{timeout_seconds}s"}
         try:
             raw = self._request(
                 "POST",
-                f"/api/calls/http/{urllib.parse.quote(mock_id, safe='')}/wait",
+                _with_query(f"/api/calls/http/{urllib.parse.quote(mock_id, safe='')}/wait", pack=pack),
                 body,
                 expected=(200,),
             )
@@ -351,10 +363,12 @@ class MocklyServer:
             ) from exc
 
 
-def _with_optional_matched_id(path: str, matched_id: str | None) -> str:
-    if not matched_id:
-        return path
-    return f"{path}?matched_id={urllib.parse.quote(matched_id, safe='')}"
+def _with_query(path: str, **params: str | None) -> str:
+    """Appends the set (non-empty) params to path, URL-encoded."""
+    query = "&".join(
+        f"{name}={urllib.parse.quote(value, safe='')}" for name, value in params.items() if value
+    )
+    return f"{path}?{query}" if query else path
 
 
 def _mock_to_dict(mock: Mock) -> dict:
@@ -482,4 +496,5 @@ def _parse_call_entry(data: dict) -> CallEntry:
         body=data.get("body"),
         matched_id=data.get("matched_id"),
         path_params=data.get("path_params") or {},
+        matched_source=data.get("matched_source"),
     )

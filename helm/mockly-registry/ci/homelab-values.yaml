@@ -1,0 +1,42 @@
+# What the dever-labs homelab (Minas Tirith) deployment looks like: release
+# "mockly" in namespace mockly-prod, served at mockly-packs.dever.dk through the
+# shared Gateway, publishing tokens, JSON logs and the offsite backup.
+# The hashes are of made-up tokens; the Secrets are created by ExternalSecrets
+# in homelab, not by the chart.
+image:
+  tag: 0.18.0
+
+registry:
+  logFormat: json
+  trustProxy: true
+  tokens:
+    - name: mockly-ci
+      sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+      publish: ["mockly", "dever-*"]
+    - name: release-bot
+      env: MOCKLY_REGISTRY_TOKEN_RELEASE_BOT
+      publish: ["*"]
+    - name: readers
+      sha256: fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9
+
+envFromSecret: mockly-registry-tokens
+
+persistence:
+  storageClass: hcloud-volumes
+  size: 10Gi
+
+httpRoute:
+  enabled: true
+  host: mockly-packs.dever.dk
+  gateway:
+    name: minas-tirith
+    namespace: envoy-gateway-system
+    sectionName: mockly-prod
+
+deploymentAnnotations:
+  reloader.stakater.com/auto: "true"
+
+backup:
+  enabled: true
+  existingSecret: offsite-backup
+  host: minas-tirith

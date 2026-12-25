@@ -212,3 +212,27 @@ def test_wait_for_calls(container):
 
     calls = container.wait_for_calls("wait", count=1, timeout_seconds=10)
     assert calls.count >= 1
+
+
+@pytest.mark.integration
+def test_pack_reaches_the_server(container):
+    # No pack is loaded, so every helper given a pack is refused naming it:
+    # proof that ?pack= arrives decoded as the pack's host/namespace/name.
+    pack = "localhost:5000/team/api"
+    want = 'no pack \\"' + pack + '\\" is loaded'  # as the JSON error body spells it
+    calls = [
+        lambda: container.get_calls("m1", pack=pack),
+        lambda: container.clear_calls("m1", pack=pack),
+        lambda: container.wait_for_calls("m1", count=0, timeout_seconds=1, pack=pack),
+        lambda: container.get_logs("m1", pack=pack),
+        lambda: container.get_logs_count("m1", pack=pack),
+    ]
+    for call in calls:
+        with pytest.raises(RuntimeError) as exc:
+            call()
+        assert "HTTP 404" in str(exc.value)
+        assert want in str(exc.value)
+
+    # Without a pack, the same helpers address the local mock.
+    assert container.get_logs("m1") == []
+    assert container.get_logs_count("m1") == 0

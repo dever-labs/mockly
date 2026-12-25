@@ -219,7 +219,7 @@ curl -X POST http://localhost:9091/api/calls/http/token-endpoint/wait \
   -H 'Content-Type: application/json' \
   -d '{"count":3,"timeout":"5s"}'
 
-# Reset call counters for one mock
+# Reset the call counter of this one mock (no other's)
 curl -X DELETE http://localhost:9091/api/calls/http/token-endpoint
 
 # Reset all call counters
@@ -233,10 +233,16 @@ Response from `GET /api/calls/http/{mockId}`:
   "mock_id": "token-endpoint",
   "count": 3,
   "calls": [
-    {"id": "...", "mock_id": "token-endpoint", "method": "POST", "path": "/token", "timestamp": "..."}
+    {"id": "...", "timestamp": "...", "protocol": "http", "method": "POST", "path": "/token", "status": 200, "matched_id": "token-endpoint"}
   ]
 }
 ```
+
+The id is your own config's mock. A mock that comes from a
+[mock pack](../packs/using-packs.md) is addressed with
+`?pack=<host/namespace/name>` as well, e.g.
+`/api/calls/http/charge?pack=registry.example.com%2Fpayments-team%2Fpayments-api`;
+its log entries carry the pack as `matched_source`.
 
 ## Full component-test example
 

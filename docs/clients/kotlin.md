@@ -157,6 +157,7 @@ suspend fun startServer() = mocklyServerSuspending { httpPort = 0 }
 | `server.setFaultSuspending(config)` | `server.setFault(config)` |
 | `server.clearFaultSuspending()` | `server.clearFault()` |
 | `server.waitForCallsSuspending(mockId, count, timeout)` | `server.waitForCalls(mockId, count, timeout)` |
+| `server.waitForCallsSuspending(mockId, count, timeout, pack)` | `server.waitForCalls(mockId, count, timeout, pack)` (a [mock pack](../packs/using-packs.md)'s mock; `null` is the local one) |
 | `server.io { ... }` | Any other blocking `MocklyServer` call |
 
 ## Requirements

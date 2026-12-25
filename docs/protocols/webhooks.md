@@ -41,6 +41,8 @@ curl -X POST http://localhost:9091/api/webhooks/send \
   -d '{"url":"https://example.com/hook","body":"{\"ping\":true}"}'  # send one ad hoc
 ```
 
+**Webhooks from a mock pack** — a [mock pack](../packs/using-packs.md)'s webhooks are off unless the pack's `packs:` entry allows them (`allow: [webhooks]`), and then go to public addresses only; `allow: [webhooks, local-network]` lets them reach any address. A refused attempt is recorded with an error starting `blocked: webhook of pack <pack>`.
+
 See the [Nets/Nexi preset](https://github.com/dever-labs/mockly/blob/main/configs/presets/nets.yaml) for a full example
 that templates the callback URL and authorization straight out of the
 request body, matching how real payment gateways accept a `webhooks` array.

@@ -14,9 +14,12 @@ import (
 // Info is the JSON-serialisable, read-only view of a connection exposed to
 // API callers via List.
 type Info struct {
-	ID        string    `json:"id"`
-	Protocol  string    `json:"protocol"`
-	MockID    string    `json:"mock_id"`
+	ID       string `json:"id"`
+	Protocol string `json:"protocol"`
+	MockID   string `json:"mock_id"`
+	// Source is the pack the mock came from ("host/namespace/name"); empty
+	// for a local mock. A mock is identified by its id within its source.
+	Source    string    `json:"source,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 }
 
@@ -87,12 +90,12 @@ func (r *Registry) find(id string) (*Connection, bool) {
 	return c, ok
 }
 
-func (r *Registry) byMock(mockID string) []*Connection {
+func (r *Registry) byMock(source, mockID string) []*Connection {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]*Connection, 0)
 	for _, c := range r.conns {
-		if c.MockID == mockID {
+		if c.MockID == mockID && c.Source == source {
 			out = append(out, c)
 		}
 	}
@@ -100,10 +103,11 @@ func (r *Registry) byMock(mockID string) []*Connection {
 }
 
 // Push sends data to exactly the connection identified by connID (if set),
-// or to every currently active connection serving mockID otherwise,
-// returning how many connections it reached. Exactly one of connID/mockID
-// should be non-empty; connID takes precedence if both are.
-func (r *Registry) Push(connID, mockID, data string) (int, error) {
+// or to every currently active connection serving the mock with id mockID
+// of source ("" for the local config) otherwise, returning how many
+// connections it reached. Exactly one of connID/mockID should be non-empty;
+// connID takes precedence if both are.
+func (r *Registry) Push(connID, source, mockID, data string) (int, error) {
 	if connID != "" {
 		c, ok := r.find(connID)
 		if !ok {
@@ -114,9 +118,9 @@ func (r *Registry) Push(connID, mockID, data string) (int, error) {
 		}
 		return 1, nil
 	}
-	targets := r.byMock(mockID)
+	targets := r.byMock(source, mockID)
 	if len(targets) == 0 {
-		return 0, fmt.Errorf("no active stream connections for mock %q", mockID)
+		return 0, noStreamsFor(source, mockID)
 	}
 	sent := 0
 	var firstErr error
@@ -134,7 +138,7 @@ func (r *Registry) Push(connID, mockID, data string) (int, error) {
 
 // CloseConn ends connection(s) targeted the same way as Push, optionally as
 // an error (errMsg non-empty), returning how many connections it reached.
-func (r *Registry) CloseConn(connID, mockID, errMsg string) (int, error) {
+func (r *Registry) CloseConn(connID, source, mockID, errMsg string) (int, error) {
 	if connID != "" {
 		c, ok := r.find(connID)
 		if !ok {
@@ -143,12 +147,19 @@ func (r *Registry) CloseConn(connID, mockID, errMsg string) (int, error) {
 		c.Close(errMsg)
 		return 1, nil
 	}
-	targets := r.byMock(mockID)
+	targets := r.byMock(source, mockID)
 	if len(targets) == 0 {
-		return 0, fmt.Errorf("no active stream connections for mock %q", mockID)
+		return 0, noStreamsFor(source, mockID)
 	}
 	for _, c := range targets {
 		c.Close(errMsg)
 	}
 	return len(targets), nil
+}
+
+func noStreamsFor(source, mockID string) error {
+	if source == "" {
+		return fmt.Errorf("no active stream connections for mock %q", mockID)
+	}
+	return fmt.Errorf("no active stream connections for mock %q of pack %s", mockID, source)
 }

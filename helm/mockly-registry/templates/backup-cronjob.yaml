@@ -1,0 +1,162 @@
+{{- if .Values.backup.enabled }}
+{{- if not .Values.persistence.enabled }}
+{{- fail "backup.enabled needs persistence.enabled: there is no volume to back up" }}
+{{- end }}
+# Optional offsite backup of the registry's packs: a restic push of the storage
+# directory to the repository in `backup.existingSecret` (RESTIC_REPOSITORY and
+# RESTIC_PASSWORD).
+#
+# The volume is ReadWriteOnce and already mounted by the registry pod. A second
+# pod can mount it only on the same node, so the job is scheduled next to the
+# registry pod (podAffinity) and mounts the volume read-only. With the registry
+# scaled to zero there is no pod to sit next to and the job stays Pending.
+#
+# A run that cannot start does not wait forever: the Job has an
+# activeDeadlineSeconds, which also counts while its pod is Pending (the Secret
+# not synced yet on a first install, or the registry scaled to zero). Without it
+# that run would hold the concurrencyPolicy: Forbid slot and no later run would
+# start.
+#
+# The copy is taken while the registry runs. Published packs are immutable and
+# written by rename, so a snapshot holds whole packs; one being uploaded at that
+# moment is in the next snapshot. The server's working files are left out:
+#   _staging/         uploads in flight; entries are renamed away mid-run
+#   .registry.lock    the server's lock on the directory
+#   .*.tmp-*, .tmp-*  a version or index being written (".2.0.0.tmp-123",
+#                     ".index.json.tmp-123"), renamed into place when complete
+#   .write-probe*     the storage check's probe file (.write-probe; older
+#                     releases named it .write-probe-<random>)
+# None of them is part of a pack, and a restore must not bring them back.
+#
+# It never runs `restic forget` or `prune`: the store may be append-only (the
+# dever-labs homelab's is), and retention then belongs to whoever owns the store.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "mockly-registry.fullname" . }}-backup
+  labels:
+    {{- include "mockly-registry.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  {{- with .Values.backup.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ .Values.backup.startingDeadlineSeconds }}
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: {{ .Values.backup.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "mockly-registry.labels" . | nindent 12 }}
+            app.kubernetes.io/component: backup
+        spec:
+          restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      {{- include "mockly-registry.selectorLabels" . | nindent 22 }}
+                  topologyKey: kubernetes.io/hostname
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.backup.podSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: restic
+              image: {{ include "mockly-registry.helperImage" .Values.backup.image | quote }}
+              imagePullPolicy: IfNotPresent
+              {{- with .Values.backup.containerSecurityContext }}
+              securityContext:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              envFrom:
+                - secretRef:
+                    name: {{ required "backup.existingSecret is required when backup.enabled" .Values.backup.existingSecret | quote }}
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: RESTIC_CACHE_DIR
+                  value: /cache
+                - name: BACKUP_HOST
+                  value: {{ .Values.backup.host | default .Release.Name | quote }}
+                - name: BACKUP_PATH
+                  value: {{ include "mockly-registry.storageDir" . | quote }}
+                - name: FAIL_ON_UNREADABLE
+                  value: {{ .Values.backup.failOnUnreadableFiles | quote }}
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  # Is there a repository? `restic cat config` exits 0 when it can
+                  # be opened and 10 when it does not exist; only then is one
+                  # created. Anything else (wrong password, network, a locked
+                  # repository) is an error, shown as restic printed it.
+                  rc=0
+                  restic cat config --no-lock >/dev/null || rc=$?
+                  case "$rc" in
+                    0) ;;
+                    10) echo "no restic repository yet: creating it"; restic init ;;
+                    *) echo "restic cannot open the repository (exit $rc); nothing was backed up" >&2; exit "$rc" ;;
+                  esac
+                  rc=0
+                  restic backup --host "$BACKUP_HOST" --tag mockly-registry \
+                    --exclude "$BACKUP_PATH/_staging" \
+                    --exclude "$BACKUP_PATH/.registry.lock" \
+                    --exclude '.*.tmp-*' \
+                    --exclude '.tmp-*' \
+                    --exclude '.write-probe*' \
+                    {{- range .Values.backup.extraExcludes }}
+                    --exclude {{ . | squote }} \
+                    {{- end }}
+                    "$BACKUP_PATH" || rc=$?
+                  # 3: a snapshot was saved, but some files could not be read.
+                  if [ "$rc" = 3 ] && [ "$FAIL_ON_UNREADABLE" != "true" ]; then
+                    echo "WARNING: restic could not read some files (exit 3); the snapshot holds the rest (backup.failOnUnreadableFiles=false)" >&2
+                  elif [ "$rc" != 0 ]; then
+                    echo "restic backup failed (exit $rc)" >&2
+                    exit "$rc"
+                  fi
+                  restic snapshots --tag mockly-registry --latest 1
+              resources:
+                {{- toYaml .Values.backup.resources | nindent 16 }}
+              volumeMounts:
+                - name: data
+                  mountPath: {{ .Values.persistence.mountPath }}
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+                - name: cache
+                  mountPath: /cache
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: {{ include "mockly-registry.claimName" . }}
+                readOnly: true
+            - name: tmp
+              emptyDir: {}
+            # restic's cache. Not kept between runs: a run rebuilds what it needs.
+            - name: cache
+              emptyDir:
+                {{- with .Values.backup.cacheSizeLimit }}
+                sizeLimit: {{ . | quote }}
+                {{- else }}
+                {}
+                {{- end }}
+{{- end }}

@@ -30,7 +30,7 @@ import (
 var regexCache sync.Map // map[string]*regexp.Regexp
 
 // templateCache caches parsed templates by template string.
-var templateCache sync.Map // map[string]*template.Template
+var templateCache sync.Map // map[nsKey]*template.Template
 
 // CachedRegex returns a cached *regexp.Regexp for pattern, compiling on first use.
 // Exported so protocol servers can share the same cache without reimporting regexp.
@@ -52,22 +52,25 @@ func compiledRegex(pattern string) (*regexp.Regexp, error) {
 }
 
 // cachedTemplate returns a cached *template.Template for tmpl, parsing it on first use.
-func cachedTemplate(tmpl string) (*template.Template, error) {
-	if v, ok := templateCache.Load(tmpl); ok {
+// Templates are cached per namespace: the functions a template calls are
+// bound to the namespace of its source (see BuildFuncMapFor).
+func cachedTemplate(ns, tmpl string) (*template.Template, error) {
+	key := nsKey{ns, tmpl}
+	if v, ok := templateCache.Load(key); ok {
 		return v.(*template.Template), nil
 	}
-	t, err := template.New("response").Funcs(BuildFuncMap()).Parse(tmpl)
+	t, err := template.New("response").Funcs(BuildFuncMapFor(ns)).Parse(tmpl)
 	if err != nil {
 		return nil, err
 	}
-	templateCache.Store(tmpl, t)
+	templateCache.Store(key, t)
 	return t, nil
 }
 
 // htmlTemplateCache caches parsed html/template.Templates by template
 // string, mirroring templateCache. Kept separate because html/template and
 // text/template are distinct types.
-var htmlTemplateCache sync.Map // map[string]*htmltemplate.Template
+var htmlTemplateCache sync.Map // map[nsKey]*htmltemplate.Template
 
 // cachedHTMLTemplate returns a cached *htmltemplate.Template for tmpl,
 // parsing it on first use. html/template shares text/template's {{ }}
@@ -76,22 +79,29 @@ var htmlTemplateCache sync.Map // map[string]*htmltemplate.Template
 // text/html responses so request-derived data (query/headers/body/path
 // params) reflected into a templated HTML body can't inject markup or
 // script into the page.
-func cachedHTMLTemplate(tmpl string) (*htmltemplate.Template, error) {
-	if v, ok := htmlTemplateCache.Load(tmpl); ok {
+func cachedHTMLTemplate(ns, tmpl string) (*htmltemplate.Template, error) {
+	key := nsKey{ns, tmpl}
+	if v, ok := htmlTemplateCache.Load(key); ok {
 		return v.(*htmltemplate.Template), nil
 	}
-	t, err := htmltemplate.New("response").Funcs(BuildFuncMap()).Parse(tmpl)
+	t, err := htmltemplate.New("response").Funcs(BuildFuncMapFor(ns)).Parse(tmpl)
 	if err != nil {
 		return nil, err
 	}
-	htmlTemplateCache.Store(tmpl, t)
+	htmlTemplateCache.Store(key, t)
 	return t, nil
 }
 
 // MatchResult is the result of matching a request against a set of mocks.
 type MatchResult struct {
-	Matched    bool
-	MockID     string
+	Matched bool
+	MockID  string
+	// Index is the matched mock's position in the list HTTPMatch was given,
+	// and Source its source ("" for the local config, else a pack). Ids are
+	// only unique within a source, so the mock is found by Index, and
+	// anything kept per mock is keyed by Source and MockID.
+	Index      int
+	Source     string
 	Body       string
 	Headers    map[string]string
 	Status     int
@@ -99,6 +109,10 @@ type MatchResult struct {
 	Fault      *config.MockFault
 	Stream     *config.HTTPStream
 	PathParams map[string]string // named path parameter captures (e.g. {region} → "fr-par")
+	// BodyErr is set when the mock's body.file could not be read; Body is
+	// then empty and the caller answers an error instead (see
+	// RenderHTTPBody).
+	BodyErr error
 }
 
 // HTTPMatch attempts to find the first HTTPMock matching the given request fields.
@@ -115,23 +129,11 @@ func HTTPMatch(
 	// and auth checks (which have always been single-value; repeated-value
 	// matching is opt-in via matchQuery below and doesn't affect these).
 	querySingle := firstQueryValues(query)
-	for _, m := range mocks {
+	for i, m := range mocks {
 		if !matchMethod(m.Request.Method, method) {
 			continue
 		}
-		var (
-			pathMatched bool
-			pathParams  map[string]string
-		)
-		if m.Request.PathRegex != "" {
-			re, err := compiledRegex(m.Request.PathRegex)
-			if err != nil || !re.MatchString(path) {
-				continue
-			}
-			pathMatched = true
-		} else {
-			pathMatched, pathParams = matchPath(m.Request.Path, path)
-		}
+		pathMatched, pathParams := MatchRequestPath(m.Request.PathPrefix, m.Request.Path, m.Request.PathRegex, path)
 		if !pathMatched {
 			continue
 		}
@@ -156,7 +158,7 @@ func HTTPMatch(
 		if len(m.Request.BodyXML) > 0 && !matchBodyXML(m.Request.BodyXML, body) {
 			continue
 		}
-		if !matchState(m.State, store) {
+		if !MatchState(m.State, store, m.Source) {
 			continue
 		}
 		if m.Request.Auth != nil && !matchAuth(m.Request.Auth, headers, querySingle) {
@@ -170,9 +172,10 @@ func HTTPMatch(
 			Headers:    headers,
 			Body:       body,
 			PathParams: pathParams,
+			Namespace:  m.Source,
 		}
 
-		rendered, bodyContentType := RenderHTTPBody(m.Response.Body, req, getHeader(m.Response.Headers, "Content-Type"))
+		rendered, bodyContentType, bodyErr := RenderHTTPBody(m.Response.Body, req, getHeader(m.Response.Headers, "Content-Type"))
 
 		renderedHeaders := make(map[string]string, len(m.Response.Headers))
 		for k, v := range m.Response.Headers {
@@ -194,6 +197,8 @@ func HTTPMatch(
 		return MatchResult{
 			Matched:    true,
 			MockID:     m.ID,
+			Index:      i,
+			Source:     m.Source,
 			Body:       rendered,
 			Headers:    renderedHeaders,
 			Status:     status,
@@ -201,6 +206,7 @@ func HTTPMatch(
 			Fault:      m.Fault,
 			Stream:     m.Response.Stream,
 			PathParams: pathParams,
+			BodyErr:    bodyErr,
 		}, true
 	}
 	return MatchResult{}, false
@@ -257,20 +263,17 @@ func HTTPDiagnose(
 			}
 			depth++
 
-			var pathMatched bool
-			if m.Request.PathRegex != "" {
-				re, err := compiledRegex(m.Request.PathRegex)
-				pathMatched = err == nil && re.MatchString(path)
-				if !pathMatched {
-					reason = fmt.Sprintf("path_regex %q did not match %q", m.Request.PathRegex, path)
-					break evaluate
+			if pathMatched, _ := MatchRequestPath(m.Request.PathPrefix, m.Request.Path, m.Request.PathRegex, path); !pathMatched {
+				under := ""
+				if m.Request.PathPrefix != "" {
+					under = fmt.Sprintf(" (under path prefix %q)", m.Request.PathPrefix)
 				}
-			} else {
-				pathMatched, _ = matchPath(m.Request.Path, path)
-				if !pathMatched {
-					reason = fmt.Sprintf("path %q did not match %q", m.Request.Path, path)
-					break evaluate
+				if m.Request.PathRegex != "" {
+					reason = fmt.Sprintf("path_regex %q%s did not match %q", m.Request.PathRegex, under, path)
+				} else {
+					reason = fmt.Sprintf("path %q%s did not match %q", m.Request.Path, under, path)
 				}
+				break evaluate
 			}
 			depth++
 
@@ -316,7 +319,7 @@ func HTTPDiagnose(
 			}
 			depth++
 
-			if !matchState(m.State, store) {
+			if !MatchState(m.State, store, m.Source) {
 				reason = "state condition not satisfied"
 				break evaluate
 			}
@@ -443,6 +446,43 @@ func WSMatchFrame(rules []config.WebSocketRule, isBinary bool, data []byte) (con
 // that perform their own path/URI matching outside of HTTPMatch.
 func MatchPath(pattern, path string) (bool, map[string]string) {
 	return matchPath(pattern, path)
+}
+
+// StripPathPrefix applies a mock's path prefix (config.HTTPRequest.PathPrefix)
+// to a request path. The path is under the prefix when it is the prefix
+// itself or continues with "/" right after it — a whole-segment match, so
+// "/pay" covers "/pay" and "/pay/x" but neither "/payments" nor "/pay-v2".
+// It returns what follows the prefix, always starting with "/" ("/" when
+// nothing follows), which is what the mock's own path pattern is matched
+// against. An empty prefix leaves the path as it is.
+func StripPathPrefix(prefix, path string) (rest string, ok bool) {
+	switch {
+	case prefix == "":
+		return path, true
+	case path == prefix:
+		return "/", true
+	case strings.HasPrefix(path, prefix) && path[len(prefix)] == '/':
+		return path[len(prefix):], true
+	}
+	return "", false
+}
+
+// MatchRequestPath is the one place a request path is matched against a
+// mock's path fields: prefix (may be empty) is stripped first, see
+// StripPathPrefix, and the remainder is matched against pathRegex if set,
+// else against pattern (see matchPath) — both exactly as written in the
+// mock, never rewritten. A mock with a prefix therefore matches precisely
+// prefix + what it matched without one, and nothing outside the prefix.
+func MatchRequestPath(prefix, pattern, pathRegex, path string) (bool, map[string]string) {
+	rest, ok := StripPathPrefix(prefix, path)
+	if !ok {
+		return false, nil
+	}
+	if pathRegex != "" {
+		re, err := compiledRegex(pathRegex)
+		return err == nil && re.MatchString(rest), nil
+	}
+	return matchPath(pattern, rest)
 }
 
 // ---------------------------------------------------------------------------
@@ -945,11 +985,16 @@ func matchBodyXML(want map[string]string, body string) bool {
 	return true
 }
 
-func matchState(cond *config.StateCondition, store *state.Store) bool {
+// MatchState reports whether a mock's state: condition holds. source is the
+// mock's Source: the condition is read from that source's own namespace of
+// the store ("" — the local config — is the store itself), so a pack's mocks
+// neither see nor depend on state another source wrote. A nil condition or
+// store always holds.
+func MatchState(cond *config.StateCondition, store *state.Store, source string) bool {
 	if cond == nil || store == nil {
 		return true
 	}
-	v, _ := store.Get(cond.Key)
+	v, _ := store.Namespace(source).Get(cond.Key)
 	return v == cond.Value
 }
 
@@ -1090,6 +1135,11 @@ type RequestContext struct {
 	Headers    map[string]string
 	Body       string
 	PathParams map[string]string
+	// Namespace is the source of the mock being rendered: "" for the local
+	// config, the pack's reference (the mock's Source) for a pack's mock.
+	// The template functions with lasting effect — state, state_set,
+	// state_set_ttl, seq, jwt_sign, jwks_json — work on that namespace only.
+	Namespace string
 }
 
 // buildTemplateContext assembles the data map passed to both the
@@ -1154,7 +1204,7 @@ func renderTemplate(tmpl string, req RequestContext) (string, error) {
 	if !strings.Contains(tmpl, "{{") {
 		return tmpl, nil
 	}
-	t, err := cachedTemplate(tmpl)
+	t, err := cachedTemplate(req.Namespace, tmpl)
 	if err != nil {
 		return "", fmt.Errorf("parsing template: %w", err)
 	}
@@ -1174,7 +1224,7 @@ func renderTemplateHTML(tmpl string, req RequestContext) (string, error) {
 	if !strings.Contains(tmpl, "{{") {
 		return tmpl, nil
 	}
-	t, err := cachedHTMLTemplate(tmpl)
+	t, err := cachedHTMLTemplate(req.Namespace, tmpl)
 	if err != nil {
 		return "", fmt.Errorf("parsing template: %w", err)
 	}
@@ -1243,9 +1293,9 @@ func RenderErr(tmpl string, req RequestContext) (string, error) {
 // the rendered content and, for a file reference, its inferred
 // Content-Type (empty for a plain literal, since callers already control
 // Content-Type via Headers in that case). If the referenced file can't be
-// read (e.g. deleted after config load), an inline error message takes its
-// place so a misconfigured mock is visibly broken instead of silently
-// serving an empty body.
+// read (e.g. deleted after config load, or a pack's cached file gone), err
+// says why — with the file's path, so it is for the operator's log only,
+// never for the response: the caller answers a 500 naming just the mock.
 //
 // declaredContentType is the mock's own (unrendered) "Content-Type" header
 // value, if any — used as a fallback binary-format/HTML signal, since a
@@ -1259,24 +1309,24 @@ func RenderErr(tmpl string, req RequestContext) (string, error) {
 // to the original, unrendered bytes) but isn't a guarantee for arbitrary
 // binary data that happens to both contain "{{" and parse as valid
 // (if nonsensical) template syntax.
-func RenderHTTPBody(body config.HTTPBody, req RequestContext, declaredContentType string) (rendered string, contentType string) {
+func RenderHTTPBody(body config.HTTPBody, req RequestContext, declaredContentType string) (rendered string, contentType string, err error) {
 	content, ct, err := body.Resolve()
 	if err != nil {
-		return fmt.Sprintf("mockly: %s", err), ""
+		return "", "", err
 	}
 	if config.IsBinaryContentType(ct) || config.IsBinaryContentType(declaredContentType) {
-		return content, ct
+		return content, ct, nil
 	}
 	if IsHTMLContentType(ct) || IsHTMLContentType(declaredContentType) {
 		out, rerr := renderTemplateHTML(content, req)
 		if rerr != nil {
-			return content, ct
+			return content, ct, nil
 		}
-		return out, ct
+		return out, ct, nil
 	}
 	out, rerr := renderTemplate(content, req)
 	if rerr != nil {
-		return content, ct
+		return content, ct, nil
 	}
-	return out, ct
+	return out, ct, nil
 }

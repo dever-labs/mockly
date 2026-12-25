@@ -20,8 +20,11 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /mockly ./cmd/mockly
 
 # ── Stage 3: Final image ──────────────────────────────────────────────────────
 FROM alpine:3.25
+# A fixed numeric uid/gid (65532, the conventional "nonroot" id), so that
+# Kubernetes can verify runAsNonRoot from the image's USER and a volume can
+# be given a matching fsGroup.
 RUN apk add --no-cache ca-certificates \
-    && addgroup -S mockly && adduser -S -G mockly -h /config mockly
+    && addgroup -S -g 65532 mockly && adduser -S -u 65532 -G mockly -h /config mockly
 
 COPY --from=go-builder --chown=mockly:mockly /mockly /usr/local/bin/mockly
 
@@ -30,11 +33,21 @@ WORKDIR /config
 RUN chown mockly:mockly /config
 VOLUME ["/config"]
 
-EXPOSE 8080 9091
+# Default storage path for `mockly registry serve` (see
+# configs/registry.example.yaml); mount a volume over it to keep packs.
+RUN mkdir -p /var/lib/mockly-registry && chown mockly:mockly /var/lib/mockly-registry
+
+# 8080/9091: `mockly start` (mock HTTP, management API + UI).
+# 5000: `mockly registry serve`.
+EXPOSE 8080 9091 5000
 
 # Run as a dedicated non-root user — mockly only ever listens on ports
 # >1024 (see EXPOSE above), so no root privileges are needed at runtime.
-USER mockly
+# Numeric, not by name: runAsNonRoot can't verify a user name.
+USER 65532:65532
 
 ENTRYPOINT ["mockly"]
-CMD ["start", "-c", "/config/mockly.yaml"]
+# No -c: the working directory is /config, so a mounted /config/mockly.yaml is
+# picked up as the default config, and without one Mockly starts with its
+# built-in defaults. (A config named with -c must exist.)
+CMD ["start"]

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -357,4 +358,20 @@ t.Errorf("want mocks=3, got %v", info["mocks"])
 if info["tls"] != false {
 t.Errorf("expected tls=false, got %v", info["tls"])
 }
+}
+
+// A pack's GraphQL mock is logged with its source: a local mock and a
+// pack's may share an id, and the log tells them apart by it.
+func TestGraphQL_LogsMatchedSource(t *testing.T) {
+	const pack = "reg.example/acme/pay"
+	log := logger.New(10)
+	srv := New(&config.GraphQLConfig{Path: "/graphql", Mocks: []config.GraphQLMock{
+		{ID: "x", Source: pack, OperationName: "GetPay", Response: map[string]interface{}{"pay": 1}},
+	}}, state.New(), scenarios.New(nil), log)
+	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"query GetPay { pay }","operationName":"GetPay"}`))
+	srv.handleGraphQL(httptest.NewRecorder(), req)
+	got := log.Entries()
+	if len(got) != 1 || got[0].MatchedID != "x" || got[0].MatchedSource != pack {
+		t.Fatalf("log = %+v, want one entry matched by x of %s", got, pack)
+	}
 }

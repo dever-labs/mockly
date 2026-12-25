@@ -28,6 +28,16 @@ Each preset also includes built-in scenarios for common failure modes (e.g. `key
 mockly preset use keycloak
 ```
 
+## Turn a preset into a mock pack
+
+```sh
+mockly new ./keycloak-pack --from-preset keycloak
+```
+
+Scaffolds a [mock pack](packs/index.md) source directory seeded from the
+preset, ready to edit, version and publish to a registry — see
+[Authoring packs](packs/authoring-packs.md).
+
 ## Import a preset into your own config
 
 ```sh

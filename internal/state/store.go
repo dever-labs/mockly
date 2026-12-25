@@ -3,6 +3,7 @@
 package state
 
 import (
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +24,18 @@ func (e entry) expired(now time.Time) bool {
 // Store is a thread-safe string key-value map with optional per-key TTL
 // expiry. Expiry is checked lazily (on Get/All) rather than via a sweep
 // goroutine, so an expired key simply disappears the next time it's read.
+//
+// A Store also holds any number of namespaces: separate stores, reached with
+// Namespace, that share nothing with it or with each other. The local
+// config's mocks use the Store itself; each pack's mocks use the namespace
+// named after the pack, so that a pack — third-party content — can neither
+// read nor change the state the local mocks (or another pack's) depend on.
 type Store struct {
 	mu   sync.RWMutex
 	data map[string]entry
+
+	nsMu   sync.Mutex
+	spaces map[string]*Store
 }
 
 // New returns an initialised Store.
@@ -109,5 +119,48 @@ func (s *Store) ResetPrefix(prefix string) {
 		if strings.HasPrefix(k, prefix) {
 			delete(s.data, k)
 		}
+	}
+}
+
+// Namespace returns the store of namespace ns, creating it on first use. The
+// empty namespace is s itself. Namespaces do not nest: asking a namespace
+// for a namespace is not supported and returns a detached store.
+func (s *Store) Namespace(ns string) *Store {
+	if ns == "" {
+		return s
+	}
+	s.nsMu.Lock()
+	defer s.nsMu.Unlock()
+	if sub, ok := s.spaces[ns]; ok {
+		return sub
+	}
+	if s.spaces == nil {
+		s.spaces = map[string]*Store{}
+	}
+	sub := New()
+	s.spaces[ns] = sub
+	return sub
+}
+
+// Namespaces lists the namespaces that exist, sorted.
+func (s *Store) Namespaces() []string {
+	s.nsMu.Lock()
+	defer s.nsMu.Unlock()
+	out := make([]string, 0, len(s.spaces))
+	for ns := range s.spaces {
+		out = append(out, ns)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ResetAll removes all entries of s and of every namespace. The namespaces
+// themselves stay, so they are still listed.
+func (s *Store) ResetAll() {
+	s.Reset()
+	s.nsMu.Lock()
+	defer s.nsMu.Unlock()
+	for _, sub := range s.spaces {
+		sub.Reset()
 	}
 }

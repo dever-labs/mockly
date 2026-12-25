@@ -118,3 +118,48 @@ func TestBuildAndSymlinks(t *testing.T) {
 		}
 	})
 }
+
+// TestBuildRefusesADirectorySwappedForALinkAfterItWasResolved is the
+// regression test for the window between resolving a source file (which
+// vets every symbolic link on its way) and opening it: a directory swapped
+// for a link out of the pack in that window had the file outside bundled.
+func TestBuildRefusesADirectorySwappedForALinkAfterItWasResolved(t *testing.T) {
+	src := sampleSource(t)
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "a.json"), `{"secret":"outside the pack"}`)
+	writeFile(t, filepath.Join(outside, "nested", "b.json"), `{"secret":"outside the pack"}`)
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.Symlink(outside, probe); err != nil {
+		t.Skipf("SKIPPED: symlinks unavailable: %v", err)
+	}
+	swapped := false
+	defer pack.SetOpenSourceHook(func(name string) {
+		if name != "fixtures/a.json" || swapped {
+			return
+		}
+		swapped = true
+		fixtures := filepath.Join(src, "fixtures")
+		if err := os.Rename(fixtures, fixtures+".orig"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(outside, fixtures); err != nil {
+			t.Error(err)
+		}
+	})()
+	out := filepath.Join(t.TempDir(), "p.tar.gz")
+	res, err := pack.Build(src, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: out})
+	if !swapped {
+		t.Fatal("fixture: the hook never ran")
+	}
+	if err == nil {
+		data, _ := os.ReadFile(res.TarballPath)
+		a, _ := pack.ReadArchive(data)
+		t.Fatalf("the build succeeded; it bundled fixtures/a.json = %q", a.Files["fixtures/a.json"])
+	}
+	if !strings.Contains(err.Error(), "fixtures/a.json") || !strings.Contains(err.Error(), "changed while it was being packed") {
+		t.Errorf("err = %v, want it to name the file that changed", err)
+	}
+	if _, serr := os.Stat(out); !os.IsNotExist(serr) {
+		t.Fatalf("a tarball was written (stat: %v)", serr)
+	}
+}

@@ -208,7 +208,7 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 	}
 	defer os.RemoveAll(work) //nolint:errcheck // best effort
 	stage := filepath.Join(work, "stage")
-	staged, sums, err := stageFiles(stage, files)
+	staged, sums, err := stageFiles(src, stage, files)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +341,7 @@ func describeInexactTag(ref Reference) string {
 // stageFiles copies each source file to its path under stage, hashing what
 // it reads, and returns the staged files and the digest and size of each as
 // read (by bundled name).
-func stageFiles(stage string, files []sourceFile) ([]sourceFile, map[string]fileSum, error) {
+func stageFiles(src *sourceTree, stage string, files []sourceFile) ([]sourceFile, map[string]fileSum, error) {
 	staged := make([]sourceFile, 0, len(files))
 	sums := make(map[string]fileSum, len(files))
 	for _, file := range files {
@@ -349,7 +349,10 @@ func stageFiles(stage string, files []sourceFile) ([]sourceFile, map[string]file
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return nil, nil, fmt.Errorf("pack: staging %q: %w", file.name, err)
 		}
-		sum, err := copyHashed(file.path, dst)
+		if openSourceHook != nil {
+			openSourceHook(file.name)
+		}
+		sum, err := copyHashed(src, file, dst)
 		if err != nil {
 			return nil, nil, fmt.Errorf("pack: staging %q: %w", file.name, err)
 		}
@@ -359,14 +362,24 @@ func stageFiles(stage string, files []sourceFile) ([]sourceFile, map[string]file
 	return staged, sums, nil
 }
 
-// copyHashed copies src to the new file dst as a stream, returning the
-// digest and size of the bytes copied.
-func copyHashed(src, dst string) (fileSum, error) {
-	in, err := os.Open(src) //nolint:gosec // a file of the pack being built
+// copyHashed copies the source file to the new file dst as a stream,
+// returning the digest and size of the bytes copied.
+//
+// The file was resolved (every symbolic link on its way vetted) before it is
+// opened here, and opening follows whatever the path leads to by then: a
+// directory on the way swapped for a link out of the pack in between would
+// have the file at the other end bundled. So once it is open, the path is
+// resolved again and must still lead, link by vetted link, to the same real
+// path, and what is there must be the very file that was opened.
+func copyHashed(src *sourceTree, file sourceFile, dst string) (fileSum, error) {
+	in, err := os.Open(file.path) //nolint:gosec // a file of the pack being built
 	if err != nil {
 		return fileSum{}, err
 	}
-	defer in.Close()                                                       //nolint:errcheck // read-only
+	defer in.Close() //nolint:errcheck // read-only
+	if err := stillTheResolvedFile(src, file, in); err != nil {
+		return fileSum{}, err
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a private staging copy
 	if err != nil {
 		return fileSum{}, err
@@ -380,6 +393,37 @@ func copyHashed(src, dst string) (fileSum, error) {
 		return fileSum{}, err
 	}
 	return fileSum{sha256: hex.EncodeToString(h.Sum(nil)), size: n}, nil
+}
+
+// stillTheResolvedFile checks that the open file f is the source file as it
+// was resolved: resolving its bundled name again gives the same real path,
+// and the regular file there (not following a final link) is f itself.
+// (Without openat2-style resolution this is a check after the fact, not a
+// lock: it closes the window down to an attacker who can swap a directory
+// back and forth between these calls.)
+func stillTheResolvedFile(src *sourceTree, file sourceFile, f *os.File) error {
+	changed := func(why string) error {
+		return fmt.Errorf("%q changed while it was being packed (%s)", file.name, why)
+	}
+	again, _, err := src.resolve(file.name)
+	if err != nil {
+		return changed(err.Error())
+	}
+	if again != file.path {
+		return changed(fmt.Sprintf("it now resolves to %q, not %q", again, file.path))
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	now, err := os.Lstat(file.path)
+	if err != nil {
+		return changed(err.Error())
+	}
+	if !now.Mode().IsRegular() || !os.SameFile(opened, now) {
+		return changed("the file that was opened is no longer the one at its path")
+	}
+	return nil
 }
 
 // verifyUnchanged reads each source file once more: it must still be what
@@ -409,6 +453,11 @@ var buildOutputHook func(path string)
 // source files (staging, then the check that they are unchanged). Tests use
 // it to change a file in that window.
 var checksumsHook func()
+
+// openSourceHook, if set, is called with the bundled name of each source
+// file just before Build opens it to stage it (after it was resolved). Tests
+// use it to swap a directory for a symbolic link in that window.
+var openSourceHook func(name string)
 
 // stagedHook, if set, is called once the staged copies have been checked
 // and loaded, before anything is written from them. Tests use it to change

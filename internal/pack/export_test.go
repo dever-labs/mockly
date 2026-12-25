@@ -215,6 +215,14 @@ func SetChecksumsHook(hook func()) (restore func()) {
 	return func() { checksumsHook = nil }
 }
 
+// SetOpenSourceHook installs a function Build calls with each source file's
+// bundled name just before it opens the file to stage it, and returns a
+// function removing it.
+func SetOpenSourceHook(hook func(name string)) (restore func()) {
+	openSourceHook = hook
+	return func() { openSourceHook = nil }
+}
+
 // SetStagedHook installs a function Build calls once its staged copies of
 // the source files are checked and loaded, and returns a function removing
 // it.

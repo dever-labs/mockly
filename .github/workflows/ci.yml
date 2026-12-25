@@ -53,8 +53,13 @@ jobs:
         with:
           version: v2.14.0
 
+      # Every package of the module, the CLI (./cmd/...) included — not just
+      # ./internal/.... No UI build is needed first: the committed placeholder
+      # assets/dist/index.html is all the go:embed in ./assets requires, and
+      # no test here looks at the UI bundle (the e2e job runs with the real
+      # one). ./tests/e2e is behind the e2e build tag and has its own job.
       - name: Run tests
-        run: go test ./internal/... -race -coverprofile=coverage.txt -covermode=atomic
+        run: go test ./... -race -coverprofile=coverage.txt -covermode=atomic
 
       - name: Check coverage threshold
         run: ./scripts/check-coverage.sh coverage.txt

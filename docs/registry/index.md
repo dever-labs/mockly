@@ -426,9 +426,11 @@ storage that can't be written or is below `min_free_bytes` at `error`, and
 **`trust_proxy`.** By default `remote` is the address of the TCP peer — behind
 a reverse proxy, that is the proxy. With `trust_proxy: true` it is the **last**
 entry of `X-Forwarded-For`, the one the proxy directly in front of the
-registry appended (earlier entries are whatever the client claimed). Enable it
-only when every request arrives through such a proxy; otherwise clients can
-write anything into the log. It affects the log only, never authentication.
+registry appended (earlier entries are whatever the client claimed) — if it
+is an IP address; anything else there is not logged, and the TCP peer is
+logged instead. Enable it only when every request arrives through such a
+proxy; otherwise clients can put any address they like into the log. It
+affects the log only, never authentication.
 
 ## Metrics
 

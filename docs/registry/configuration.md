@@ -82,7 +82,7 @@ tokens:
 | `private` | bool | `false` | `false`: anyone can read and search; only publishing needs a token. `true`: every read and search needs a valid token too. `/healthz`, `/readyz` and `/metrics` never need one. |
 | `log_format` | string | `text` | `text` or `json`. See [Logging](index.md#logging). |
 | `log_level` | string | `info` | `debug`, `info`, `warn` or `error`. Requests are logged at `info`; health, readiness and metrics requests at `debug`. |
-| `trust_proxy` | bool | `false` | Take the client address in the access log from the last entry of `X-Forwarded-For` instead of from the TCP connection. Enable only when every request arrives through a proxy you control. |
+| `trust_proxy` | bool | `false` | Take the client address in the access log from the last entry of `X-Forwarded-For` (when it is an IP address) instead of from the TCP connection. Enable only when every request arrives through a proxy you control. |
 | `shutdown_grace` | duration | `30s` | How long downloads in progress get to finish after `SIGTERM`/`SIGINT` before their connections are closed. Uploads still being received are cut off at once (`503`, retried by the client). The server exits 0 either way. Must not be negative. |
 | `metrics_listen` | string | — (not served) | Where `GET /metrics` is served. Omitted: **nowhere**. `main`: on `listen`, next to the API. An address (`":9090"`): on a listener of its own, which also serves `/healthz` and `/readyz` and is not subject to `max_connections` — the port for probes and scrapes. An address must differ from `listen`. |
 | `tokens` | list | `[]` | Accepted bearer tokens — see [below](#tokens). With none, the registry is read-only. |

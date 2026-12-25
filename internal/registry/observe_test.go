@@ -347,6 +347,41 @@ func TestAccessLogTrustProxyAndDebugLevel(t *testing.T) {
 	}
 }
 
+// TestAccessLogTakesOnlyAnAddressFromXForwardedFor: with trust_proxy, what
+// is not an IP address in X-Forwarded-For — a token pasted into the wrong
+// header, text forging a log line — is not logged; the peer is. Nothing of
+// the Authorization header is logged either, only the token's name.
+func TestAccessLogTakesOnlyAnAddressFromXForwardedFor(t *testing.T) {
+	var logs syncBuffer
+	s := newServerLogging(t, func(c *registry.Config) {
+		c.LogFormat, c.TrustProxy = "json", true
+	}, &logs)
+	const secret = "mkr-secret-in-the-wrong-header"
+	s.do(http.MethodGet, "/v1/search", nil, map[string]string{"X-Forwarded-For": "Bearer " + secret, "Authorization": "Bearer " + adminToken})
+	s.do(http.MethodGet, "/v1/packs/a/b/index.json", nil, map[string]string{"X-Forwarded-For": "[2001:db8::1]:443"})
+	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), adminToken) {
+		t.Fatalf("a header value reached the log:\n%s", logs.String())
+	}
+	seen := 0
+	for _, e := range logs.requestLines(t) {
+		switch e["path"] {
+		case "/v1/search":
+			seen++
+			if e["remote"] != "127.0.0.1" {
+				t.Errorf("remote = %v, want the peer for a non-address X-Forwarded-For", e["remote"])
+			}
+		case "/v1/packs/a/b/index.json":
+			seen++
+			if e["remote"] != "2001:db8::1" {
+				t.Errorf("remote = %v, want 2001:db8::1", e["remote"])
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("saw %d of 2 request lines:\n%s", seen, logs.String())
+	}
+}
+
 func TestTextLogFormatIsTheDefault(t *testing.T) {
 	var logs syncBuffer
 	s := newServerLogging(t, nil, &logs)

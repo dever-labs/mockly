@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/http"
 	"os"
 	"strconv"
@@ -441,14 +442,22 @@ func (s *Server) instrument(mux *http.ServeMux) http.Handler {
 // remoteAddr is the client address for the access log: the connection's
 // peer, or — only with trust_proxy — the last X-Forwarded-For entry, which
 // is the one the proxy directly in front of the registry appended (earlier
-// entries are whatever the client claimed).
+// entries are whatever the client claimed), if it is an IP address.
 func (s *Server) remoteAddr(r *http.Request) string {
 	if s.cfg.TrustProxy {
 		values := r.Header.Values("X-Forwarded-For")
 		if len(values) > 0 {
 			parts := strings.Split(values[len(values)-1], ",")
+			// Only an address is taken from the header: anything else in
+			// it (a token pasted into the wrong header, log-forging text)
+			// never reaches the log, and the peer is logged instead.
 			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-				return last
+				if addr, err := netip.ParseAddr(strings.Trim(last, "[]")); err == nil {
+					return addr.String()
+				}
+				if ap, err := netip.ParseAddrPort(last); err == nil {
+					return ap.Addr().String()
+				}
 			}
 		}
 	}

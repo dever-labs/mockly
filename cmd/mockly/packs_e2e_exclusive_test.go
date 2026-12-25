@@ -768,3 +768,79 @@ func (c *mqttClient) wantSilence(after string) {
 		c.t.Errorf("mqtt: got %q after %s, want nothing", buf[:n], after)
 	}
 }
+
+// TestE2EFTPAndCoAPPackRoundTrip is the end-to-end regression test for the
+// strict manifest reader dropping an endpoint's passive_ports: a pack with
+// an FTP server is built (manifest footprint with the passive range),
+// published, fetched, read back through the strict reader, cross-checked
+// against its config, merged and started — FTP and CoAP answering with the
+// pack's entries. Without passive_ports in the reader the build itself
+// already fails ("does not declare everything its mock config binds").
+func TestE2EFTPAndCoAPPackRoundTrip(t *testing.T) {
+	ports := e2ePorts(t, 4)
+	f := newPackFixture(t, e2eHTTP(ports[0], "mine GET /mine mine")+"packs:\n"+packEntry("team/devices:1.0.0"))
+	f.publishConfig("team/devices:1.0.0", fmt.Sprintf(`protocols:
+  ftp:
+    enabled: true
+    port: %d
+    passive_port_start: %d
+    users:
+      - {username: packuser, password: packpass}
+  coap:
+    enabled: true
+    port: %d
+    mocks:
+      - {id: temp, method: GET, path: /sensors/temp, response: {code: "2.05", payload: "21.5"}}
+`, ports[1], ports[3], ports[2]))
+	st := f.mustLoad()
+	if ftp := st.cfg.Protocols.FTP; ftp == nil || ftp.PassivePortStart != ports[3] {
+		t.Fatalf("ftp block = %+v", ftp)
+	}
+	e2eRun(t, st.cfg)
+	if got := ftpLogin(t, ports[1], "packuser", "packpass"); !strings.HasPrefix(got, "230 ") {
+		t.Fatalf("FTP login with the pack's user: %q", got)
+	}
+	if code, payload := coapGet(t, ports[2], "sensors", "temp"); code != 0x45 || payload != "21.5" {
+		t.Fatalf("CoAP GET /sensors/temp = %#x %q, want 2.05 \"21.5\"", code, payload)
+	}
+	wantHTTP(t, ports[0], "GET", "/mine", 200, "mine")
+}
+
+// coapGet sends a confirmable CoAP GET for the path segments and returns the
+// response code and payload.
+func coapGet(t *testing.T, port int, segments ...string) (code byte, payload string) {
+	t.Helper()
+	conn, err := net.Dial("udp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()                    //nolint:errcheck // test
+	msg := []byte{0x40, 0x01, 0x12, 0x34} // CON, GET, message id
+	last := 0
+	for _, s := range segments {
+		if len(s) > 12 {
+			t.Fatalf("coapGet: segment %q too long for this helper", s)
+		}
+		msg = append(msg, byte((11-last)<<4|len(s)))
+		msg = append(msg, s...)
+		last = 11
+	}
+	buf := make([]byte, 1500)
+	for attempt := 0; attempt < 20; attempt++ {
+		if _, err := conn.Write(msg); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		n, err := conn.Read(buf)
+		if err != nil {
+			continue // not listening yet, or the datagram was lost
+		}
+		resp := buf[:n]
+		if i := strings.IndexByte(string(resp), 0xff); i >= 0 {
+			payload = string(resp[i+1:])
+		}
+		return resp[1], payload
+	}
+	t.Fatal("no CoAP response")
+	return 0, ""
+}

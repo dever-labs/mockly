@@ -233,7 +233,8 @@ func decodeInfo(data []byte) (*Info, error) {
 }
 
 var manifestKeys = []string{"schema_version", "name", "tag", "entrypoint", "mockly_min_version", "footprint", "tarball"}
-var endpointKeys = []string{"port", "paths", "services"}
+var endpointKeys = []string{"port", "paths", "services", "passive_ports"}
+var portRangeKeys = []string{"from", "to"}
 var tarballKeys = []string{"sha256", "size_bytes"}
 
 // parseManifest reads a manifest.json: a footprint of at most
@@ -331,6 +332,8 @@ func (r *jsonReader) footprint() (Footprint, error) {
 						err = fmt.Errorf("the port %d is out of range", n)
 					}
 					ep.Port = int(n)
+				case "passive_ports":
+					ep.PassivePorts, err = r.portRange()
 				case "paths":
 					ep.Paths, err = r.stringList("paths", maxFootprintSurfaces, maxSurfaceBytes, &surfaces, maxFootprintSurfaces)
 				case "services":
@@ -347,6 +350,40 @@ func (r *jsonReader) footprint() (Footprint, error) {
 		return err
 	})
 	return fp, err
+}
+
+// portRange reads an endpoint's passive_ports: {"from": <port>, "to": <port>},
+// both required, within the port space and in order.
+func (r *jsonReader) portRange() (*PortRange, error) {
+	var pr PortRange
+	seen := 0
+	err := r.object("passive_ports", portRangeKeys, func(key string) (err error) {
+		var n int64
+		switch key {
+		case "from", "to":
+			seen++
+			if n, err = r.integer("a passive port"); err == nil && (n < 1 || n > maxPort) {
+				err = fmt.Errorf("the passive port %d is out of range (1-%d)", n, maxPort)
+			}
+			if key == "from" {
+				pr.From = int(n)
+			} else {
+				pr.To = int(n)
+			}
+		default:
+			err = r.skip()
+		}
+		return err
+	})
+	switch {
+	case err != nil:
+		return nil, err
+	case seen != 2:
+		return nil, fmt.Errorf("passive_ports needs both \"from\" and \"to\"")
+	case pr.From > pr.To:
+		return nil, fmt.Errorf("passive_ports runs from %d down to %d", pr.From, pr.To)
+	}
+	return &pr, nil
 }
 
 // marshalBounded is marshalJSON for a document rebuilt from parsed content,

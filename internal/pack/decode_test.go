@@ -13,7 +13,7 @@ import (
 
 const (
 	fullManifestJSON = `{"schema_version":1,"name":"team/api","tag":"1.0.0","entrypoint":"mockly.yaml","mockly_min_version":"1.2.0",` +
-		`"footprint":{"http":[{"port":8080,"paths":["/a","re:^/b/(?P<id>\\d+)$"]}],"grpc":[{"port":9000,"services":["pkg.Svc/Get"]}],"mqtt":[{"port":1883}]},` +
+		`"footprint":{"http":[{"port":8080,"paths":["/a","re:^/b/(?P<id>\\d+)$"]}],"grpc":[{"port":9000,"services":["pkg.Svc/Get"]}],"mqtt":[{"port":1883}],"ftp":[{"port":2121,"passive_ports":{"from":50000,"to":50999}}],"coap":[{"port":5683}]},` +
 		`"tarball":{"sha256":"` + sixtyFourA + `","size_bytes":123}}`
 	fullInfoJSON = `{"schema_version":1,"name":"team/api","tag":"1.0.0","description":"d \u00e9 \ud83d\ude00 \"q\"","license":"MIT","owner":"me",` +
 		`"tags":["a","b"],"mocks":[{"id":"m1","protocol":"http","surface":"GET /a"},{"id":"m2","protocol":"grpc"}]}`
@@ -217,6 +217,13 @@ func TestStrictDecodersRejectMalformedJSON(t *testing.T) {
 		{"path not string", `{"schema_version":1,"footprint":{"http":[{"paths":[1]}]}}`, "an entry of paths is not a string"},
 		{"tarball not object", `{"schema_version":1,"tarball":"x"}`, "tarball is not an object"},
 		{"size not number", `{"schema_version":1,"tarball":{"size_bytes":"1"}}`, "size_bytes is not a number"},
+		{"passive_ports not object", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":[50000,50999]}]}}`, "passive_ports is not an object"},
+		{"passive_ports without to", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":50000}}]}}`, `needs both "from" and "to"`},
+		{"passive_ports from twice", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":1,"from":2,"to":3}}]}}`, "more than once"},
+		{"passive_ports string", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":"1","to":3}}]}}`, "a passive port is not a number"},
+		{"passive_ports zero", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":0,"to":3}}]}}`, "out of range"},
+		{"passive_ports past 65535", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":65000,"to":65536}}]}}`, "out of range"},
+		{"passive_ports backwards", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":50999,"to":50000}}]}}`, "from 50999 down to 50000"},
 		{"old schema", `{"schema_version":0}`, "unsupported schema_version 0"},
 		{"new schema", `{"schema_version":2}`, "unsupported schema_version 2"},
 	})

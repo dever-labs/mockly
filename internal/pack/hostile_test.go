@@ -368,9 +368,9 @@ func TestHostileServedDocumentsUseBoundedMemory(t *testing.T) {
 			doc := []byte(tc.doc)
 			// The document itself is the caller's; reading it may cost a
 			// small multiple of its size at the very most (the worst is a
-			// manifest of empty endpoints: 3 bytes each as written, 56 as
+			// manifest of empty endpoints: 3 bytes each as written, 64 as
 			// a struct, of which only 4096 are ever read).
-			measureMemoryWithin(t, "parse", uint64(4*len(doc)), func() {
+			measureMemoryWithin(t, "parse", uint64(5*len(doc)), func() {
 				err := tc.parse(doc)
 				if tc.want == "" && err != nil {
 					t.Errorf("err = %v, want it accepted", err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,5 +191,42 @@ func TestWatchDoesNotApplyAReloadThatChangesListeners(t *testing.T) {
 	}
 	if why := restartNeeded(running, running); why != "" {
 		t.Fatalf("restartNeeded(same) = %q", why)
+	}
+}
+
+// TestWatchRefusesALockCaughtMidWrite: mockly's own lock writers hold the
+// lock file's lock, but another tool (an editor, a `git checkout`) can leave
+// mockly.lock half-written at the moment a reload reads it. That reload is
+// refused with the damaged-lock message — the previous config keeps
+// serving — and once the lock is whole again the next reload goes through.
+func TestWatchRefusesALockCaughtMidWrite(t *testing.T) {
+	for _, frozen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("frozen=%v", frozen), func(t *testing.T) {
+			f := newPackFixture(t, "protocols:\n  http:\n    enabled: true\n    port: 8080\npacks:\n  - ref: HOST/team/api:^1.0.0\n")
+			f.publish("team/api:1.0.0", "/x")
+			f.mustRun(fetchCmd)
+			good := readFile(t, f.lockPath)
+			w := startWatching(t, f.cfgPath, frozen)
+
+			for i, cut := range []string{good[:len(good)/2], good[:strings.Index(good, "end: true")], ""} {
+				writeTestFile(t, f.lockPath, cut)
+				want := "keeping previous config: pack: " + f.lockPath
+				deadline := time.Now().Add(time.Minute)
+				for strings.Count(w.stderr.String(), want) < i+1 {
+					if time.Now().After(deadline) {
+						t.Fatalf("cut %d: stderr = %q, want %q", i, w.stderr.String(), want)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if !strings.Contains(w.stderr.String(), "restore it from version control, or delete it and run `mockly fetch`") {
+				t.Fatalf("stderr = %q, want the way to recover", w.stderr.String())
+			}
+			if n := w.settled(); n != 0 {
+				t.Fatalf("%d reload(s) applied over a damaged lock", n)
+			}
+			writeTestFile(t, f.lockPath, good)
+			w.waitApplied(1, "the lock whole again")
+		})
 	}
 }

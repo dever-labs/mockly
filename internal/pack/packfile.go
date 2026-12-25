@@ -75,6 +75,12 @@ func LoadPackFile(dir string) (*PackFile, error) {
 	if err := dec.Decode(&pf); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("pack: parsing %s: %w", path, unknownKeyError(err))
 	}
+	// One document: the decoder stops at the first "---", so a second
+	// document — whatever it says, valid or not — would be dropped just as
+	// silently as a misspelt key.
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("pack: parsing %s: it has more than one YAML document (a \"---\" separator); %s must be a single document", path, PackFileName)
+	}
 	if err := pf.Validate(); err != nil {
 		return nil, fmt.Errorf("pack: invalid %s: %w", path, err)
 	}

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +14,13 @@ import (
 // between (cobra's "Error: ..." + usage, then main's own print).
 func TestFailingCommandPrintsItsErrorOnce(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "nope.yaml")
+	// The OS's own wording for a missing file: "no such file or directory"
+	// on Unix, "The system cannot find the file specified." on Windows.
+	_, statErr := os.Stat(missing)
+	notFound := errors.Unwrap(statErr)
+	if notFound == nil {
+		t.Fatalf("os.Stat(%s) = %v, want a *PathError", missing, statErr)
+	}
 	run1 := func(args ...string) (code int, stdout, stderr string) {
 		var buf bytes.Buffer
 		out, direct := captureOutput(t, func() { code = run(args, &buf) })
@@ -23,7 +32,7 @@ func TestFailingCommandPrintsItsErrorOnce(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
-	if strings.Count(stderr, "Error: ") != 1 || strings.Count(stderr, "no such file") != 1 || !strings.HasPrefix(stderr, "Error: ") || strings.Count(stderr, "\n") != 1 {
+	if strings.Count(stderr, "Error: ") != 1 || strings.Count(stderr, notFound.Error()) != 1 || !strings.HasPrefix(stderr, "Error: ") || strings.Count(stderr, "\n") != 1 {
 		t.Fatalf("stderr = %q, want exactly one \"Error: ...\" line", stderr)
 	}
 	if strings.Contains(stderr+stdout, "Usage:") || strings.Contains(stderr+stdout, "Flags:") {

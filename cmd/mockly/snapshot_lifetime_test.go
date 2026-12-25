@@ -214,7 +214,11 @@ func TestFrozenLoadKeepsItsSnapshotFromOtherProcesses(t *testing.T) {
 // SIGTERM leaves no snapshot at all.
 func TestFrozenWatchSnapshotLifetime(t *testing.T) {
 	attempt := func(t *testing.T) bool {
-		ports := freePorts(t, 2)
+		// ports[2] is the API port a refused reload asks for. (It used to
+		// be ports[0]+1, which is ports[1] when the OS hands out
+		// consecutive ports, as Windows does: the reload then failed on a
+		// port conflict instead of being refused as needing a restart.)
+		ports := freePorts(t, 3)
 		cfg := func(body string) string {
 			return fmt.Sprintf("mockly:\n  ui: {enabled: false}\n  api: {port: %d}\nprotocols:\n  http:\n    enabled: true\n    port: %d\n    mocks:\n      - id: local\n        request: {method: GET, path: /local}\n        response: {status: 200, body: %q}\npacks:\n  - ref: HOST/team/bodies:1.0.0\n", ports[0], ports[1], body)
 		}
@@ -261,7 +265,7 @@ func TestFrozenWatchSnapshotLifetime(t *testing.T) {
 
 		// A reload that needs a restart is refused: its snapshot goes, the
 		// running config's stays.
-		writeTestFile(t, f.cfgPath, strings.ReplaceAll(strings.Replace(cfg("v9"), fmt.Sprintf("api: {port: %d}", ports[0]), fmt.Sprintf("api: {port: %d}", ports[0]+1), 1), "HOST", f.host))
+		writeTestFile(t, f.cfgPath, strings.ReplaceAll(strings.Replace(cfg("v9"), fmt.Sprintf("api: {port: %d}", ports[0]), fmt.Sprintf("api: {port: %d}", ports[2]), 1), "HOST", f.host))
 		p.waitFor("config reload not applied")
 		waitSnapshotSets(t, 1, "after a refused reload")
 		if got := get("/p"); got != want {
@@ -447,7 +451,14 @@ func TestFrozenReloadWithACacheRootNeedingJSONEscapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	moved := filepath.Join(t.TempDir(), "a&b <c>")
+	// "&", "<" and ">" are the characters encoding/json escapes in a
+	// string. "<" and ">" can't be in a Windows file name, so there only
+	// "&" is tested.
+	name := "a&b <c>"
+	if runtime.GOOS == "windows" {
+		name = "a&b"
+	}
+	moved := filepath.Join(t.TempDir(), name)
 	if err := os.Rename(root, moved); err != nil {
 		t.Fatal(err)
 	}

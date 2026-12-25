@@ -17,13 +17,16 @@ import (
 	"time"
 )
 
-// Response size caps for the small JSON documents. The tarball cap is
-// MaxTarballBytes. Build and Layout.Publish refuse to produce a manifest.json
-// or info.json over its cap, so nothing gets published that can't be read.
+// Size caps of the small JSON documents, as served by a registry and as
+// bundled in a pack. The tarball cap is MaxTarballBytes. Build and
+// Layout.Publish refuse to produce a manifest.json or info.json over its cap,
+// so nothing gets published that can't be read. What each may contain is
+// bounded as well, and where the numbers come from is worked out there: see
+// decode.go.
 const (
 	maxIndexBytes    = 4 << 20
 	maxManifestBytes = 256 << 10
-	maxInfoBytes     = 4 << 20
+	maxInfoBytes     = 2 << 20
 )
 
 // Timeouts for the phases of a registry request that have a natural bound.

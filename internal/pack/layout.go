@@ -293,6 +293,9 @@ func (l Layout) store(ref Reference, src *tarballSource, manifestJSON, infoJSON 
 	defer lockPack(dir)()
 
 	ix, _, err := l.reconcileLocked(dir, ref.Repository(), true)
+	if errors.Is(err, errIndexFull) {
+		return fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -421,13 +424,19 @@ func fileModTime(path string, fallback time.Time) time.Time {
 
 // marshalMetadata renders the manifest.json and info.json a registry serves
 // for a version, refusing (with ErrInvalidPack) any that exceed the size a
-// client will read: a version nobody can fetch must never be published, since
-// its tag can't be reused.
+// client will read or the limits it reads them with: a version nobody can
+// fetch must never be published, since its tag can't be reused. Build runs
+// the same check, so an author finds out when packing.
+//
+// manifest and info are documents that were themselves read with those
+// limits (or that Build derived from a config), so what is rendered here is
+// bounded; the size of their strings once escaped is checked before
+// rendering (see marshalBounded).
 func marshalMetadata(manifest *Manifest, info *Info) (manifestJSON, infoJSON []byte, err error) {
-	if manifestJSON, err = marshalJSON(manifest); err != nil {
+	if manifestJSON, err = marshalBounded(manifestFileName, manifest, maxManifestBytes, manifest.escapedSize()); err != nil {
 		return nil, nil, err
 	}
-	if infoJSON, err = marshalJSON(info); err != nil {
+	if infoJSON, err = marshalBounded(infoFileName, info, maxInfoBytes, info.escapedSize()); err != nil {
 		return nil, nil, err
 	}
 	if len(manifestJSON) > maxManifestBytes {
@@ -437,6 +446,12 @@ func marshalMetadata(manifest *Manifest, info *Info) (manifestJSON, infoJSON []b
 	if len(infoJSON) > maxInfoBytes {
 		return nil, nil, fmt.Errorf("%w: %s is %d bytes, over the %d-byte limit (too many mocks or too much metadata; split the pack)",
 			ErrInvalidPack, infoFileName, len(infoJSON), maxInfoBytes)
+	}
+	if _, err := parseManifest(manifestJSON); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	if _, err := parseInfo(infoJSON); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
 	}
 	return manifestJSON, infoJSON, nil
 }
@@ -450,6 +465,9 @@ func indexWith(ref Reference, ix *Index, v IndexVersion) ([]byte, error) {
 		ix.Name = ref.Repository()
 	}
 	if ix.Find(v.Tag) == nil {
+		if len(ix.Versions) >= maxIndexVersions {
+			return nil, fmt.Errorf("%w: %s already has %d versions, the most an %s may list", ErrInvalidPack, ref.Repository(), maxIndexVersions, IndexFileName)
+		}
 		if err := ix.add(v); err != nil {
 			return nil, err
 		}

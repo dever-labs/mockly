@@ -27,15 +27,27 @@ const (
 
 	// maxChecksumsBytes caps the bundled CHECKSUMS.sha256, which is held in
 	// memory like manifest.json and info.json (maxManifestBytes,
-	// maxInfoBytes). It fits maxArchiveEntries lines of the longest allowed
-	// path with room to spare.
-	maxChecksumsBytes = 4 << 20
+	// maxInfoBytes). It is exactly what maxArchiveEntries lines of the
+	// longest allowed path need: "<64 hex>  <path>\n".
+	maxChecksumsBytes = maxArchiveEntries * (checksumHexLen + 2 + maxPackPathBytes + 1)
+	checksumHexLen    = 64
 
-	// Allowance for tar framing on top of the entry bytes when capping the
-	// decompressed stream: per entry a header block, padding and a PAX
-	// extended header, plus the end-of-archive trailer.
-	tarEntryOverhead = 4 << 10
-	tarStreamSlack   = 1 << 20
+	// maxTarHeaderBytes caps, per archive, the tar metadata that is not an
+	// entry's own 512-byte header: PAX extended headers and GNU long-name
+	// records, which archive/tar reads and parses in full (up to 1 MiB
+	// each) before an entry is even seen. Build writes one such header —
+	// 1024 bytes — for each file whose path does not fit a plain tar header
+	// (see needsExtendedHeader) and for nothing else, so 1 MiB is room for
+	// 1024 such files; Build refuses to produce a pack with more.
+	maxTarHeaderBytes = 1 << 20
+	// tarPAXHeaderBytes is what one extended header for a long path costs.
+	tarPAXHeaderBytes = 1024
+
+	// maxTarTrailerBytes caps the zero padding after the end-of-archive
+	// marker (tar implementations pad to a record size, 10 KiB by default).
+	maxTarTrailerBytes = 64 << 10
+
+	tarBlock = 512
 )
 
 // archiveLimits are the bounds the archive walker enforces. They are a
@@ -45,36 +57,45 @@ type archiveLimits struct {
 	tarballBytes  int64 // compressed size
 	unpackedBytes int64 // sum of all entry sizes
 	entries       int
+	headerBytes   int64 // extended tar headers, in total (see maxTarHeaderBytes)
 }
 
-var defaultArchiveLimits = archiveLimits{tarballBytes: MaxTarballBytes, unpackedBytes: maxUnpackedBytes, entries: maxArchiveEntries}
+var defaultArchiveLimits = archiveLimits{tarballBytes: MaxTarballBytes, unpackedBytes: maxUnpackedBytes, entries: maxArchiveEntries, headerBytes: maxTarHeaderBytes}
 
-// streamBytes caps the whole decompressed tar stream, independent of what any
-// entry header claims.
-func (l archiveLimits) streamBytes() int64 {
-	return l.unpackedBytes + int64(l.entries)*tarEntryOverhead + tarStreamSlack
+// errOverBudget is returned by budgetReader once the current allowance is
+// spent.
+var errOverBudget = errors.New("decompressed stream exceeds its allowance")
+
+// budgetReader is the decompressed side of the walker. The walker knows, at
+// every point, exactly how many bytes of tar the next step may consume — the
+// headers leading up to an entry, that entry's declared size, the padding
+// after the end-of-archive marker — and grants just that; a read beyond the
+// allowance fails (rather than reporting EOF like io.LimitedReader, so it is
+// never mistaken for a truncated archive). That is what bounds
+// decompression: nothing in the stream, tar metadata included, is ever read
+// on the strength of what the stream itself claims.
+type budgetReader struct {
+	r     io.Reader
+	allow int64 // what may still be read under the current grant
+	read  int64 // bytes delivered so far, in total
 }
 
-// errStreamTooLarge is returned by cappedReader once its budget is spent.
-var errStreamTooLarge = errors.New("decompressed stream exceeds the size limit")
+// grant replaces the allowance.
+func (b *budgetReader) grant(n int64) { b.allow = n }
 
-// cappedReader reads at most n bytes from r and then fails, rather than
-// reporting EOF like io.LimitedReader, so an oversized stream is an explicit
-// error and never mistaken for a truncated archive.
-type cappedReader struct {
-	r io.Reader
-	n int64
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.n <= 0 {
-		return 0, errStreamTooLarge
+func (b *budgetReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
-	if int64(len(p)) > c.n {
-		p = p[:c.n]
+	if b.allow <= 0 {
+		return 0, errOverBudget
 	}
-	n, err := c.r.Read(p)
-	c.n -= int64(n)
+	if int64(len(p)) > b.allow {
+		p = p[:b.allow]
+	}
+	n, err := b.r.Read(p)
+	b.allow -= int64(n)
+	b.read += int64(n)
 	return n, err
 }
 
@@ -154,23 +175,31 @@ func (a *ArchiveInfo) Integrity() string { return FormatIntegrity(a.Tarball.SHA2
 // ever held in memory. It enforces:
 //
 //   - size limits: the compressed tarball (MaxTarballBytes), the sum of all
-//     entry sizes, the entry count, the whole decompressed stream (so tar
-//     metadata can't be used as a bomb), and each metadata document; an
-//     entry whose declared size breaks a limit is refused before any of its
-//     body is read;
-//   - only regular files — no links, devices, directories or sparse entries
-//     (old GNU or PAX "GNU.sparse.*"), which expand without consuming input;
-//   - entry names that are safe and portable (see checkPackPath), with no
-//     duplicates, no two names differing only in letter case, and no name
-//     that is both a file and a directory;
+//     entry sizes, the entry count, the extended tar headers between entries
+//     (maxTarHeaderBytes in total, so tar metadata can't be used as a bomb),
+//     and each metadata document; an entry whose declared size breaks a
+//     limit is refused before any of its body is read;
+//   - what the metadata documents decode to, not only their size: element
+//     counts, string lengths and nesting are bounded while they are read
+//     (see strictjson.go and decode.go), and CHECKSUMS.sha256 is exactly one
+//     well-formed line per source file;
+//   - only regular files — no links, devices or sparse entries (old GNU or
+//     PAX "GNU.sparse.*"), which expand without consuming input, and no
+//     directory entries at all (a pack's directories are implied by its
+//     file names);
+//   - entry names that are safe and portable (see checkPackPath) and written
+//     in their one clean form ("a/b", never "./a/b", "a//b" or "a/"), with
+//     no duplicates, no two names differing only in letter case, and no
+//     name that is both a file and a directory;
 //   - manifest.json, info.json and CHECKSUMS.sha256 present, and every source
 //     file listed in CHECKSUMS.sha256 with a matching sha256 (and nothing
 //     unlisted). Entries may come in any order: each file is hashed as it
 //     streams past and the digests are compared once the whole archive has
 //     been read;
 //   - the manifest's entrypoint is one of the bundled files;
-//   - a clean end: nothing but zero padding after the tar end-of-archive
-//     marker, a valid gzip trailer (CRC and length), a single gzip member,
+//   - a clean end: the tar end-of-archive marker (two zero blocks) right
+//     after the last entry, nothing but a bounded amount of zero padding
+//     after it, a valid gzip trailer (CRC and length), a single gzip member,
 //     and no bytes after it.
 //
 // It does not compare the tarball's digest with anything: the digest of the
@@ -238,8 +267,9 @@ func walkArchive(r io.Reader, limits archiveLimits, sink entrySink) (*ArchiveInf
 	// what is wrong with the bytes.
 	readErr := func(doing string, err error) error {
 		switch {
-		case errors.Is(err, errStreamTooLarge):
-			return tooLarge
+		case errors.Is(err, errOverBudget):
+			return fmt.Errorf("pack: tarball has more than %d bytes of extended tar headers (at most %d of a pack's files can have a path too long for a plain tar header)",
+				limits.headerBytes, limits.headerBytes/tarPAXHeaderBytes)
 		case errors.Is(err, errTarballTooLarge):
 			return fmt.Errorf("pack: tarball is over the %d-byte limit", limits.tarballBytes)
 		case errors.Is(err, gzip.ErrChecksum):
@@ -265,26 +295,46 @@ func walkArchive(r io.Reader, limits archiveLimits, sink entrySink) (*ArchiveInf
 	defer gz.Close() //nolint:errcheck // read-only
 	gz.Multistream(false)
 
-	// The stream cap is what actually bounds decompression: the per-entry
-	// checks below trust header sizes, and tar metadata (e.g. a run of PAX
-	// extended headers) is consumed without ever becoming an entry.
-	stream := &cappedReader{r: gz, n: limits.streamBytes()}
+	stream := &budgetReader{r: gz}
 	tr := tar.NewReader(stream)
+	headerBudget := limits.headerBytes // extended headers still allowed
+	var padding int64                  // after the previous entry's body
 
 	info := &ArchiveInfo{}
 	names := newNameSet(limits.entries)
-	digests := map[string]string{}  // source file -> sha256 hex
-	metadata := map[string][]byte{} // the three metadata documents
+	digests := map[string]*fileDigest{} // by source file
+	metadata := map[string][]byte{}     // the three metadata documents
 	copyBuf := make([]byte, 64<<10)
 	entries := 0
+	h := sha256.New() // of the entry being read
+	src := &readRecorder{r: tr}
 	for {
+		// Up to the next entry archive/tar may read: the padding of the
+		// previous one, a header block, and whatever extended headers the
+		// archive still has budget for (it reads and parses those itself,
+		// without ever surfacing them as entries). The extra block is the
+		// second half of the end-of-archive marker.
+		before := stream.read
+		stream.grant(padding + 2*tarBlock + headerBudget)
 		hdr, err := tr.Next()
+		extended := stream.read - before - padding - tarBlock
 		if errors.Is(err, io.EOF) {
+			// archive/tar also reports a stream that simply stops between
+			// entries, or after one zero block, as a clean end. A pack must
+			// carry the marker: without it nothing tells a complete archive
+			// from one cut short at an entry boundary.
+			if extended != tarBlock {
+				return nil, errors.New("pack: tarball is truncated (no end-of-archive marker)")
+			}
 			break
 		}
 		if err != nil {
 			return nil, readErr("reading tarball", err)
 		}
+		if extended > headerBudget {
+			return nil, readErr("reading tarball", errOverBudget)
+		}
+		headerBudget -= extended
 		// Sparse entries expand to their logical size without consuming
 		// input, so no cap on the stream bounds them. archive/tar expands
 		// the PAX flavour transparently (the entry looks like a regular
@@ -320,8 +370,9 @@ func walkArchive(r io.Reader, limits archiveLimits, sink entrySink) (*ArchiveInf
 
 		// One pass over the body: hash it, keep it if it is metadata, and
 		// hand it to the sink.
-		h := sha256.New()
-		src := &readRecorder{r: tr}
+		stream.grant(hdr.Size)
+		padding = -hdr.Size & (tarBlock - 1)
+		h.Reset()
 		var body io.Reader = io.TeeReader(src, h)
 		var kept *bytes.Buffer
 		if isMetadata {
@@ -347,14 +398,16 @@ func walkArchive(r io.Reader, limits archiveLimits, sink entrySink) (*ArchiveInf
 			metadata[name] = kept.Bytes()
 		} else {
 			sum := hex.EncodeToString(h.Sum(nil))
-			digests[name] = sum
+			digests[name] = &fileDigest{sha256: sum}
 			info.Files = append(info.Files, ArchiveFile{Name: name, Size: hdr.Size, SHA256: sum})
 		}
 	}
 
 	// The tar reader stops at the end-of-archive marker. Read on to the end
 	// of the gzip stream: that is what verifies its CRC, and anything but
-	// zero padding there is data the reader never looked at.
+	// (a bounded amount of) zero padding there is data the reader never
+	// looked at.
+	stream.grant(maxTarTrailerBytes)
 	for {
 		n, err := stream.Read(copyBuf)
 		for _, b := range copyBuf[:n] {
@@ -364,6 +417,9 @@ func walkArchive(r io.Reader, limits archiveLimits, sink entrySink) (*ArchiveInf
 		}
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if errors.Is(err, errOverBudget) {
+			return nil, fmt.Errorf("pack: tarball has more than %d bytes of padding after the end-of-archive marker", maxTarTrailerBytes)
 		}
 		if err != nil {
 			return nil, readErr("reading tarball", err)
@@ -426,7 +482,12 @@ func cleanEntryName(name string) (string, error) {
 	if !validPackPath(name) {
 		return "", fmt.Errorf("pack: unsafe tarball entry %q", name)
 	}
-	name = path.Clean(name)
+	// One spelling per file. In particular not "a/": tar implementations
+	// disagree on whether a regular-file entry named like a directory is a
+	// file, a directory or nothing.
+	if path.Clean(name) != name {
+		return "", fmt.Errorf("pack: unsafe tarball entry %q: it is not a clean path (no trailing slash, \"./\" or \"//\")", name)
+	}
 	if err := checkPackPath(name); err != nil {
 		return "", fmt.Errorf("pack: unsafe tarball entry %q: %w", name, err)
 	}
@@ -442,35 +503,67 @@ func validPackPath(name string) bool {
 		!strings.Contains(name, "..") && path.Clean(name) != "."
 }
 
-// verifyChecksums checks CHECKSUMS.sha256 ("<hex>  <path>" lines) against the
-// sha256 of each source file: every file listed, every listed file present
-// and matching.
-func verifyChecksums(checksums []byte, digests map[string]string) error {
-	listed := make(map[string]bool, len(digests))
-	for _, line := range strings.Split(strings.TrimRight(string(checksums), "\n"), "\n") {
-		if line == "" {
-			continue
+// fileDigest is what the walker computed for one source file, and whether
+// CHECKSUMS.sha256 has accounted for it yet.
+type fileDigest struct {
+	sha256 string // hex
+	listed bool
+}
+
+// verifyChecksums checks CHECKSUMS.sha256 against the sha256 of each source
+// file: every file listed, every listed file present and matching. The format
+// is exactly what Build writes and sha256sum reads — one "<64 lower-case hex
+// digits>  <path>" line per file, each ended by a newline (the last one may
+// lack it) — and nothing else: no blank lines, no file listed twice. A line
+// that is not about a file of the pack is an error at once, so the work done
+// here is bounded by the number of files, not by the size of the document.
+func verifyChecksums(checksums []byte, digests map[string]*fileDigest) error {
+	listed := 0
+	for rest, n := checksums, 1; len(rest) > 0; n++ {
+		var line []byte
+		line, rest, _ = bytes.Cut(rest, []byte("\n"))
+		if len(line) == 0 {
+			return fmt.Errorf("pack: %s line %d is blank", checksumsFileName, n)
 		}
-		want, name, ok := strings.Cut(line, "  ")
-		if !ok {
-			return fmt.Errorf("pack: malformed %s line %q", checksumsFileName, line)
+		want, name, ok := bytes.Cut(line, []byte("  "))
+		if !ok || len(want) != checksumHexLen || len(bytes.Trim(want, "0123456789abcdef")) != 0 || len(name) == 0 || len(name) > maxPackPathBytes {
+			return fmt.Errorf("pack: malformed %s line %d (want \"<sha256 hex>  <path>\")", checksumsFileName, n)
 		}
-		got, present := digests[name]
+		file, present := digests[string(name)]
 		if !present {
 			return fmt.Errorf("pack: %s lists %q, which is not in the pack", checksumsFileName, name)
 		}
-		if listed[name] {
+		if file.listed {
 			return fmt.Errorf("pack: %s lists %q more than once", checksumsFileName, name)
 		}
-		if got != want {
+		if file.sha256 != string(want) {
 			return fmt.Errorf("pack: checksum mismatch for %q", name)
 		}
-		listed[name] = true
+		file.listed = true
+		listed++
 	}
-	for name := range digests {
-		if !listed[name] {
-			return fmt.Errorf("pack: file %q is not listed in %s", name, checksumsFileName)
+	if listed != len(digests) {
+		for name, file := range digests {
+			if !file.listed {
+				return fmt.Errorf("pack: file %q is not listed in %s", name, checksumsFileName)
+			}
 		}
 	}
 	return nil
+}
+
+// needsExtendedHeader reports whether archive/tar has to write a PAX
+// extended header for a file of this (validated, ASCII) name: it does unless
+// the name fits the 100-byte name field of a plain header, or splits at a
+// "/" into at most 155 bytes of prefix and 100 of name. It mirrors
+// archive/tar's own rule (splitUSTARPath); Build uses it to say up front
+// that a pack has too many such names, and the validation Build runs on its
+// own output is what actually enforces the limit.
+func needsExtendedHeader(name string) bool {
+	const nameSize, prefixSize = 100, 155
+	if len(name) <= nameSize {
+		return false
+	}
+	i := strings.LastIndex(name[:min(len(name), prefixSize+1)], "/")
+	return i <= 0 || len(name)-i-1 > nameSize
 }

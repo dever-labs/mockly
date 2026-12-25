@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"schema_version\":1,\"name\":\"team/api\",\"tag\":\"1.0.0\",\"entrypoint\":\"mockly.yaml\",\"mockly_min_version\":\"1.2.0\",\"footprint\":{\"http\":[{\"port\":8080,\"paths\":[\"/a\",\"re:^/b/(?P<id>\\\\d+)$\"]}],\"grpc\":[{\"port\":9000,\"services\":[\"pkg.Svc/Get\"]}],\"mqtt\":[{\"port\":1883}]},\"tarball\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size_bytes\":123}}")

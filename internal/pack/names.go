@@ -67,11 +67,13 @@ func checkPackPath(name string) error {
 			return fmt.Errorf("it contains %q, which is not allowed in file names on Windows", r)
 		}
 	}
-	segments := strings.Split(name, "/")
-	if len(segments) > maxPackPathDepth {
-		return fmt.Errorf("it is nested %d levels deep, over the limit of %d", len(segments), maxPackPathDepth)
-	}
-	for _, seg := range segments {
+	depth := 0
+	for rest, more := name, true; more; {
+		var seg string
+		seg, rest, more = strings.Cut(rest, "/")
+		if depth++; depth > maxPackPathDepth {
+			return fmt.Errorf("it is nested more than %d levels deep", maxPackPathDepth)
+		}
 		if seg == "" || seg == "." {
 			return errors.New("it is not a clean path")
 		}

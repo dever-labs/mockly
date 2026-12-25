@@ -341,7 +341,7 @@ func TestInspectArchiveNameHygiene(t *testing.T) {
 		"checksums.sha256":            {[]string{"checksums.sha256"}, "CHECKSUMS.sha256 only in letter case"},
 		"path too long":               {[]string{long(100) + "/" + long(100) + "/" + long(60)}, "over the 255-byte limit"},
 		"segment too long":            {[]string{"a/" + long(129)}, "over the 128-byte limit"},
-		"nested too deep":             {[]string{deep}, "nested 33 levels deep"},
+		"nested too deep":             {[]string{deep}, "nested more than 32 levels deep"},
 	}
 	for name, tc := range rejected {
 		t.Run(name, func(t *testing.T) {
@@ -372,7 +372,7 @@ func TestInspectArchiveNameHygiene(t *testing.T) {
 // whose header declares more than its cap is refused on the header alone —
 // here the body isn't even in the stream.
 func TestInspectArchiveRefusesOversizedMetadataBeforeReadingIt(t *testing.T) {
-	for name, limit := range map[string]int64{"manifest.json": 256 << 10, "info.json": 4 << 20, "CHECKSUMS.sha256": 4 << 20} {
+	for name, limit := range map[string]int64{"manifest.json": 256 << 10, "info.json": 2 << 20, "CHECKSUMS.sha256": 10000 * (64 + 2 + 255 + 1)} {
 		t.Run(name, func(t *testing.T) {
 			tb := gzipTar(t, func(tw *tar.Writer, _ *gzip.Writer) {
 				if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: limit + 1, Typeflag: tar.TypeReg}); err != nil {

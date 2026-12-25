@@ -2,7 +2,6 @@ package pack
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -190,6 +189,9 @@ func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *Reconcil
 	if bytes.Equal(indexJSON, raw) {
 		return ix, report, nil
 	}
+	if len(ix.Versions) > maxIndexVersions {
+		return nil, nil, fmt.Errorf("pack: the reconciled %s for %s would list %d versions, over the limit of %d clients accept", IndexFileName, repo, len(ix.Versions), maxIndexVersions)
+	}
 	if len(indexJSON) > maxIndexBytes {
 		return nil, nil, fmt.Errorf("pack: the reconciled %s for %s would be %d bytes, over the %d-byte limit clients accept", IndexFileName, repo, len(indexJSON), maxIndexBytes)
 	}
@@ -199,6 +201,10 @@ func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *Reconcil
 	report.Rewritten = true
 	return ix, report, nil
 }
+
+// errIndexFull is matched by the error for a stored index.json that already
+// lists more versions than a client reads.
+var errIndexFull = errors.New("index is full")
 
 // parseStoredIndex reads a registry's own index.json for repo. What can be
 // repaired comes back as a (possibly empty) index plus a description of the
@@ -210,10 +216,19 @@ func parseStoredIndex(raw []byte, repo string) (ix *Index, problem string, err e
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return empty, "empty", nil
 	}
-	var parsed Index
-	if err := json.Unmarshal(raw, &parsed); err != nil {
+	if len(raw) > maxIndexBytes {
+		return nil, "", fmt.Errorf("%w: it is %d bytes, over the %d-byte limit clients accept (the pack has too many versions)", errIndexFull, len(raw), maxIndexBytes)
+	}
+	decoded, err := decodeIndex(raw)
+	if errors.Is(err, errTooManyEntries) {
+		// Not damage: rebuilding it from the version directories would give
+		// the same list, and dropping any of it would unpublish versions.
+		return nil, "", fmt.Errorf("%w: it lists more than %d versions (the pack has too many versions)", errIndexFull, maxIndexVersions)
+	}
+	if err != nil {
 		return empty, fmt.Sprintf("unparseable (%v)", err), nil
 	}
+	parsed := *decoded
 	switch {
 	case parsed.SchemaVersion > SchemaVersion:
 		return nil, "", fmt.Errorf("schema_version %d is newer than this mockly understands (%d); not touching it", parsed.SchemaVersion, SchemaVersion)

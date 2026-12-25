@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -97,6 +98,17 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		if err := names.add(rel); err != nil {
 			return nil, fmt.Errorf("pack: cannot bundle %q: the pack would have %w", rel, err)
 		}
+	}
+	// A path too long for a plain tar header costs an extended header, and
+	// a pack's allowance for those is bounded (see maxTarHeaderBytes).
+	longNames := 0
+	for _, rel := range sourceFiles {
+		if needsExtendedHeader(rel) {
+			longNames++
+		}
+	}
+	if most := maxTarHeaderBytes / tarPAXHeaderBytes; longNames > most {
+		return nil, fmt.Errorf("pack: %d files have a path too long for a plain tar header (over 100 bytes, with no \"/\" splitting it into at most 155 + 100 bytes); a pack can hold at most %d such files — shorten their names", longNames, most)
 	}
 	if len(sourceFiles)+len(metadataNames) > maxArchiveEntries {
 		return nil, fmt.Errorf("pack: %d files is over the limit of %d per pack", len(sourceFiles), maxArchiveEntries-len(metadataNames))
@@ -343,6 +355,19 @@ func buildChecksums(sourceDir string, sourceFiles []string) ([]byte, map[string]
 	return []byte(strings.Join(lines, "\n") + "\n"), sizes, nil
 }
 
+// copyBuffers are the buffers streamed copies run through. io.Copy allocates
+// a fresh 32 KiB one per call, which for a pack of 10,000 small files is
+// 320 MiB of garbage per pass.
+var copyBuffers = sync.Pool{New: func() any { b := make([]byte, 64<<10); return &b }}
+
+// copyStream is io.Copy through a pooled buffer.
+func copyStream(dst io.Writer, src io.Reader) (int64, error) {
+	buf := copyBuffers.Get().(*[]byte)
+	defer copyBuffers.Put(buf)
+	// (The wrappers keep io.CopyBuffer on the buffer it was given.)
+	return io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, *buf)
+}
+
 // hashFile returns the sha256 (hex) and size of the file at path, read as a
 // stream.
 func hashFile(path string) (sum string, size int64, err error) {
@@ -352,7 +377,7 @@ func hashFile(path string) (sum string, size int64, err error) {
 	}
 	defer f.Close() //nolint:errcheck // read-only
 	h := sha256.New()
-	if size, err = io.Copy(h, f); err != nil {
+	if size, err = copyStream(h, f); err != nil {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), size, nil

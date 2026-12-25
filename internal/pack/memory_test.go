@@ -30,6 +30,12 @@ const memoryBudget = 32 << 20
 // buffer holding the tarball or a large entry counts towards it in full.
 func measureMemory(t *testing.T, what string, fn func()) {
 	t.Helper()
+	measureMemoryWithin(t, what, memoryBudget, fn)
+}
+
+// measureMemoryWithin is measureMemory with the budget given.
+func measureMemoryWithin(t *testing.T, what string, memoryBudget uint64, fn func()) {
+	t.Helper()
 	runtime.GC()
 	var before, after, sample runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -62,7 +68,7 @@ func measureMemory(t *testing.T, what string, fn func()) {
 
 	total := after.TotalAlloc - before.TotalAlloc
 	growth := peak.Load() - before.HeapAlloc
-	t.Logf("%-28s allocated %6.2f MiB in total, peak heap growth %6.2f MiB, in %s",
+	t.Logf("%-44s allocated %6.2f MiB in total, peak heap growth %6.2f MiB, in %s",
 		what+":", float64(total)/(1<<20), float64(growth)/(1<<20), took.Round(time.Millisecond))
 	if total > memoryBudget {
 		t.Errorf("%s allocated %d bytes in total, over the %d-byte budget: something is holding pack content in memory", what, total, memoryBudget)

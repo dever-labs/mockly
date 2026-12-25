@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dever-labs/mockly/internal/pack"
 )
@@ -133,20 +135,56 @@ func paxHeaderBlock(size int) []byte {
 	return out
 }
 
-// TestReadArchiveCapsDecompressedStream covers what no header check can: tar
-// metadata that is decompressed and discarded without ever becoming an entry.
-func TestReadArchiveCapsDecompressedStream(t *testing.T) {
-	tb := gzipTar(t, func(_ *tar.Writer, raw *gzip.Writer) {
-		// 4 x ~512 KiB of extended headers, then nothing: well over the
-		// stream cap of a 1 KiB / 2-entry limit (~1 MiB).
-		for i := 0; i < 4; i++ {
-			if _, err := raw.Write(paxHeaderBlock(512 << 10)); err != nil {
+// TestInspectArchiveCapsExtendedHeaders covers what no entry check can: tar
+// metadata (PAX extended headers) that archive/tar reads, parses and
+// discards without it ever becoming an entry. 220 one-MiB headers used to be
+// decompressed and parsed in full (six seconds) before the archive was
+// refused; now the walker stops reading at the archive's header allowance.
+func TestInspectArchiveCapsExtendedHeaders(t *testing.T) {
+	bomb := func(headers, size int) []byte {
+		return gzipTar(t, func(_ *tar.Writer, raw *gzip.Writer) {
+			for i := 0; i < headers; i++ {
+				if _, err := raw.Write(paxHeaderBlock(size)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := raw.Write(append(rawValidPack(), tarEnd...)); err != nil {
 				t.Fatal(err)
 			}
-		}
-	})
-	_, err := pack.ReadArchiveWithLimits(tb, 1024, 2)
-	if err == nil || !strings.Contains(err.Error(), "unpacks to more than") {
-		t.Fatalf("err = %v, want the unpacked-size limit", err)
+		})
 	}
+	// Under the allowance (1 MiB in total): headers are tar's business.
+	if _, err := inspect(t, bomb(3, 256<<10)); err != nil {
+		t.Fatalf("768 KiB of extended headers: %v", err)
+	}
+	for name, tb := range map[string][]byte{
+		"one header over the allowance": bomb(1, 1<<20-64),
+		"many small headers":            bomb(5, 256<<10),
+		"220 x 1 MiB":                   bomb(220, 1<<20-64),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var counted countingReader
+			counted.r = bytes.NewReader(tb)
+			start := time.Now()
+			_, err := pack.InspectArchive(&counted)
+			if err == nil || !strings.Contains(err.Error(), "more than 1048576 bytes of extended tar headers") {
+				t.Fatalf("err = %v, want the extended-header limit", err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("took %s to refuse", took)
+			}
+		})
+	}
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }

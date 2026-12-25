@@ -222,6 +222,8 @@ func TestStrictDecodersRejectMalformedJSON(t *testing.T) {
 		{"passive_ports from twice", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":1,"from":2,"to":3}}]}}`, "more than once"},
 		{"passive_ports string", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":"1","to":3}}]}}`, "a passive port is not a number"},
 		{"passive_ports zero", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":0,"to":3}}]}}`, "out of range"},
+		{"passive_ports wider than an int32", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":4294967297,"to":4294967298}}]}}`, "out of range"},
+		{"port below int32", `{"schema_version":1,"footprint":{"http":[{"port":-4294967216}]}}`, "out of range"},
 		{"passive_ports past 65535", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":65000,"to":65536}}]}}`, "out of range"},
 		{"passive_ports backwards", `{"schema_version":1,"footprint":{"ftp":[{"port":21,"passive_ports":{"from":50999,"to":50000}}]}}`, "from 50999 down to 50000"},
 		{"old schema", `{"schema_version":0}`, "unsupported schema_version 0"},

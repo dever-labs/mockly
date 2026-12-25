@@ -318,9 +318,6 @@ func completeVersion(verDir, repo, tag string) (IndexVersion, bool) {
 	if err != nil || m.Name != repo || m.Tag != tag || m.Tarball == nil {
 		return IndexVersion{}, false
 	}
-	if _, err := integrityHex(integrityPrefix + m.Tarball.SHA256); err != nil {
-		return IndexVersion{}, false
-	}
 	fi, err := os.Stat(filepath.Join(verDir, TarballName))
 	if err != nil || fi.Size() != m.Tarball.SizeBytes {
 		return IndexVersion{}, false

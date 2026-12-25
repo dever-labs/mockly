@@ -17,6 +17,15 @@ func statOwner(fi os.FileInfo) (uid, gid int, ok bool) {
 	return int(st.Uid), int(st.Gid), true
 }
 
+// hardLinks returns the number of names the file fi describes has.
+func hardLinks(fi os.FileInfo) (n uint64, ok bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(st.Nlink), true //nolint:unconvert // the field's type differs between platforms
+}
+
 // lockWriteTarget takes the write lock of the file at target — an exclusive
 // flock on the file itself — waiting for whoever holds it, and returns the
 // function releasing it. The file is the lock (rather than a lock file next

@@ -266,16 +266,20 @@ func TestReconcileOnlyIndexesCompleteVersions(t *testing.T) {
 		})
 	}
 
-	// A directory whose name is not a version is never one, whatever it holds.
-	l, v := newVersionFixture(t)
-	packDir := filepath.Dir(v.dir)
-	if err := os.Rename(v.dir, filepath.Join(packDir, "latest")); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(packDir, "index.json"), `{"schema_version":1,"name":"team/api","versions":[]}`)
-	rep, err := l.Reconcile("team", "api")
-	if err != nil || len(rep.Added) != 0 || strings.Join(rep.Incomplete, ",") != "latest" {
-		t.Fatalf("report = %+v, err = %v", rep, err)
+	// A directory whose name is not a version is never one, whatever it
+	// holds — even a manifest that agrees with the name.
+	for _, name := range []string{"latest", "1.0", "1.0.0+build"} {
+		l, v := newVersionFixture(t)
+		packDir := filepath.Dir(v.dir)
+		writeFile(t, filepath.Join(v.dir, "manifest.json"), strings.Replace(v.manifest, `"tag": "1.0.0"`, `"tag": "`+name+`"`, 1))
+		if err := os.Rename(v.dir, filepath.Join(packDir, name)); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(packDir, "index.json"), `{"schema_version":1,"name":"team/api","versions":[]}`)
+		rep, err := l.Reconcile("team", "api")
+		if err != nil || len(rep.Added) != 0 || strings.Join(rep.Incomplete, ",") != name {
+			t.Fatalf("%s: report = %+v, err = %v", name, rep, err)
+		}
 	}
 }
 

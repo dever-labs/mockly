@@ -92,6 +92,16 @@ func TestBuildNeverLeavesTheSourceDirectory(t *testing.T) {
 		})
 	}
 
+	t.Run("sibling directory with the pack directory's name as a prefix", func(t *testing.T) {
+		// ".../pack-secrets" starts with ".../pack" and is not inside it.
+		src, _ := linkedSource(t, "  - f/key\n")
+		writeFile(t, src+"-secrets/key", "PRIVATE KEY")
+		symlink(t, filepath.Join("..", "..", "pack-secrets", "key"), filepath.Join(src, "f", "key"))
+		if _, err := buildBoth(t, src); err == nil || !strings.Contains(err.Error(), `"f/key" is a symbolic link to`) || !strings.Contains(err.Error(), "outside the pack directory") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
 	t.Run("entrypoint", func(t *testing.T) {
 		src, outside := linkedSource(t, "  - bodies/*\n")
 		writeFile(t, filepath.Join(outside, "mockly.yaml"), sampleEntrypoint)

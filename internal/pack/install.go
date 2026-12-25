@@ -29,6 +29,14 @@ const (
 	// is not taken on trust either — its kept tarball must still have the
 	// pinned digest and its extracted files must be exactly that tarball's
 	// content (see CachedPack.Verify).
+	//
+	// Nor is the cache trusted to stay as it was found. The packs a frozen
+	// Install returns are private snapshots: each Installed.Pack.Dir is a
+	// fresh directory, readable by the current user only, holding the files
+	// of the pinned tarball as extracted in the very pass that checked its
+	// digest. They exist until the Installer is closed (see
+	// Installer.Close), which the caller must do once nothing reads them
+	// any more.
 	ModeFrozen
 )
 
@@ -47,6 +55,44 @@ type Installer struct {
 	Log func(msg string)
 
 	logMu sync.Mutex
+
+	snapMu    sync.Mutex
+	snapshots *snapshotSet // of ModeFrozen installs; nil until the first
+}
+
+// Close removes the private snapshots this Installer's ModeFrozen installs
+// returned (see ModeFrozen): after it, the Dir of those packs is gone —
+// including those of an Install that failed halfway. Packs from the other
+// modes live in the shared cache and are not affected. Close is safe to
+// call more than once, and on an Installer that never ran a frozen install;
+// the Installer can be used again afterwards.
+//
+// A process that exits without calling it leaves its snapshots behind; the
+// next frozen install, by any process, removes them.
+func (in *Installer) Close() error {
+	in.snapMu.Lock()
+	defer in.snapMu.Unlock()
+	if in.snapshots == nil {
+		return nil
+	}
+	err := in.snapshots.close()
+	in.snapshots = nil
+	return err
+}
+
+// snapshot returns a private copy of the cached pack p, whose tarball must
+// have the digest integrity.
+func (in *Installer) snapshot(p *CachedPack, integrity string) (*CachedPack, error) {
+	in.snapMu.Lock()
+	defer in.snapMu.Unlock()
+	if in.snapshots == nil {
+		set, err := newSnapshotSet()
+		if err != nil {
+			return nil, err
+		}
+		in.snapshots = set
+	}
+	return in.snapshots.add(p, integrity)
 }
 
 func (in *Installer) note(format string, args ...any) {
@@ -166,7 +212,24 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 				return err
 			}
 		}
-		if err := CheckMinVersion(p.Manifest, r.spec.Ref.RepositoryRef()+":"+r.entry.ResolvedTag); err != nil {
+		label := r.spec.Ref.RepositoryRef() + ":" + r.entry.ResolvedTag
+		if opts.Mode == ModeFrozen {
+			// Whether it was just downloaded or found in the cache: what is
+			// handed out is a private copy, extracted from the pinned
+			// tarball, not the shared directory that was verified.
+			snap, err := in.snapshot(p, r.entry.Integrity)
+			if err != nil {
+				return fmt.Errorf("pack: %s: making a private copy of the pack %s pins as %s: %w — if the cache was modified, run `mockly cache clean` to fetch it again",
+					label, LockFileName, r.entry.Integrity, err)
+			}
+			// The same question the cache entry was asked, of the copy.
+			if snap.Manifest.Name != r.spec.Ref.Repository() || snap.Manifest.Tag != r.entry.ResolvedTag {
+				return fmt.Errorf("pack: %s pins %s to %s, but that tarball is %s:%s",
+					LockFileName, label, r.entry.Integrity, snap.Manifest.Name, snap.Manifest.Tag)
+			}
+			p = snap
+		}
+		if err := CheckMinVersion(p.Manifest, label); err != nil {
 			return err
 		}
 		out[i] = Installed{Spec: r.spec, Entry: r.entry, Pack: p}

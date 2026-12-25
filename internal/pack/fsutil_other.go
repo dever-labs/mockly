@@ -11,6 +11,9 @@ import (
 // statOwner reports that files have no uid/gid owner on this platform.
 func statOwner(os.FileInfo) (uid, gid int, ok bool) { return 0, 0, false }
 
+// hardLinks reports that link counts are not available on this platform.
+func hardLinks(os.FileInfo) (n uint64, ok bool) { return 0, false }
+
 // writeTargetLocks serialises writers of one file within this process.
 var writeTargetLocks sync.Map // path -> *sync.Mutex
 

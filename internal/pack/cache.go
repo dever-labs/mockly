@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // The pack cache is content-addressed by tarball digest. One entry is
@@ -32,7 +33,9 @@ const (
 	cacheContentDirName = "content"
 )
 
-// CachedPack is a verified, extracted pack in the content-addressed cache.
+// CachedPack is a verified, extracted pack: an entry of the content-addressed
+// cache or, from a --frozen-lockfile install, a private snapshot of one (see
+// Installer.Install).
 type CachedPack struct {
 	// Dir holds the pack's files at their original relative paths (the
 	// entrypoint and everything it references), plus the bundled
@@ -42,6 +45,7 @@ type CachedPack struct {
 	Manifest *Manifest
 
 	integrity string // "sha256-<hex>" of the tarball this entry is keyed by
+	tarball   string // where that tarball is, when it is not next to Dir
 }
 
 // EntrypointPath is the absolute path of the pack's mock definition file.
@@ -55,6 +59,9 @@ func (p *CachedPack) Integrity() string { return p.integrity }
 
 // TarballPath is where the entry keeps its verified pack.tar.gz.
 func (p *CachedPack) TarballPath() string {
+	if p.tarball != "" {
+		return p.tarball
+	}
 	return filepath.Join(filepath.Dir(p.Dir), TarballName)
 }
 
@@ -73,12 +80,13 @@ func integrityHex(integrity string) (string, error) {
 // that — the same model as Go's module cache; `mockly cache clean` resets it.
 // For a check that does not extend that trust, see CachedPack.Verify.
 //
-// What is checked on every load, because it decides which file gets served:
-// the entry has its tarball, a readable manifest.json, and an entrypoint
-// that is a safe relative path to a regular file inside the entry (reached
-// through real directories, not symlinks). An entry failing any of that
-// counts as not cached: callers fetch the pack again and the entry is
-// replaced.
+// What is checked on every load, in every mode, because it decides which
+// file gets served: the entry has its tarball (a regular file), its content
+// directory is a real directory, with a readable manifest.json, and the
+// entrypoint is a safe relative path to a regular file inside it (reached
+// through real directories — nothing on the way, the content directory
+// included, may be a symlink). An entry failing any of that counts as not
+// cached: callers fetch the pack again and the entry is replaced.
 func LoadCached(integrity string) (*CachedPack, error) {
 	h, err := integrityHex(integrity)
 	if err != nil {
@@ -98,6 +106,12 @@ func LoadCached(integrity string) (*CachedPack, error) {
 		return nil, nil
 	}
 	content := filepath.Join(entry, cacheContentDirName)
+	if fi, err := os.Lstat(content); err != nil || !fi.IsDir() {
+		return nil, nil //nolint:nilerr // no content directory of its own: not a cache entry
+	}
+	if fi, err := os.Lstat(filepath.Join(content, manifestFileName)); err != nil || !fi.Mode().IsRegular() {
+		return nil, nil //nolint:nilerr // likewise
+	}
 	data, err := os.ReadFile(filepath.Join(content, manifestFileName))
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil, nil
@@ -140,7 +154,10 @@ func regularFileInside(root, name string) bool {
 //   - the extracted tree must be exactly the tarball's content: every entry
 //     present as a regular file with the same bytes (the bundled
 //     manifest.json, info.json and CHECKSUMS.sha256 included), and nothing
-//     else — no extra file or directory, no symlink, no device.
+//     else — no extra file or directory, no symlink, no device;
+//   - no file in it may have another hard link: such a file can be changed
+//     through its other name, from outside the cache, at any time after
+//     this check (Unix; the link count is not looked at on Windows).
 //
 // Editing a cached file, or a file together with its CHECKSUMS.sha256 line,
 // or the cached manifest's entrypoint, therefore fails: none of them can be
@@ -206,6 +223,11 @@ func (p *CachedPack) verify() (*ArchiveInfo, error) {
 			return fmt.Errorf("%q is not a regular file", name)
 		case !known:
 			return fmt.Errorf("unexpected file %q", name)
+		}
+		if fi, err := d.Info(); err != nil {
+			return err
+		} else if links, ok := hardLinks(fi); ok && links > 1 {
+			return fmt.Errorf("%q has %d hard links: it can be modified from outside the cache", name, links)
 		}
 		got, _, err := hashFile(file)
 		if err != nil {
@@ -340,7 +362,7 @@ func storeCached(ctx context.Context, integrity string, obtain func(dst string) 
 		}
 	}
 
-	removeStaleTemps(parent)
+	removeStaleCacheTemps(parent, h)
 	stage, err := os.MkdirTemp(parent, "."+h+tempMarker+"*")
 	if err != nil {
 		return nil, err
@@ -357,7 +379,7 @@ func storeCached(ctx context.Context, integrity string, obtain func(dst string) 
 		return nil, &IntegrityError{Want: integrity, Got: FormatIntegrity(got)}
 	}
 	content := filepath.Join(stage, cacheContentDirName)
-	info, err := extractArchiveFile(tarball, content)
+	info, err := extractArchiveFile(tarball, content, true)
 	if err != nil {
 		return nil, err
 	}
@@ -395,13 +417,58 @@ func storeCached(ctx context.Context, integrity string, obtain func(dst string) 
 	return &CachedPack{Dir: filepath.Join(entry, cacheContentDirName), Manifest: info.Manifest, integrity: integrity}, nil
 }
 
+// removeStaleCacheTemps deletes the staging directories crashed stores left
+// in the cache's packs directory (".<digest>.tmp-<random>", and the
+// ".old" directories of replaced entries). The directory is shared by the
+// stores of every digest, each under its own lock, so age alone says
+// nothing: a download may legitimately take longer than any threshold. A
+// leftover is removed only if nobody can be working in it — its digest's
+// lock can be taken (ownHex is the digest whose lock the caller already
+// holds) — and, as a second condition, it is older than staleTempAge.
+// Best-effort: it never fails a store.
+func removeStaleCacheTemps(dir, ownHex string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !isTempName(name) || len(name) < 1+64+len(tempMarker) || !strings.HasPrefix(name[65:], tempMarker) {
+			continue // not a staging directory of this cache
+		}
+		h := name[1:65]
+		if _, err := integrityHex(integrityPrefix + h); err != nil {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil || time.Since(fi.ModTime()) < staleTempAge {
+			continue
+		}
+		if h != ownHex {
+			lockPath, err := packLockPath(h)
+			if err != nil {
+				continue
+			}
+			lock, err := TryLockFile(lockPath)
+			if err != nil {
+				continue // somebody is storing that digest right now
+			}
+			os.RemoveAll(filepath.Join(dir, name)) //nolint:errcheck,gosec // best-effort
+			lock.Unlock()                          //nolint:errcheck,gosec // nothing to do about a failed unlock
+			continue
+		}
+		os.RemoveAll(filepath.Join(dir, name)) //nolint:errcheck,gosec // best-effort
+	}
+}
+
 // extractArchiveFile validates the tarball at path as a stream (see
 // InspectArchive) while writing every entry — metadata documents included,
-// byte for byte — under dir, which it creates. Each file is fsynced, and
-// every directory once its files are in place. dir must be somewhere that
-// is discarded if this fails: entries are written before the archive as a
-// whole is known to be valid.
-func extractArchiveFile(path, dir string) (*ArchiveInfo, error) {
+// byte for byte — under dir, which it creates. With durable set each file is
+// fsynced, and every directory once its files are in place (a cache entry
+// must survive a crash; a snapshot that is thrown away need not). dir must
+// be somewhere that is discarded if this fails: entries are written before
+// the archive as a whole is known to be valid.
+func extractArchiveFile(path, dir string, durable bool) (*ArchiveInfo, error) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -429,18 +496,22 @@ func extractArchiveFile(path, dir string) (*ArchiveInfo, error) {
 			f.Close() //nolint:errcheck,gosec // already failing
 			return err
 		}
-		if err := f.Sync(); err != nil {
-			f.Close() //nolint:errcheck,gosec // already failing
-			return err
+		if durable {
+			if err := f.Sync(); err != nil {
+				f.Close() //nolint:errcheck,gosec // already failing
+				return err
+			}
 		}
 		return f.Close()
 	})
 	if err != nil {
 		return nil, err
 	}
-	for d := range dirs {
-		if err := syncDir(d); err != nil {
-			return nil, err
+	if durable {
+		for d := range dirs {
+			if err := syncDir(d); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return info, nil

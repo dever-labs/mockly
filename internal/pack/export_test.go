@@ -189,3 +189,20 @@ func StubLayoutRename(rename func(oldpath, newpath string) error) (restore func(
 
 // PackLockName is the name of the lock file in a pack directory.
 const PackLockName = packLockName
+
+// SetSnapshotHook installs a function called with the cached tarball's path
+// just before a frozen install extracts its private copy from it, and
+// returns a function removing it.
+func SetSnapshotHook(hook func(tarballPath string)) (restore func()) {
+	snapshotHook = hook
+	return func() { snapshotHook = nil }
+}
+
+// PackLockPath is the lock file serialising the stores of one digest.
+var PackLockPath = packLockPath
+
+// StoreCachedWith stores a pack whose tarball obtain writes to the path it
+// is given, returning the digest it claims to have written.
+func StoreCachedWith(integrity string, obtain func(dst string) (sha256hex string, err error)) (*CachedPack, error) {
+	return storeCached(context.Background(), integrity, obtain, nil)
+}

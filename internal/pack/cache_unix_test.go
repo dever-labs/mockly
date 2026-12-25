@@ -3,6 +3,7 @@
 package pack_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -42,5 +43,34 @@ func TestBuildRefusesSpecialFiles(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), `cannot bundle "fixtures/pipe": not a regular file`) {
 			t.Fatalf("Build(%+v): err = %v", opts, err)
 		}
+	}
+}
+
+// TestVerifyRejectsHardLinkedFiles: a cached file with a second name
+// elsewhere holds the right bytes now and whatever its other name's owner
+// writes later; --frozen-lockfile does not vouch for it.
+func TestVerifyRejectsHardLinkedFiles(t *testing.T) {
+	tarball, integrity, _ := cacheFixture(t)
+	stored, err := pack.StoreCached(integrity, tarball)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stored.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(filepath.Dir(filepath.Dir(stored.Dir)), "other-name")
+	if err := os.Link(filepath.Join(stored.Dir, "mockly.yaml"), outside); err != nil {
+		t.Skipf("SKIPPED: this test needs hard links, which can't be created here (%v); Verify's link-count check is not covered on this filesystem", err)
+	}
+	err = stored.Verify()
+	if err == nil || !strings.Contains(err.Error(), `"mockly.yaml" has 2 hard links`) {
+		t.Fatalf("Verify = %v", err)
+	}
+	// The other name gone, the file is the cache's alone again.
+	if err := os.Remove(outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := stored.Verify(); err != nil {
+		t.Fatal(err)
 	}
 }

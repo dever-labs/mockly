@@ -67,6 +67,15 @@ func TestTarballChangedForLockedVersionOnColdCache(t *testing.T) {
 		}
 	}
 
+	// `mockly update` resolving to the version already pinned is no
+	// different: the lock says what that version is.
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	_, _, err = installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
+	if err == nil || !strings.Contains(err.Error(), "changed on the registry") || !strings.Contains(err.Error(), "pins pack.tar.gz "+pinned.Integrity) ||
+		strings.Contains(err.Error(), "is not the one its own manifest.json names") {
+		t.Fatalf("update to the pinned version: err = %v", err)
+	}
+
 	// With no lock there is nothing it "changed" from: the registry simply
 	// contradicts itself.
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
@@ -181,6 +190,20 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 		}
 		if !strings.Contains(entrypointBody(t, got[0].Pack), "v1") {
 			t.Fatal("wrong content")
+		}
+	})
+	t.Run("cold cache, lock not to be updated: nothing recorded", func(t *testing.T) {
+		// An ad-hoc fetch of a declared pack must leave its entry exactly
+		// as it is — also the manifest digest it does not have.
+		t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+		var log logged
+		got, lock, err := log.installer().Install(context.Background(), sp, unpinned(),
+			pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{want.Ref: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[0].Entry.ManifestIntegrity != "" || lock.Find(want.Ref).ManifestIntegrity != "" || log.String() != "" {
+			t.Fatalf("entry = %+v, log = %q; want the entry untouched and nothing noted", got[0].Entry, log.String())
 		}
 	})
 	t.Run("still pins the tarball", func(t *testing.T) {
@@ -497,5 +520,43 @@ func TestInstallWithAnEmptyLock(t *testing.T) {
 	}
 	if log.String() != "" {
 		t.Errorf("filling an empty lock was noted as a change: %q", log.String())
+	}
+}
+
+// TestStoreChecksAnEntrySomebodyElseJustStored: between resolving a pack
+// (not cached yet) and storing it, another process may have put the very
+// tarball into the cache. The entry is reused — and still has to be the
+// pack the registry's manifest described, like one that was downloaded.
+func TestStoreChecksAnEntrySomebodyElseJustStored(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "v1", 8080)
+	reg.publish("team/web:1.0.0", "web", 8081)
+	// The registry describes api with a footprint its tarball does not have.
+	reg.editServedManifest("team/api:1.0.0", func(m map[string]any) {
+		m["footprint"] = map[string]any{"http": []any{map[string]any{"port": 9999}}}
+	})
+	tarball := []byte(mustRead(t, reg.versionFile("team/api:1.0.0", pack.TarballName)))
+	// api is resolved first (one request at a time); while web is being
+	// resolved, "another process" stores api's tarball.
+	stored := false
+	reg.onRequest = func(path string) {
+		if strings.HasSuffix(path, "/team/web/1.0.0/manifest.json") && !stored {
+			stored = true
+			if _, err := pack.StoreCached(pack.DigestBytes(tarball), tarball); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	in := &pack.Installer{Client: pack.NewClient(), Concurrency: 1}
+	_, _, err := in.Install(context.Background(), specs(reg.ref("team/api:1.0.0"), reg.ref("team/web:1.0.0")), nil, pack.InstallOptions{})
+	if !stored {
+		t.Fatal("the entry was never stored behind the installer's back: the test proves nothing")
+	}
+	if err == nil || !strings.Contains(err.Error(), "does not match the manifest inside its pack.tar.gz (footprint differs)") {
+		t.Fatalf("err = %v, want the reused entry checked against the served manifest", err)
+	}
+	if n := reg.count("team/api/1.0.0/" + pack.TarballName); n != 0 {
+		t.Errorf("api's tarball was downloaded %d time(s) although it was in the cache by then", n)
 	}
 }

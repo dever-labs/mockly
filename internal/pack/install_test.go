@@ -29,6 +29,9 @@ type testRegistry struct {
 	requests []string
 	auth     []string
 	status   int // if non-zero, every request returns this status
+	// onRequest, if set, is called with the path of every request before it
+	// is answered.
+	onRequest func(path string)
 }
 
 func newTestRegistry(t *testing.T) *testRegistry {
@@ -39,8 +42,11 @@ func newTestRegistry(t *testing.T) *testRegistry {
 		r.mu.Lock()
 		r.requests = append(r.requests, req.URL.Path)
 		r.auth = append(r.auth, req.Header.Get("Authorization"))
-		status := r.status
+		status, onRequest := r.status, r.onRequest
 		r.mu.Unlock()
+		if onRequest != nil {
+			onRequest(req.URL.Path)
+		}
 		if status != 0 {
 			w.WriteHeader(status)
 			return

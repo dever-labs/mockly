@@ -222,18 +222,21 @@ func (s *Server) prepareStorage() error {
 
 // logReconciled reports what a reconcile of one pack found: at error level
 // when versions the index lists are missing from disk (they resolve but
-// can't be downloaded until they are published again), at warn level when
-// something had to be repaired.
+// can't be downloaded until they are published again) or when the index
+// stated another digest than a version's tarball has (it was corrected:
+// clients that pinned the index's digest now get a mismatch — the storage
+// was changed behind the registry's back), at warn level when something
+// else had to be repaired.
 func (s *Server) logReconciled(r *pack.ReconcileReport) {
 	if !r.Notable() {
 		return
 	}
 	level := slog.LevelWarn
-	if len(r.Missing) > 0 {
+	if len(r.Missing) > 0 || len(r.Corrected) > 0 {
 		level = slog.LevelError
 	}
 	s.log.Log(s.ctx, level, "reconciled pack", "pack", r.Pack, "report", r.String(),
-		"indexed", len(r.Added), "missing", len(r.Missing), "incomplete", len(r.Incomplete), "index_rewritten", r.Rewritten)
+		"indexed", len(r.Added), "missing", len(r.Missing), "corrected", len(r.Corrected), "incomplete", len(r.Incomplete), "index_rewritten", r.Rewritten)
 }
 
 func (s *Server) stagingDir() string { return filepath.Join(s.cfg.Storage, stagingDirName) }

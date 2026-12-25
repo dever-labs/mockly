@@ -976,3 +976,41 @@ func TestStorageLockExcludesASecondProcess(t *testing.T) {
 		t.Fatalf("a second process once the storage is released: %q, want it to start", out)
 	}
 }
+
+// TestStartupLogsACorrectedDigest: an index entry stating another tarball
+// digest than the version's pack.tar.gz is corrected at startup (Reconcile's
+// Corrected) and logged at error level with its count, like a missing
+// version: the storage was changed behind the registry's back.
+func TestStartupLogsACorrectedDigest(t *testing.T) {
+	s := newServer(t, nil)
+	s.publish("team/api:1.0.0", "v1")
+	s.close()
+	index := filepath.Join(s.storage, "v1", "packs", "team", "api", "index.json")
+	data, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ix pack.Index
+	if err := json.Unmarshal(data, &ix); err != nil {
+		t.Fatal(err)
+	}
+	right := ix.Versions[0].SHA256
+	ix.Versions[0].SHA256 = strings.Repeat("e", 64)
+	out, err := json.Marshal(ix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, index, string(out))
+
+	var logs syncBuffer
+	s2 := newServerLogging(t, func(c *registry.Config) { c.Storage, c.LogFormat = s.storage, "json" }, &logs)
+	for _, want := range []string{`"level":"ERROR"`, `"msg":"reconciled pack"`, `"pack":"team/api"`, `"corrected":1`, "corrected the digest listed for 1.0.0"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the startup log has no %s:\n%s", want, logs.String())
+		}
+	}
+	resp, body := s2.get("/v1/packs/team/api/index.json", "")
+	if resp.StatusCode != 200 || !strings.Contains(string(body), right) {
+		t.Fatalf("index after the restart: %s %s", resp.Status, body)
+	}
+}

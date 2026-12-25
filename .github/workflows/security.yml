@@ -3,7 +3,16 @@ name: Security
 # Secrets, SAST, dependency, config/Helm and image scans on every PR and push to
 # main: the dever-labs scanning gates (dever-labs/devhub docs/ci-scanning.md).
 # reusable-scan.yml is an unchanged copy of the org's shared workflow; keep it
-# identical to dever-labs/devhub's so fixes can be copied over.
+# identical to dever-labs/devhub's so fixes can be copied over. (It uses the
+# runner's own Helm, unpinned, like every dever-labs repo; the pinned Helm is in
+# ci.yml and deploy.yml.)
+#
+# A change that touches only documentation runs the scans that read every file
+# (secrets, SAST, dependencies) and skips the ones that cannot be affected by
+# it: the Docker build and image scan, the config + Helm scan and the SBOM. That
+# is done through the reusable workflow's own inputs, so the workflow always
+# runs and its checks always report (a workflow-level `paths` filter would leave
+# required checks waiting, and would skip the secrets scan on docs).
 
 on:
   push:
@@ -18,13 +27,56 @@ concurrency:
   group: security-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
+  # Does the change touch anything but documentation? When in doubt: yes.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Documentation only?
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # Documentation: Markdown anywhere, the docs site's sources and config.
+          docs='^(docs/.*|.*\.md|mkdocs\.yml|requirements-docs\.txt)$'
+          code=true
+          if [[ "${BASE}" =~ ^[0-9a-f]{40}$ ]] && ! [[ "${BASE}" =~ ^0+$ ]] \
+            && files=$(git diff --name-only "${BASE}...${HEAD}" 2>/dev/null) && [ -n "${files}" ]; then
+            if ! grep -qvE "${docs}" <<<"${files}"; then code=false; fi
+            echo "${files}"
+          else
+            echo "the changed files could not be listed; scanning everything"
+          fi
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          echo "Code or configuration changed: ${code}"
+
   scan:
+    needs: [changes]
     uses: ./.github/workflows/reusable-scan.yml
     with:
-      # The from-source image (Dockerfile), built but not pushed.
-      docker-context: .
-      helm-charts: helm/mockly-registry
+      # The from-source image (Dockerfile), built but not pushed. Empty skips
+      # the build and the image scan.
+      docker-context: ${{ needs.changes.outputs.code == 'true' && '.' || '' }}
+      helm-charts: ${{ needs.changes.outputs.code == 'true' && 'helm/mockly-registry' || '' }}
+      # In git the chart's appVersion is a placeholder and it refuses to render
+      # without an image version; this values file is the defaults plus one.
+      helm-values-files: helm/mockly-registry/ci/default-values.yaml
+      config-scan: ${{ needs.changes.outputs.code == 'true' }}
+      sbom: ${{ needs.changes.outputs.code == 'true' }}
       # Blocking from the start: secrets (gitleaks, new commits only) and config
       # (Trivy over the Dockerfiles and the Helm chart), which are clean today.
       #
@@ -42,3 +94,58 @@ jobs:
       sast-blocking: false
       sca-blocking: false
       image-blocking: false
+
+  # Trivy config over the chart as it renders. The config scan above reads the
+  # chart with its default values only, and with those the chart refuses to
+  # render (no image version), which Trivy reports as a skipped chart, not as a
+  # failure. So render it here, with every values file in the chart's ci/
+  # directory, and scan the manifests. Blocking, like the config scan.
+  chart-config:
+    name: Config (rendered Helm chart)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Keep the same as reusable-scan.yml's.
+      TRIVY_VERSION: "0.76.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          # The Helm of ci.yml and deploy.yml (HELM_VERSION there).
+          version: v4.3.1
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/bin" && echo "$HOME/bin" >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP"
+          t="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL -o "$f" "$t/$f"
+          curl -fsSL -o trivy.sums "$t/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${f}\$" trivy.sums | sha256sum -c -
+          tar -xzf "$f" -C "$HOME/bin" trivy
+
+      - name: Render and scan
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rendered"
+          mkdir -p "${out}"
+          for values in helm/mockly-registry/ci/*-values.yaml; do
+            helm template ci helm/mockly-registry --namespace mockly-prod -f "${values}" > "${out}/$(basename "${values}")"
+          done
+          # .trivyignore in the repo root is honoured automatically.
+          trivy config --severity HIGH,CRITICAL --format json --output "$RUNNER_TEMP/trivy-chart.json" "${out}"
+          {
+            echo "### Trivy config, rendered chart (HIGH/CRITICAL)"
+            echo '```'
+            trivy convert --format table --severity HIGH,CRITICAL "$RUNNER_TEMP/trivy-chart.json" | head -c 60000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          trivy convert --format table --severity HIGH,CRITICAL --exit-code 1 --output /dev/null "$RUNNER_TEMP/trivy-chart.json"

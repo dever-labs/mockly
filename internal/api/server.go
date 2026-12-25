@@ -45,8 +45,10 @@ type ProtocolServer interface {
 // configured mock events already send.
 type StreamProtocol interface {
 	ListStreams() []streamregistry.Info
-	PushStream(connID, mockID, data string) (int, error)
-	CloseStream(connID, mockID, errMsg string) (int, error)
+	// source is the pack of the mock addressed by mockID ("" for the
+	// local config).
+	PushStream(connID, source, mockID, data string) (int, error)
+	CloseStream(connID, source, mockID, errMsg string) (int, error)
 }
 
 // HTTPProtocol is the subset of httpserver.Server used by the API.
@@ -56,6 +58,7 @@ type HTTPProtocol interface {
 	SetMocks([]config.HTTPMock)
 	CallCount(mockID string) int64
 	CallCountOf(source, mockID string) int64
+	ResetCallCount(source, mockID string)
 	ResetCallCounts()
 	StreamProtocol
 }
@@ -978,7 +981,8 @@ func (s *Server) listStreams(w http.ResponseWriter, _ *http.Request) {
 }
 
 // streamTargetRequest is the shared shape of POST /api/streams/push and
-// POST /api/streams/close request bodies.
+// POST /api/streams/close request bodies. A mock_id is the local mock's,
+// or with "?pack=<host/namespace/name>" that pack's.
 type streamTargetRequest struct {
 	Protocol string `json:"protocol"` // "http", "grpc", or "graphql"
 	ConnID   string `json:"conn_id"`  // targets one specific connection
@@ -997,12 +1001,16 @@ func (s *Server) pushStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "conn_id or mock_id is required")
 		return
 	}
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return
+	}
 	p, ok := s.streamProtocolByName(body.Protocol)
 	if !ok {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown or unavailable protocol %q (want http, grpc, or graphql)", body.Protocol))
 		return
 	}
-	n, err := p.PushStream(body.ConnID, body.MockID, body.Data)
+	n, err := p.PushStream(body.ConnID, pack, body.MockID, body.Data)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1020,12 +1028,16 @@ func (s *Server) closeStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "conn_id or mock_id is required")
 		return
 	}
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return
+	}
 	p, ok := s.streamProtocolByName(body.Protocol)
 	if !ok {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown or unavailable protocol %q (want http, grpc, or graphql)", body.Protocol))
 		return
 	}
-	n, err := p.CloseStream(body.ConnID, body.MockID, body.Error)
+	n, err := p.CloseStream(body.ConnID, pack, body.MockID, body.Error)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1119,32 +1131,37 @@ func (s *Server) resetStatePrefix(w http.ResponseWriter, r *http.Request) {
 // Logs
 // ---------------------------------------------------------------------------
 
-func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
+// loggedEntries is the request log, filtered with "?matched_id=" to the
+// entries that matched the local mock with that id, or with "?pack=" as
+// well that pack's mock with that id.
+func (s *Server) loggedEntries(w http.ResponseWriter, r *http.Request) ([]logger.Entry, bool) {
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return nil, false
+	}
 	entries := s.log.Entries()
 	if id := r.URL.Query().Get("matched_id"); id != "" {
 		filtered := entries[:0:0]
 		for _, e := range entries {
-			if e.MatchedID == id {
+			if e.Matched(pack, id) {
 				filtered = append(filtered, e)
 			}
 		}
 		entries = filtered
 	}
-	writeJSON(w, http.StatusOK, entries)
+	return entries, true
+}
+
+func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
+	if entries, ok := s.loggedEntries(w, r); ok {
+		writeJSON(w, http.StatusOK, entries)
+	}
 }
 
 func (s *Server) getLogsCount(w http.ResponseWriter, r *http.Request) {
-	entries := s.log.Entries()
-	count := len(entries)
-	if id := r.URL.Query().Get("matched_id"); id != "" {
-		count = 0
-		for _, e := range entries {
-			if e.MatchedID == id {
-				count++
-			}
-		}
+	if entries, ok := s.loggedEntries(w, r); ok {
+		writeJSON(w, http.StatusOK, map[string]int{"count": len(entries)})
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"count": count})
 }
 
 func (s *Server) clearLogs(w http.ResponseWriter, r *http.Request) {
@@ -1337,11 +1354,10 @@ type callSummary struct {
 	Calls  []logger.Entry `json:"calls"`
 }
 
-// getHTTPCalls reports how often a mock was called. The count is the local
-// mock's with that id, or with "?pack=<host/namespace/name>" that pack's:
-// the HTTP server counts per source, so a pack's mock and a local one with
-// the same id are told apart. The request log is not kept per source, so
-// "calls" lists the entries matched by that id whatever the source.
+// getHTTPCalls reports how often a mock was called, and the calls. The mock
+// is the local one with that id, or with "?pack=<host/namespace/name>" that
+// pack's: a pack's mock and a local one with the same id are told apart, in
+// the count and in the calls listed.
 func (s *Server) getHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	if s.http == nil {
 		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
@@ -1352,7 +1368,7 @@ func (s *Server) getHTTPCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mockID := chi.URLParam(r, "mockId")
-	entries := s.log.EntriesByMockID(mockID)
+	entries := s.log.EntriesByMockID(pack, mockID)
 	if entries == nil {
 		entries = []logger.Entry{}
 	}
@@ -1369,10 +1385,15 @@ func (s *Server) clearHTTPMockCalls(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
 		return
 	}
-	// Clear log entries for this specific mock by rebuilding without them.
+	// The local mock with that id, or with ?pack= that pack's: its calls
+	// and its count, nobody else's.
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return
+	}
 	mockID := chi.URLParam(r, "mockId")
-	s.log.ClearByMockID(mockID)
-	s.http.ResetCallCounts() // simplest: reset all counts (full reset per mock not tracked separately)
+	s.log.ClearByMockID(pack, mockID)
+	s.http.ResetCallCount(pack, mockID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
 
@@ -1386,14 +1407,19 @@ func (s *Server) clearAllHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
 
-// waitHTTPCalls blocks until a mock has been called at least N times,
-// or until the timeout expires.
+// waitHTTPCalls blocks until a mock — the local one with that id, or with
+// "?pack=" that pack's — has been called at least N times, or until the
+// timeout expires.
 //
-//	POST /api/calls/http/{mockId}/wait
+//	POST /api/calls/http/{mockId}/wait[?pack=<host/namespace/name>]
 //	Body: {"count": 3, "timeout": "5s"}
 func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	if s.http == nil {
 		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
+		return
+	}
+	pack, ok := s.packParam(w, r)
+	if !ok {
 		return
 	}
 	mockID := chi.URLParam(r, "mockId")
@@ -1414,18 +1440,23 @@ func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	entries, err := s.log.WaitFor(ctx, mockID, req.Count)
+	entries, err := s.log.WaitFor(ctx, pack, mockID, req.Count)
 	if err != nil {
-		writeJSON(w, http.StatusRequestTimeout, map[string]interface{}{
+		body := map[string]interface{}{
 			"error":   "timeout waiting for calls",
 			"mock_id": mockID,
 			"want":    req.Count,
 			"got":     len(entries),
-		})
+		}
+		if pack != "" {
+			body["pack"] = pack
+		}
+		writeJSON(w, http.StatusRequestTimeout, body)
 		return
 	}
 	writeJSON(w, http.StatusOK, callSummary{
 		MockID: mockID,
+		Pack:   pack,
 		Count:  int64(len(entries)),
 		Calls:  entries,
 	})

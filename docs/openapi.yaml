@@ -2668,14 +2668,19 @@ paths:
       tags: [Logs]
       operationId: getLogs
       summary: Get captured request/response logs
-      description: Get recent log entries across all protocols. Optionally filter results by matched mock ID.
+      description: >-
+        Get recent log entries across all protocols. Optionally filter results
+        by matched mock: the local mock with that id, or with ?pack= that
+        pack's (an entry's matched_source names the pack of the mock it
+        matched; it is absent for a local mock).
       parameters:
         - name: matched_id
           in: query
           required: false
-          description: Return only log entries captured for the given mock ID.
+          description: Return only log entries captured for the local mock with this id, or with ?pack= for that pack's mock with this id.
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Array of log entries
@@ -2703,14 +2708,15 @@ paths:
       tags: [Logs]
       operationId: countLogs
       summary: Count captured request/response logs
-      description: Count recent log entries across all protocols. Optionally filter by matched mock ID.
+      description: Count recent log entries across all protocols. Optionally filter by matched mock, as for GET /api/logs.
       parameters:
         - name: matched_id
           in: query
           required: false
-          description: Count only log entries captured for the given mock ID.
+          description: Count only log entries captured for the local mock with this id, or with ?pack= for that pack's mock with this id.
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           description: Log entry count
@@ -2746,10 +2752,10 @@ paths:
       operationId: getHTTPCalls
       summary: Get call count and details for an HTTP mock
       description: >-
-        "count" is the call count of the local mock with this id, or with
-        ?pack= of that pack's mock with this id (counts are kept per
-        source). "calls" lists the logged requests matched by a mock with
-        this id whatever its source: the request log is not kept per source.
+        The local mock with this id, or with ?pack= that pack's mock with
+        this id: "count" is its call count and "calls" the logged requests
+        it matched. A local mock and a pack's with the same id are told
+        apart.
       parameters:
         - name: mockId
           in: path
@@ -2771,12 +2777,17 @@ paths:
       tags: [Call Verification]
       operationId: clearHTTPMockCalls
       summary: Reset call count for a specific HTTP mock
+      description: >-
+        Clears the call count and the logged calls of the local mock with
+        this id, or with ?pack= of that pack's mock with this id, and of no
+        other mock.
       parameters:
         - name: mockId
           in: path
           required: true
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       responses:
         "200":
           $ref: "#/components/responses/Deleted"
@@ -2799,12 +2810,14 @@ paths:
       tags: [Call Verification]
       operationId: waitHTTPCalls
       summary: Block until a mock has been called at least N times (or timeout)
+      description: The local mock with this id, or with ?pack= that pack's mock with this id.
       parameters:
         - name: mockId
           in: path
           required: true
           schema:
             type: string
+        - $ref: "#/components/parameters/pack"
       requestBody:
         required: true
         content:
@@ -2860,8 +2873,8 @@ components:
         type: string
       example: registry.example.com/payments-team/payments-api
       description: >-
-        Addresses a mock pack's state, scenario or call counter instead of
-        the local config's: the pack's reference as host/namespace/name,
+        Addresses a mock pack's state, scenario, call counter, logged calls
+        or streams instead of the local config's: the pack's reference as host/namespace/name,
         without a version — the "source" of its mocks and scenarios, and
         what GET /api/state/namespaces lists. URL-encode it. A pack that is
         not loaded is answered 404.

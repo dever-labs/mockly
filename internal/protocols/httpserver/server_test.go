@@ -1177,7 +1177,7 @@ func TestHTTPServer_Stream_KeepOpen_ListAndPush(t *testing.T) {
 		t.Errorf("want protocol=http mockID=keep-open-sse, got %+v", info[0])
 	}
 
-	n, err := srv.PushStream("", "keep-open-sse", `{"n":2}`)
+	n, err := srv.PushStream("", "", "keep-open-sse", `{"n":2}`)
 	if err != nil || n != 1 {
 		t.Fatalf("PushStream: n=%d err=%v", n, err)
 	}
@@ -1185,7 +1185,7 @@ func TestHTTPServer_Stream_KeepOpen_ListAndPush(t *testing.T) {
 		t.Fatalf("want pushed event, got %q", got)
 	}
 
-	n, err = srv.CloseStream("", "keep-open-sse", "")
+	n, err = srv.CloseStream("", "", "keep-open-sse", "")
 	if err != nil || n != 1 {
 		t.Fatalf("CloseStream: n=%d err=%v", n, err)
 	}
@@ -1227,7 +1227,7 @@ func TestHTTPServer_Stream_KeepOpen_CloseWithError(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if _, err := srv.CloseStream("", "keep-open-err", "boom"); err != nil {
+	if _, err := srv.CloseStream("", "", "keep-open-err", "boom"); err != nil {
 		t.Fatalf("CloseStream: %v", err)
 	}
 	body, err := io.ReadAll(resp.Body)
@@ -2911,4 +2911,77 @@ func TestHTTPServer_Start_ClosesEarlierListenersWhenLaterOneFailsToBind(t *testi
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("default listener's port never became free again (leaked): %v", lastErr)
+}
+
+// TestHTTPServer_LogAndStreamsKnowTheSource: a request matched by a pack's
+// mock is logged with the pack as its source, and a stream it opens is
+// registered under (pack, id): the management API addresses a mock by its
+// id within its source, so a local mock and a pack's with the same id are
+// told apart in the request log and when pushing to or closing streams.
+func TestHTTPServer_LogAndStreamsKnowTheSource(t *testing.T) {
+	const pack = "reg.example/acme/pay"
+	stream := config.HTTPResponse{
+		Status:  200,
+		Headers: map[string]string{"Content-Type": "text/event-stream"},
+		Stream:  &config.HTTPStream{KeepOpen: true, Events: []config.HTTPStreamEvent{{Data: "first"}}},
+	}
+	mocks := []config.HTTPMock{
+		{ID: "x", Request: config.HTTPRequest{Method: "GET", Path: "/local"}, Response: config.HTTPResponse{Status: 200}},
+		{ID: "x", Source: pack, Request: config.HTTPRequest{Method: "GET", Path: "/pack"}, Response: stream},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	log := logger.New(100)
+	srv := httpserver.New(&config.HTTPConfig{Enabled: true, Port: port, Mocks: mocks}, state.New(), scenarios.New(nil), log, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go srv.Start(ctx) //nolint:errcheck
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	waitForHTTP(t, base, 2*time.Second)
+
+	if resp, err := http.Get(base + "/local"); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close() //nolint:errcheck,gosec
+	}
+	resp, err := http.Get(base + "/pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if line, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || line != "data: first\n" {
+		t.Fatalf("first event = %q, %v", line, err)
+	}
+
+	if got := log.EntriesByMockID("", "x"); len(got) != 1 || got[0].Path != "/local" {
+		t.Errorf("the local mock's log entries = %+v", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(srv.ListStreams()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if info := srv.ListStreams(); len(info) != 1 || info[0].Source != pack || info[0].MockID != "x" {
+		t.Fatalf("streams = %+v, want the pack's x", info)
+	}
+	if n, err := srv.PushStream("", "", "x", "to-local"); err == nil || n != 0 {
+		t.Errorf("a push to the local mock x reached %d stream(s) (err %v): the pack's", n, err)
+	}
+	if n, err := srv.PushStream("", pack, "x", "to-pack"); err != nil || n != 1 {
+		t.Errorf("a push to the pack's x: n=%d err=%v", n, err)
+	}
+	if n, err := srv.CloseStream("", pack, "x", ""); err != nil || n != 1 {
+		t.Errorf("closing the pack's x: n=%d err=%v", n, err)
+	}
+	// The stream's own entry is logged when it ends.
+	deadline = time.Now().Add(2 * time.Second)
+	for len(log.EntriesByMockID(pack, "x")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := log.EntriesByMockID(pack, "x"); len(got) != 1 || got[0].Path != "/pack" || got[0].MatchedSource != pack {
+		t.Errorf("the pack's mock's log entries = %+v", got)
+	}
 }

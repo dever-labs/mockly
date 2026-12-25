@@ -459,6 +459,13 @@ func (s *Server) knownPacks() []string {
 			set[ns] = true
 		}
 	}
+	// A pack whose servers all run on ports of its own (port_offset): its
+	// calls are in the shared request log.
+	if s.cfg != nil {
+		for _, own := range s.cfg.PackServers {
+			set[own.Source] = true
+		}
+	}
 	out := make([]string, 0, len(set))
 	for p := range set {
 		out = append(out, p)

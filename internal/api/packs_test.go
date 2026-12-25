@@ -39,6 +39,7 @@ type packAPI struct {
 	cfg       *config.Config
 	store     *state.Store
 	scenarios *scenarios.Store
+	log       *logger.Logger
 
 	http      *stubHTTP
 	ws        *stubWS
@@ -83,6 +84,7 @@ func startPackAPI(t *testing.T, cfg *config.Config, initial []config.Scenario) *
 		cfg:       cfg,
 		store:     state.New(),
 		scenarios: scenarios.New(initial),
+		log:       logger.New(100),
 		http:      &stubHTTP{},
 		ws:        &stubWS{},
 		grpc:      &stubGRPC{},
@@ -104,7 +106,7 @@ func startPackAPI(t *testing.T, cfg *config.Config, initial []config.Scenario) *
 		coap:      &stubCoAP{},
 		sip:       &stubSIP{},
 	}
-	srv := api.New(cfg, a.store, a.scenarios, logger.New(100), nil,
+	srv := api.New(cfg, a.store, a.scenarios, a.log, nil,
 		a.http, a.ws, a.grpc, a.graphql, a.tcp, a.redis, a.smtp, a.mqtt, a.nats, a.snmp,
 		a.dns, a.amqp, a.kafka, a.ldap, a.imap, a.ftp, a.memcached, a.stomp, a.coap, a.sip)
 
@@ -761,4 +763,78 @@ func TestAPI_MockResponseKeepsEveryField(t *testing.T) {
 	if !reflect.DeepEqual(listed, plain) {
 		t.Fatalf("listed %v, want %v", listed, plain)
 	}
+}
+
+// TestAPI_RequestLogIsAddressedPerSource is the regression test for the
+// request log, the wait endpoint, the clearing of one mock's calls and the
+// stream push/close by mock_id going by the mock's id alone. A local mock
+// and a pack's (one served on a port of the pack's own: port_offset) can
+// share an id, and the log is shared by every HTTP server: ?matched_id=
+// listed both, a wait for the local mock returned on the pack's calls, and
+// DELETE /api/calls/http/{id} reset every mock's count. Each is now the
+// local mock's, or with ?pack= that pack's — as the counts, state and
+// scenarios already were.
+func TestAPI_RequestLogIsAddressedPerSource(t *testing.T) {
+	a := startPackAPI(t, &config.Config{PackServers: []config.PackServer{{Source: testPack}}}, nil)
+	a.http.mocks = []config.HTTPMock{{ID: "x"}}
+	a.http.callCounts = map[string]int64{"x": 1, "y": 4, testPack + "\x00x": 2}
+	a.log.Log(logger.Entry{Protocol: "http", Path: "/local", MatchedID: "x"})
+	a.log.Log(logger.Entry{Protocol: "http", Path: "/pack-1", MatchedID: "x", MatchedSource: testPack})
+	a.log.Log(logger.Entry{Protocol: "http", Path: "/pack-2", MatchedID: "x", MatchedSource: testPack})
+
+	count := func(path string) int {
+		t.Helper()
+		var c struct{ Count int }
+		if err := json.Unmarshal([]byte(a.want(t, "GET", path, "", 200)), &c); err != nil {
+			t.Fatal(err)
+		}
+		return c.Count
+	}
+	if n := count("/api/logs/count?matched_id=x"); n != 1 {
+		t.Errorf("local mock x: %d logged calls, want 1", n)
+	}
+	if n := count("/api/logs/count?matched_id=x&pack=" + url.QueryEscape(testPack)); n != 2 {
+		t.Errorf("pack mock x: %d logged calls, want 2", n)
+	}
+	if n := count("/api/logs/count"); n != 3 {
+		t.Errorf("unfiltered: %d entries, want all 3", n)
+	}
+	body := a.want(t, "GET", "/api/logs?matched_id=x", "", 200)
+	if !strings.Contains(body, "/local") || strings.Contains(body, "/pack-") {
+		t.Errorf("GET /api/logs?matched_id=x = %s, want the local call only", body)
+	}
+	body = a.want(t, "GET", "/api/calls/http/x"+testPackQ, "", 200, `"count":2`)
+	if strings.Contains(body, "/local") || !strings.Contains(body, "/pack-2") {
+		t.Errorf("GET /api/calls/http/x?pack= = %s, want the pack's calls only", body)
+	}
+	a.want(t, "GET", "/api/logs?matched_id=x&pack=reg.example%2Fno%2Fsuch", "", 404, "no pack")
+
+	// A wait for the local mock is not satisfied by the pack's calls.
+	a.want(t, "POST", "/api/calls/http/x/wait", `{"count":2,"timeout":"100ms"}`, 408, `"got":1`)
+	a.want(t, "POST", "/api/calls/http/x/wait"+testPackQ, `{"count":2,"timeout":"1s"}`, 200, `"count":2`, `"pack":"`+testPack+`"`)
+
+	// Clearing the pack's mock leaves the local one's calls and every
+	// other count alone.
+	a.want(t, "DELETE", "/api/calls/http/x"+testPackQ, "", 200)
+	if n := count("/api/logs/count?matched_id=x"); n != 1 {
+		t.Errorf("after clearing the pack's x: local x has %d logged calls, want 1", n)
+	}
+	if n := count("/api/logs/count?matched_id=x&pack=" + url.QueryEscape(testPack)); n != 0 {
+		t.Errorf("after clearing the pack's x: it has %d logged calls, want 0", n)
+	}
+	if want := map[string]int64{"x": 1, "y": 4}; !reflect.DeepEqual(a.http.callCounts, want) {
+		t.Errorf("call counts after clearing the pack's x = %v, want %v", a.http.callCounts, want)
+	}
+
+	// Streams: mock_id is the local mock's, or with ?pack= the pack's.
+	a.want(t, "POST", "/api/streams/push", `{"protocol":"http","mock_id":"x","data":"d"}`, 200)
+	a.want(t, "POST", "/api/streams/push"+testPackQ, `{"protocol":"http","mock_id":"x","data":"d"}`, 200)
+	a.want(t, "POST", "/api/streams/close"+testPackQ, `{"protocol":"http","mock_id":"x"}`, 200)
+	if p := a.http.pushes; len(p) != 2 || p[0].source != "" || p[1].source != testPack {
+		t.Errorf("pushes = %+v, want the local mock's, then the pack's", p)
+	}
+	if c := a.http.closes; len(c) != 1 || c[0].source != testPack {
+		t.Errorf("closes = %+v, want the pack's", c)
+	}
+	a.want(t, "POST", "/api/streams/push?pack=reg.example%2Fno%2Fsuch", `{"protocol":"http","mock_id":"x","data":"d"}`, 404, "no pack")
 }

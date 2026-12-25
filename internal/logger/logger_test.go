@@ -156,7 +156,7 @@ func TestClearByMockID_RemovesMatchingOnly(t *testing.T) {
 	l.Log(logger.Entry{Path: "/b", MatchedID: "m2"})
 	l.Log(logger.Entry{Path: "/c", MatchedID: "m1"})
 
-	l.ClearByMockID("m1")
+	l.ClearByMockID("", "m1")
 
 	entries := l.Entries()
 	if len(entries) != 1 {
@@ -170,7 +170,7 @@ func TestClearByMockID_RemovesMatchingOnly(t *testing.T) {
 func TestClearByMockID_UnknownID(t *testing.T) {
 	l := logger.New(100)
 	l.Log(logger.Entry{Path: "/a", MatchedID: "m1"})
-	l.ClearByMockID("nonexistent")
+	l.ClearByMockID("", "nonexistent")
 	if len(l.Entries()) != 1 {
 		t.Fatal("ClearByMockID with unknown ID should not remove anything")
 	}
@@ -186,7 +186,7 @@ func TestEntriesByMockID(t *testing.T) {
 	l.Log(logger.Entry{Path: "/b", MatchedID: "m2"})
 	l.Log(logger.Entry{Path: "/c", MatchedID: "m1"})
 
-	got := l.EntriesByMockID("m1")
+	got := l.EntriesByMockID("", "m1")
 	if len(got) != 2 {
 		t.Fatalf("expected 2 entries for m1, got %d", len(got))
 	}
@@ -200,7 +200,7 @@ func TestEntriesByMockID(t *testing.T) {
 func TestEntriesByMockID_Empty(t *testing.T) {
 	l := logger.New(100)
 	l.Log(logger.Entry{Path: "/x", MatchedID: "m1"})
-	if got := l.EntriesByMockID("m2"); len(got) != 0 {
+	if got := l.EntriesByMockID("", "m2"); len(got) != 0 {
 		t.Fatalf("expected no entries for m2, got %d", len(got))
 	}
 }
@@ -272,7 +272,7 @@ func TestWaitFor_FastPath(t *testing.T) {
 	l.Log(logger.Entry{Path: "/y", MatchedID: "m1"})
 
 	ctx := context.Background()
-	entries, err := l.WaitFor(ctx, "m1", 2)
+	entries, err := l.WaitFor(ctx, "", "m1", 2)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestWaitFor_WaitsForEntry(t *testing.T) {
 		l.Log(logger.Entry{Path: "/delayed", MatchedID: "m-wait"})
 	}()
 
-	entries, err := l.WaitFor(ctx, "m-wait", 1)
+	entries, err := l.WaitFor(ctx, "", "m-wait", 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -311,7 +311,7 @@ func TestWaitFor_ContextTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	_, err := l.WaitFor(ctx, "never-logged", 1)
+	_, err := l.WaitFor(ctx, "", "never-logged", 1)
 	if err == nil {
 		t.Fatal("expected context deadline error, got nil")
 	}

@@ -20,18 +20,23 @@ type NearMiss struct {
 
 // Entry is a single logged request/event.
 type Entry struct {
-	ID         string            `json:"id"`
-	Timestamp  time.Time         `json:"timestamp"`
-	Protocol   string            `json:"protocol"`
-	Method     string            `json:"method,omitempty"`
-	Path       string            `json:"path"`
-	Status     int               `json:"status,omitempty"`
-	Duration   int64             `json:"duration_ms"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Body       string            `json:"body,omitempty"`
-	MatchedID  string            `json:"matched_id,omitempty"`
-	PathParams map[string]string `json:"path_params,omitempty"`
-	NearMisses []NearMiss        `json:"near_misses,omitempty"`
+	ID        string            `json:"id"`
+	Timestamp time.Time         `json:"timestamp"`
+	Protocol  string            `json:"protocol"`
+	Method    string            `json:"method,omitempty"`
+	Path      string            `json:"path"`
+	Status    int               `json:"status,omitempty"`
+	Duration  int64             `json:"duration_ms"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Body      string            `json:"body,omitempty"`
+	MatchedID string            `json:"matched_id,omitempty"`
+	// MatchedSource is the pack the matched mock came from
+	// ("host/namespace/name"); empty for a local mock. A mock is identified
+	// by its id within its source: a pack's mock and a local one may share
+	// an id.
+	MatchedSource string            `json:"matched_source,omitempty"`
+	PathParams    map[string]string `json:"path_params,omitempty"`
+	NearMisses    []NearMiss        `json:"near_misses,omitempty"`
 }
 
 // Logger stores recent entries and broadcasts to SSE subscribers.
@@ -97,44 +102,53 @@ func (l *Logger) Clear() {
 	l.entries = nil
 }
 
-// ClearByMockID removes all log entries that matched the given mock ID.
-func (l *Logger) ClearByMockID(mockID string) {
+// Matched reports whether e matched the mock with id mockID of source (""
+// for the local config, else a pack's "host/namespace/name").
+func (e Entry) Matched(source, mockID string) bool {
+	return e.MatchedID == mockID && e.MatchedSource == source
+}
+
+// ClearByMockID removes all log entries that matched the mock with the
+// given id of source ("" for the local config).
+func (l *Logger) ClearByMockID(source, mockID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	filtered := l.entries[:0]
 	for _, e := range l.entries {
-		if e.MatchedID != mockID {
+		if !e.Matched(source, mockID) {
 			filtered = append(filtered, e)
 		}
 	}
 	l.entries = filtered
 }
 
-// EntriesByMockID returns all log entries that matched the given mock ID.
-func (l *Logger) EntriesByMockID(mockID string) []Entry {
+// EntriesByMockID returns all log entries that matched the mock with the
+// given id of source ("" for the local config).
+func (l *Logger) EntriesByMockID(source, mockID string) []Entry {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	var out []Entry
 	for _, e := range l.entries {
-		if e.MatchedID == mockID {
+		if e.Matched(source, mockID) {
 			out = append(out, e)
 		}
 	}
 	return out
 }
 
-// WaitFor blocks until at least count entries matching mockID exist in the log,
-// or until ctx is done. It returns the matching entries (up to that point) and
-// an error if the context expired before the count was reached.
-func (l *Logger) WaitFor(ctx context.Context, mockID string, count int) ([]Entry, error) {
+// WaitFor blocks until at least count entries matching the mock with id
+// mockID of source ("" for the local config) exist in the log, or until
+// ctx is done. It returns the matching entries (up to that point) and an
+// error if the context expired before the count was reached.
+func (l *Logger) WaitFor(ctx context.Context, source, mockID string, count int) ([]Entry, error) {
 	// Subscribe first to avoid missing events that arrive between the
 	// initial check and the subscription being registered.
-	subID := fmt.Sprintf("wait-%s-%d", mockID, time.Now().UnixNano())
+	subID := fmt.Sprintf("wait-%s-%s-%d", source, mockID, time.Now().UnixNano())
 	ch, cancel := l.Subscribe(subID)
 	defer cancel()
 
 	// Fast path — already satisfied after subscribing.
-	if entries := l.EntriesByMockID(mockID); len(entries) >= count {
+	if entries := l.EntriesByMockID(source, mockID); len(entries) >= count {
 		return entries, nil
 	}
 
@@ -142,13 +156,13 @@ func (l *Logger) WaitFor(ctx context.Context, mockID string, count int) ([]Entry
 		select {
 		case _, ok := <-ch:
 			if !ok {
-				return l.EntriesByMockID(mockID), ctx.Err()
+				return l.EntriesByMockID(source, mockID), ctx.Err()
 			}
-			if entries := l.EntriesByMockID(mockID); len(entries) >= count {
+			if entries := l.EntriesByMockID(source, mockID); len(entries) >= count {
 				return entries, nil
 			}
 		case <-ctx.Done():
-			return l.EntriesByMockID(mockID), ctx.Err()
+			return l.EntriesByMockID(source, mockID), ctx.Err()
 		}
 	}
 }

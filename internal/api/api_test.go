@@ -29,26 +29,26 @@ import (
 // without a real protocol server.
 type stubStream struct {
 	infos  []streamregistry.Info
-	pushes []struct{ connID, mockID, data string }
-	closes []struct{ connID, mockID, errMsg string }
+	pushes []struct{ connID, source, mockID, data string }
+	closes []struct{ connID, source, mockID, errMsg string }
 	err    error
 }
 
 func (s *stubStream) ListStreams() []streamregistry.Info { return s.infos }
 
-func (s *stubStream) PushStream(connID, mockID, data string) (int, error) {
+func (s *stubStream) PushStream(connID, source, mockID, data string) (int, error) {
 	if s.err != nil {
 		return 0, s.err
 	}
-	s.pushes = append(s.pushes, struct{ connID, mockID, data string }{connID, mockID, data})
+	s.pushes = append(s.pushes, struct{ connID, source, mockID, data string }{connID, source, mockID, data})
 	return 1, nil
 }
 
-func (s *stubStream) CloseStream(connID, mockID, errMsg string) (int, error) {
+func (s *stubStream) CloseStream(connID, source, mockID, errMsg string) (int, error) {
 	if s.err != nil {
 		return 0, s.err
 	}
-	s.closes = append(s.closes, struct{ connID, mockID, errMsg string }{connID, mockID, errMsg})
+	s.closes = append(s.closes, struct{ connID, source, mockID, errMsg string }{connID, source, mockID, errMsg})
 	return 1, nil
 }
 
@@ -78,6 +78,13 @@ func (s *stubHTTP) CallCountOf(source, mockID string) int64 {
 		return s.CallCount(mockID)
 	}
 	return s.callCounts[source+"\x00"+mockID]
+}
+func (s *stubHTTP) ResetCallCount(source, mockID string) {
+	key := mockID
+	if source != "" {
+		key = source + "\x00" + mockID
+	}
+	delete(s.callCounts, key)
 }
 func (s *stubHTTP) ResetCallCounts() { s.callCounts = nil }
 

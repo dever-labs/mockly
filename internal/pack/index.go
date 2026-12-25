@@ -113,9 +113,20 @@ func parseManifest(data []byte) (*Manifest, error) {
 
 // MergeIndex combines a registry's own index with an upstream one (a
 // pull-through mirror). Versions stored locally win on a tag collision; the
-// rest come from upstream. Either side may be nil.
+// rest come from upstream. Either side may be nil. The result is sorted and
+// its "latest" resolved once, at the end, so merging costs O(n log n) in the
+// number of versions (an upstream pack with thousands of versions is merged
+// in milliseconds, not seconds).
 func MergeIndex(local, upstream *Index) (*Index, error) {
 	out := &Index{SchemaVersion: SchemaVersion}
+	n := 0
+	for _, ix := range []*Index{local, upstream} {
+		if ix != nil {
+			n += len(ix.Versions)
+		}
+	}
+	out.Versions = make([]IndexVersion, 0, n)
+	seen := make(map[string]struct{}, n)
 	for _, ix := range []*Index{local, upstream} {
 		if ix == nil {
 			continue
@@ -124,12 +135,15 @@ func MergeIndex(local, upstream *Index) (*Index, error) {
 			out.Name = ix.Name
 		}
 		for _, v := range ix.Versions {
-			if out.Find(v.Tag) == nil {
-				if err := out.add(v); err != nil {
-					return nil, err
-				}
+			if _, dup := seen[v.Tag]; dup {
+				continue
 			}
+			seen[v.Tag] = struct{}{}
+			out.Versions = append(out.Versions, v)
 		}
+	}
+	if err := out.normalize(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -360,6 +360,28 @@ func TestStore_New_AutoIDForEmptyID(t *testing.T) {
 	}
 }
 
+// TestStore_IDlessLocalScenariosAreKeptApart: two local scenarios without an
+// id (and one created through Set) each get an id of their own; none
+// replaces another. A constant fresh id would keep only the last.
+func TestStore_IDlessLocalScenariosAreKeptApart(t *testing.T) {
+	s := scenarios.New([]config.Scenario{{Name: "first"}, {Name: "second"}})
+	created := s.Set(config.Scenario{Name: "third"})
+	all := s.All()
+	if len(all) != 3 {
+		t.Fatalf("want 3 scenarios, got %d: %+v", len(all), all)
+	}
+	ids, names := map[string]bool{}, map[string]bool{}
+	for _, sc := range all {
+		ids[sc.ID], names[sc.Name] = true, true
+	}
+	if len(ids) != 3 || !names["first"] || !names["second"] || !names["third"] {
+		t.Fatalf("scenarios = %+v, want first, second and third with ids of their own", all)
+	}
+	if got, ok := s.Get(created.ID); !ok || got.Name != "third" {
+		t.Fatalf("Get(%q) = %+v, %v", created.ID, got, ok)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // PatchFor — active scenario that was deleted from the store
 // ---------------------------------------------------------------------------

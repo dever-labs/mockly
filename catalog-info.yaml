@@ -60,6 +60,32 @@ spec:
   definition:
     $text: ./docs/openapi.yaml
 ---
+# The pack registry at mockly-packs.dever.dk: `mockly registry serve`, deployed
+# from helm/mockly-registry by dever-labs/homelab (workloads/minas-tirith/prod/mockly).
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: mockly-registry
+  namespace: mockly
+  title: Mockly pack registry
+  description: The pack registry server (mockly registry serve) that mockly fetch, update and publish talk to.
+  annotations:
+    devhub/visibility: public
+    github.com/project-slug: dever-labs/mockly
+    backstage.io/source-location: url:https://github.com/dever-labs/mockly/tree/main/helm/mockly-registry
+    devhub/deployment: mockly
+    devhub/namespaces: mockly-prod
+  links:
+    - url: https://mockly-packs.dever.dk
+      title: Pack registry
+  tags: [go, helm]
+spec:
+  type: service
+  lifecycle: production
+  owner: group:mockly/engineering
+  system: system:mockly/mockly
+  subcomponentOf: component:mockly/mockly
+---
 apiVersion: backstage.io/v1alpha1
 kind: Component
 metadata:

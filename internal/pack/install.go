@@ -47,7 +47,7 @@ type InstallOptions struct {
 	// Offline fails instead of touching the network: every pack must already
 	// be pinned in the lock and present in the cache. Used when a running
 	// `mockly start --watch` reloads its config — a running instance never
-	// fetches packs.
+	// resolves or fetches packs.
 	Offline bool
 	// NoLockUpdate lists host/namespace/name refs whose lock entries Install
 	// must leave exactly as they are, even though it resolves, fetches and
@@ -182,7 +182,7 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached}, nil
 		}
 		if opts.Offline {
-			return nil, fmt.Errorf("pack: %s:%s is not in the local cache (restart mockly to fetch it)", ref.RepositoryRef(), locked.ResolvedTag)
+			return nil, fmt.Errorf("pack: %s:%s is not in the local cache: %s", ref.RepositoryRef(), locked.ResolvedTag, offlineAdvice)
 		}
 		m, raw, err := in.Client.FetchManifest(ctx, ref, locked.ResolvedTag)
 		if err != nil {
@@ -199,7 +199,7 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 
 	// Unreachable for ModeFrozen: CheckDrift guaranteed a matching entry.
 	if opts.Offline {
-		return nil, fmt.Errorf("pack: %s is not pinned in %s (restart mockly to resolve it)", ref, LockFileName)
+		return nil, fmt.Errorf("pack: %s is not pinned in %s: %s", ref, LockFileName, offlineAdvice)
 	}
 	tag := ref.Tag
 	if !ref.IsExact() {
@@ -241,6 +241,11 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 	}
 	return &resolved{spec: spec, entry: entry, footprint: m.Footprint, served: m, cached: cached}, nil
 }
+
+// offlineAdvice ends the errors for a pack an offline Install can't provide —
+// one added to packs: (or re-tagged) while `mockly start --watch` is running.
+const offlineAdvice = "a running mockly never resolves or fetches packs, so restart it " +
+	"(or run `mockly fetch` and save the config again)"
 
 // checkUnchanged fails if the registry now serves different content for a
 // version than mockly.lock recorded for it — the go.sum rule: a pinned

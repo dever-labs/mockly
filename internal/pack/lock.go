@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	yaml "gopkg.in/yaml.v3"
@@ -72,6 +73,24 @@ func (l *LockFile) Save(path string) error {
 		return fmt.Errorf("pack: writing %s: %w", path, err)
 	}
 	return nil
+}
+
+// Clone returns an independent copy of the lockfile (nil for nil).
+func (l *LockFile) Clone() *LockFile {
+	if l == nil {
+		return nil
+	}
+	return &LockFile{Version: l.Version, Packs: slices.Clone(l.Packs)}
+}
+
+// Equal reports whether two lockfiles pin the same things. A nil lockfile
+// (no mockly.lock) equals nothing, not even an empty one: saving an empty
+// lock still creates the file.
+func (l *LockFile) Equal(o *LockFile) bool {
+	if l == nil || o == nil {
+		return false
+	}
+	return l.Version == o.Version && slices.Equal(l.Packs, o.Packs)
 }
 
 // Find returns the entry for a host-qualified, tag-less ref (host/namespace/

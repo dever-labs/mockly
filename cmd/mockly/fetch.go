@@ -48,12 +48,16 @@ Examples:
 				return err
 			}
 
+			if len(args) == 0 && len(proj.specs) == 0 {
+				fmt.Printf("No packs declared in %s.\n", proj.configPath)
+				return nil
+			}
+			if err := proj.loadLock(); err != nil {
+				return err
+			}
+
 			if len(args) == 0 {
-				if len(proj.specs) == 0 {
-					fmt.Printf("No packs declared in %s.\n", proj.configPath)
-					return nil
-				}
-				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: proj.local})
+				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: localFootprint(proj.cfg)})
 				if err != nil {
 					return err
 				}
@@ -131,6 +135,9 @@ Examples:
 				fmt.Printf("No packs declared in %s.\n", proj.configPath)
 				return nil
 			}
+			if err := proj.loadLock(); err != nil {
+				return err
+			}
 
 			only := map[string]bool{}
 			for _, arg := range args {
@@ -154,7 +161,7 @@ Examples:
 			installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{
 				Mode:   pack.ModeUpdate,
 				Update: only,
-				Local:  proj.local,
+				Local:  localFootprint(proj.cfg),
 			})
 			if err != nil {
 				return err
@@ -201,15 +208,14 @@ func cacheCmd() *cobra.Command {
 	return cmd
 }
 
-// packProject is the pack-related state of one mockly.yaml: its declared
-// packs, its own footprint, and its mockly.lock.
+// packProject is the pack-related state of one mockly.yaml: its config, its
+// declared packs, and its mockly.lock.
 type packProject struct {
 	cfg        *config.Config
 	configPath string // the main mockly.yaml (directory mode resolved)
 	lockPath   string
 	specs      []pack.Spec
-	local      pack.Footprint
-	lock       *pack.LockFile // nil if mockly.lock doesn't exist yet
+	lock       *pack.LockFile // as on disk (see loadLock); nil if there is none yet
 }
 
 func loadPackProject(cfgPath string) (*packProject, error) {
@@ -225,19 +231,24 @@ func loadPackProject(cfgPath string) (*packProject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", mainPath, err)
 	}
-	lockPath := filepath.Join(filepath.Dir(mainPath), pack.LockFileName)
-	lock, err := pack.LoadLock(lockPath)
-	if err != nil {
-		return nil, err
-	}
 	return &packProject{
 		cfg:        cfg,
 		configPath: mainPath,
-		lockPath:   lockPath,
+		lockPath:   filepath.Join(filepath.Dir(mainPath), pack.LockFileName),
 		specs:      specs,
-		local:      localFootprint(cfg),
-		lock:       lock,
 	}, nil
+}
+
+// loadLock reads the project's mockly.lock. It is deliberately not part of
+// loadPackProject: a project that declares no packs must never read the
+// file, so a stray or unreadable mockly.lock can't break `mockly start`.
+func (p *packProject) loadLock() error {
+	lock, err := pack.LoadLock(p.lockPath)
+	if err != nil {
+		return err
+	}
+	p.lock = lock
+	return nil
 }
 
 func (p *packProject) declares(repoRef string) bool {
@@ -278,7 +289,7 @@ func (p *packProject) fetchAndSave(ctx context.Context, args []string, adhoc []p
 			specs = append(specs, a)
 		}
 	}
-	installed, lock, err := p.resolve(ctx, specs, pack.InstallOptions{Local: p.local})
+	installed, lock, err := p.resolve(ctx, specs, pack.InstallOptions{Local: localFootprint(p.cfg)})
 	if err != nil {
 		return err
 	}
@@ -307,23 +318,26 @@ func (p *packProject) fetchAndSave(ctx context.Context, args []string, adhoc []p
 }
 
 // resolve runs the installer against the project's lock without persisting
-// the result.
+// the result. The installer works on a copy, so p.lock stays what is on disk.
 func (p *packProject) resolve(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, *pack.LockFile, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	in := &pack.Installer{Client: pack.NewClient()}
-	return in.Install(ctx, specs, p.lock, opts)
+	return in.Install(ctx, specs, p.lock.Clone(), opts)
 }
 
 // install runs the installer and persists the updated lock. Frozen and
-// offline runs never write it: they only ever verify what's pinned.
+// offline runs never write it: they only ever verify what's pinned. Nor does
+// a run that changed nothing: an up-to-date mockly.lock is left untouched
+// (mtime, comments and all), so `mockly start` works from a read-only
+// directory. A lock that did change and can't be written is an error.
 func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, error) {
 	installed, lock, err := p.resolve(ctx, specs, opts)
 	if err != nil {
 		return nil, err
 	}
-	if opts.Mode != pack.ModeFrozen && !opts.Offline {
+	if opts.Mode != pack.ModeFrozen && !opts.Offline && !lock.Equal(p.lock) {
 		if err := lock.Save(p.lockPath); err != nil {
 			return nil, err
 		}
@@ -335,16 +349,30 @@ func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.
 // loadEffectiveConfig loads the config at path and merges in every pack its
 // packs: list declares — installing whatever is missing (per opts), loading
 // each pack sandboxed, and applying the local-wins / later-pack-wins merge.
-// Warnings go to stderr. A config without packs: is returned as loaded.
+// Warnings go to stderr. A config without packs: is returned as loaded,
+// without mockly.lock ever being read.
+//
+// The --ui-port/--api-port overrides are applied here, before anything else
+// looks at the config, so the conflict pre-check sees the ports Mockly will
+// really bind.
 func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOptions) (*config.Config, error) {
 	proj, err := loadPackProject(path)
 	if err != nil {
 		return nil, err
 	}
+	if uiPort > 0 {
+		proj.cfg.Mockly.UI.Port = uiPort
+	}
+	if apiPort > 0 {
+		proj.cfg.Mockly.API.Port = apiPort
+	}
 	if len(proj.specs) == 0 {
 		return proj.cfg, nil
 	}
-	opts.Local = proj.local
+	if err := proj.loadLock(); err != nil {
+		return nil, err
+	}
+	opts.Local = localFootprint(proj.cfg)
 	installed, err := proj.install(ctx, proj.specs, opts)
 	if err != nil {
 		return nil, err

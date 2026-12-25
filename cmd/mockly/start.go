@@ -52,6 +52,7 @@ func startCmd() *cobra.Command {
 			if frozenLockfile {
 				mode = pack.ModeFrozen
 			}
+			// Also applies --ui-port/--api-port.
 			cfg, err := loadEffectiveConfig(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
 			if err != nil {
 				return err
@@ -61,13 +62,6 @@ func startCmd() *cobra.Command {
 					fmt.Fprintln(os.Stderr, "error:", e)
 				}
 				return fmt.Errorf("%s: %d validation error(s) found", cfgFile, len(errs))
-			}
-
-			if uiPort > 0 {
-				cfg.Mockly.UI.Port = uiPort
-			}
-			if apiPort > 0 {
-				cfg.Mockly.API.Port = apiPort
 			}
 
 			return runServers(cfg, watch)

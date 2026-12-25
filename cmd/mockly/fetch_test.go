@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,13 +151,18 @@ type packFixture struct {
 	host     string
 	cfgPath  string
 	lockPath string
+	requests atomic.Int64 // registry requests served so far
 }
 
 func newPackFixture(t *testing.T, config string) *packFixture {
 	t.Helper()
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	f := &packFixture{t: t, layout: pack.Layout{Root: t.TempDir()}}
-	srv := httptest.NewServer(http.FileServer(http.Dir(f.layout.Root)))
+	files := http.FileServer(http.Dir(f.layout.Root))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests.Add(1)
+		files.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	f.host = strings.TrimPrefix(srv.URL, "http://")
 	proj := t.TempDir()
@@ -170,10 +176,17 @@ func newPackFixture(t *testing.T, config string) *packFixture {
 // on port 8080.
 func (f *packFixture) publish(nameTag, path string) {
 	f.t.Helper()
+	f.publishConfig(nameTag, fmt.Sprintf(
+		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: m\n        request: {method: GET, path: %s}\n        response: {status: 200, body: %q}\n", path, nameTag))
+}
+
+// publishConfig publishes namespace/name:tag as a pack whose entrypoint is
+// the given mockly.yaml.
+func (f *packFixture) publishConfig(nameTag, mocklyYAML string) {
+	f.t.Helper()
 	dir := f.t.TempDir()
 	writeTestFile(f.t, filepath.Join(dir, "pack.yaml"), "description: d\n")
-	writeTestFile(f.t, filepath.Join(dir, "mockly.yaml"), fmt.Sprintf(
-		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: m\n        request: {method: GET, path: %s}\n        response: {status: 200, body: %q}\n", path, nameTag))
+	writeTestFile(f.t, filepath.Join(dir, "mockly.yaml"), mocklyYAML)
 	ref, err := pack.ParseReference(f.host + "/" + nameTag)
 	if err != nil {
 		f.t.Fatal(err)

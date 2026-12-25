@@ -80,10 +80,10 @@ func TestLayoutPublishFileMovesTheStagedTarballIntoPlace(t *testing.T) {
 		t.Fatal("stored tarball differs from the upload")
 	}
 	// The staged file was private; what is served must be readable.
-	if fi, _ := os.Stat(filepath.Join(verDir, "pack.tar.gz")); fi.Mode().Perm() != 0o644 {
+	if fi, _ := os.Stat(filepath.Join(verDir, "pack.tar.gz")); posixPerms && fi.Mode().Perm() != 0o644 {
 		t.Errorf("tarball mode = %o, want 644", fi.Mode().Perm())
 	}
-	if fi, _ := os.Stat(verDir); fi.Mode().Perm() != 0o755 {
+	if fi, _ := os.Stat(verDir); posixPerms && fi.Mode().Perm() != 0o755 {
 		t.Errorf("version dir mode = %o, want 755", fi.Mode().Perm())
 	}
 	if ix := readIndex(t, l, "team/api"); len(ix.Versions) != 1 || ix.Versions[0].SHA256 != hexDigest(tb) || ix.Latest != "1.0.0" {

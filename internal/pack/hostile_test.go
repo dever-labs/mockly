@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,25 @@ import (
 // bookkeeping each to walk (25 MiB) and about twice that to extract or to
 // re-verify file by file. Everything refused is refused for far less.
 const hostileBudget = 64 << 20
+
+// hostileTotalBudget is what an operation may allocate in total, garbage
+// included: hostileBudget, except on Windows. There the Go runtime makes
+// two copies of the path on every file syscall — an extended-length
+// (`\\?\`) copy for a path over 248 characters (os.fixLongPath) and a
+// UTF-16 one (syscall.UTF16PtrFromString), against one byte copy on Unix —
+// and a directory entry keeps its full path (for os.SameFile). For the
+// 9,900 files of 254-byte paths in their own directories that is about 4 KiB
+// more garbage per file on extraction and 2 KiB on re-verification: CI
+// measured StoreCachedFile at 92 MiB and Verify at 76 MiB in total there
+// with the same peak heap growth as on Linux (31 and 38 MiB). Garbage is
+// not content held in memory; the peak, judged against hostileBudget
+// everywhere, is the bound that matters.
+var hostileTotalBudget = func() uint64 {
+	if runtime.GOOS == "windows" {
+		return 2 * hostileBudget
+	}
+	return hostileBudget
+}()
 
 // padJSON returns `prefix + element,element,... + suffix` filled up to
 // exactly size bytes with as many elements as fit (the last padding is
@@ -278,7 +298,7 @@ func TestHostileInputsUseBoundedMemory(t *testing.T) {
 			}
 			measure := func(what string, fn func()) {
 				t.Helper()
-				measureMemoryWithin(t, what, hostileBudget, fn)
+				measureMemoryWithinTotal(t, what, hostileBudget, hostileTotalBudget, fn)
 			}
 
 			measure("InspectArchive", func() {
@@ -368,9 +388,9 @@ func TestHostileServedDocumentsUseBoundedMemory(t *testing.T) {
 			doc := []byte(tc.doc)
 			// The document itself is the caller's; reading it may cost a
 			// small multiple of its size at the very most (the worst is a
-			// manifest of empty endpoints: 3 bytes each as written, 56 as
+			// manifest of empty endpoints: 3 bytes each as written, 64 as
 			// a struct, of which only 4096 are ever read).
-			measureMemoryWithin(t, "parse", uint64(4*len(doc)), func() {
+			measureMemoryWithin(t, "parse", uint64(5*len(doc)), func() {
 				err := tc.parse(doc)
 				if tc.want == "" && err != nil {
 					t.Errorf("err = %v, want it accepted", err)
@@ -381,4 +401,29 @@ func TestHostileServedDocumentsUseBoundedMemory(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestExtractMakesEachDirectoryOnce: extracting a pack creates only the
+// directories that are missing, one Mkdir each, instead of an os.MkdirAll
+// per file (which Stats the directory, fails, Stats the parent, and only
+// then makes it). The syscalls themselves can't be counted from here; what
+// they leave behind can — every path syscall copies its path, and on
+// Windows twice over (see hostileTotalBudget). For 9,900 files in a
+// directory each, MkdirAll cost 53 MiB in total on Linux; this costs 41.
+func TestExtractMakesEachDirectoryOnce(t *testing.T) {
+	if testing.Short() || raceEnabled || runtime.GOOS == "windows" {
+		t.Skip("SKIPPED: an allocation bound measured on Linux without the race detector")
+	}
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	tb := formatTarball(t, tar.FormatUSTAR, validEntries(deepNames(9900)...))
+	sum := sha256.Sum256(tb)
+	path := filepath.Join(t.TempDir(), "pack.tar.gz")
+	if err := os.WriteFile(path, tb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	measureMemoryWithin(t, "StoreCachedFile", 47<<20, func() {
+		if _, err := pack.StoreCachedFile("sha256-"+hex.EncodeToString(sum[:]), path); err != nil {
+			t.Error(err)
+		}
+	})
 }

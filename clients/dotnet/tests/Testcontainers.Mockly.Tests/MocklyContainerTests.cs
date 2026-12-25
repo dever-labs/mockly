@@ -139,6 +139,50 @@ public sealed class MocklyContainerTests
         Assert.Equal("m1", logs[0].MatchedId);
     }
 
+    [Fact]
+    public void MocklyContainer_ImplementsThePackOverloadsOfIMocklyServer()
+    {
+        // The interface's default implementations serve only local mocks;
+        // MocklyContainer must replace every one of them.
+        var map = typeof(MocklyContainer).GetInterfaceMap(typeof(IMocklyServer));
+        var packMethods = map.InterfaceMethods
+            .Select((m, i) => (Interface: m, Target: map.TargetMethods[i]))
+            .Where(p => p.Interface.GetParameters().Any(x => x.Name == "pack"))
+            .ToList();
+
+        Assert.Equal(5, packMethods.Count);
+        Assert.All(packMethods, p => Assert.Equal(typeof(MocklyContainer), p.Target.DeclaringType));
+    }
+
+    [Fact]
+    public async Task MocklyContainer_GetAsync_ParsesMatchedSource()
+    {
+        var handler = new FakeHttpHandler
+        {
+            ResponseBody = "[{\"id\":\"c1\",\"timestamp\":\"t\",\"protocol\":\"http\",\"path\":\"/x\",\"duration_ms\":1,\"matched_id\":\"m1\",\"matched_source\":\"reg.example.com/acme/pay\"}]"
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:9091") };
+
+        var logs = await MocklyContainer.GetAsync<IReadOnlyList<CallEntry>>(http, MocklyPaths.Logs("/api/logs", "m1", "reg.example.com/acme/pay"));
+
+        Assert.Equal("/api/logs?matched_id=m1&pack=reg.example.com%2Facme%2Fpay", handler.Requests.Single().PathAndQuery);
+        Assert.Equal("reg.example.com/acme/pay", logs.Single().MatchedSource);
+    }
+
+    // A newer server adds fields (effective_path and source on a mock,
+    // near_misses on a log entry, and more later): they must be ignored.
+    [Fact]
+    public async Task MocklyContainer_GetAsync_IgnoresUnknownFields()
+    {
+        using var mocksHttp = new HttpClient(new FakeHttpHandler { ResponseBody = "[{\"effective_path\":\"/svc/ping\",\"source\":\"reg.example.com/acme/pay\",\"future\":{\"id\":\"nested\"},\"id\":\"m1\",\"request\":{\"method\":\"GET\",\"path\":\"/ping\",\"x\":1},\"response\":{\"status\":201,\"y\":[1]}}]" }) { BaseAddress = new Uri("http://127.0.0.1:9091") };
+        var mock = (await MocklyContainer.GetAsync<IReadOnlyList<Mock>>(mocksHttp, "/api/mocks/http")).Single();
+        Assert.Equal(("m1", "/ping", 201), (mock.Id, mock.Request.Path, mock.Response.Status));
+
+        using var logsHttp = new HttpClient(new FakeHttpHandler { ResponseBody = "[{\"near_misses\":[{\"mock_id\":\"m2\",\"reason\":\"path\"}],\"future\":true,\"id\":\"c1\",\"timestamp\":\"t\",\"protocol\":\"http\",\"path\":\"/x\",\"duration_ms\":1,\"matched_id\":\"m1\"}]" }) { BaseAddress = new Uri("http://127.0.0.1:9091") };
+        var entry = (await MocklyContainer.GetAsync<IReadOnlyList<CallEntry>>(logsHttp, "/api/logs")).Single();
+        Assert.Equal(("c1", "m1"), (entry.Id, entry.MatchedId));
+    }
+
     private static MocklyConfiguration GetConfiguration(MocklyBuilder builder)
         => (MocklyConfiguration)typeof(MocklyBuilder)
             .GetProperty("DockerResourceConfiguration", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)!

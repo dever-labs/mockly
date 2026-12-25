@@ -11,6 +11,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
@@ -100,7 +101,7 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 			time.Sleep(mock.Delay.Duration)
 		}
 		resp.Answer = append(resp.Answer, buildRRs(q.Name, q.Qtype, mock)...)
-		s.log.Log(logger.Entry{Protocol: "dns", Method: "QUERY", Path: normalizeDNSName(q.Name), Status: 0, Body: dns.TypeToString[q.Qtype], MatchedID: mock.ID})
+		s.log.Log(logger.Entry{Protocol: "dns", Method: "QUERY", Path: normalizeDNSName(q.Name), Status: 0, Body: dns.TypeToString[q.Qtype], MatchedID: mock.ID, MatchedSource: mock.Source})
 	}
 
 	if fault != nil && s.scenarios.RollFault(fault.ErrorRate) {
@@ -129,7 +130,7 @@ func (s *Server) matchMock(name string, qtype uint16) (config.DNSMock, bool) {
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

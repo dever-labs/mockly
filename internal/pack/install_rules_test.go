@@ -18,12 +18,14 @@ type logged struct {
 	msgs []string
 }
 
-func (l *logged) installer() *pack.Installer {
-	return &pack.Installer{Client: pack.NewClient(), Log: func(msg string) {
+func (l *logged) installer(t testing.TB) *pack.Installer {
+	in := installer(t)
+	in.Log = func(msg string) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.msgs = append(l.msgs, msg)
-	}}
+	}
+	return in
 }
 
 func (l *logged) String() string {
@@ -41,7 +43,7 @@ func TestTarballChangedForLockedVersionOnColdCache(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "original", 8080)
 	sp := specs(reg.ref("team/api:1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +54,7 @@ func TestTarballChangedForLockedVersionOnColdCache(t *testing.T) {
 
 	for name, mode := range map[string]pack.Mode{"locked": pack.ModeLocked, "frozen": pack.ModeFrozen} {
 		t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
-		_, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
+		_, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
 		if err == nil {
 			t.Fatalf("%s: installed a tarball the lock does not pin", name)
 		}
@@ -70,7 +72,7 @@ func TestTarballChangedForLockedVersionOnColdCache(t *testing.T) {
 	// `mockly update` resolving to the version already pinned is no
 	// different: the lock says what that version is.
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
-	_, _, err = installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
+	_, _, err = installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeUpdate})
 	if err == nil || !strings.Contains(err.Error(), "changed on the registry") || !strings.Contains(err.Error(), "pins pack.tar.gz "+pinned.Integrity) ||
 		strings.Contains(err.Error(), "is not the one its own manifest.json names") {
 		t.Fatalf("update to the pinned version: err = %v", err)
@@ -79,7 +81,7 @@ func TestTarballChangedForLockedVersionOnColdCache(t *testing.T) {
 	// With no lock there is nothing it "changed" from: the registry simply
 	// contradicts itself.
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
-	_, _, err = installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, _, err = installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err == nil || !strings.Contains(err.Error(), "is not the one its own manifest.json names") || !strings.Contains(err.Error(), "integrity mismatch") ||
 		strings.Contains(err.Error(), "changed on the registry") {
 		t.Fatalf("no lock: err = %v", err)
@@ -92,7 +94,7 @@ func TestManifestDigestIsCheckedBeforeParsing(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
-	_, lock, err := installer().Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +112,13 @@ func TestManifestDigestIsCheckedBeforeParsing(t *testing.T) {
 		if !strings.HasPrefix(name, "update") && !strings.HasPrefix(name, "edited") {
 			t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 		}
-		_, _, err := installer().Install(context.Background(), tc.sp, lock, tc.opts)
+		_, _, err := installer(t).Install(context.Background(), tc.sp, lock, tc.opts)
 		if err == nil || !strings.Contains(err.Error(), "changed on the registry") || strings.Contains(err.Error(), "parsing") {
 			t.Errorf("%s: err = %v, want the digest mismatch, not a parse error", name, err)
 		}
 	}
 	// Unpinned, the same bytes are a parse error.
-	_, _, err = installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+	_, _, err = installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
 	if err == nil || !strings.Contains(err.Error(), "parsing manifest.json") {
 		t.Fatalf("no lock: err = %v", err)
 	}
@@ -130,7 +132,7 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
 	sp := specs(reg.ref("team/api:^1.0.0"))
-	_, full, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, full, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +148,7 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 
 	t.Run("warm cache: nothing to fetch, nothing to say", func(t *testing.T) {
 		var log logged
-		got, lock, err := log.installer().Install(context.Background(), sp, unpinned(), pack.InstallOptions{})
+		got, lock, err := log.installer(t).Install(context.Background(), sp, unpinned(), pack.InstallOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +159,7 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 	t.Run("cold cache: recorded", func(t *testing.T) {
 		t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 		var log logged
-		got, lock, err := log.installer().Install(context.Background(), sp, unpinned(), pack.InstallOptions{})
+		got, lock, err := log.installer(t).Install(context.Background(), sp, unpinned(), pack.InstallOptions{})
 		if err != nil {
 			t.Fatalf("cold cache with an unpinned manifest: %v", err)
 		}
@@ -170,7 +172,7 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 	})
 	t.Run("update: recorded", func(t *testing.T) {
 		var log logged
-		_, lock, err := log.installer().Install(context.Background(), sp, unpinned(), pack.InstallOptions{Mode: pack.ModeUpdate})
+		_, lock, err := log.installer(t).Install(context.Background(), sp, unpinned(), pack.InstallOptions{Mode: pack.ModeUpdate})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +183,7 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 	t.Run("frozen, cold cache: works and leaves the lock alone", func(t *testing.T) {
 		t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 		var log logged
-		got, lock, err := log.installer().Install(context.Background(), sp, unpinned(), pack.InstallOptions{Mode: pack.ModeFrozen})
+		got, lock, err := log.installer(t).Install(context.Background(), sp, unpinned(), pack.InstallOptions{Mode: pack.ModeFrozen})
 		if err != nil {
 			t.Fatalf("frozen, cold cache with an unpinned manifest: %v", err)
 		}
@@ -197,13 +199,28 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 		// as it is — also the manifest digest it does not have.
 		t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 		var log logged
-		got, lock, err := log.installer().Install(context.Background(), sp, unpinned(),
+		got, lock, err := log.installer(t).Install(context.Background(), sp, unpinned(),
 			pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{want.Ref: true}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got[0].Entry.ManifestIntegrity != "" || lock.Find(want.Ref).ManifestIntegrity != "" || log.String() != "" {
 			t.Fatalf("entry = %+v, log = %q; want the entry untouched and nothing noted", got[0].Entry, log.String())
+		}
+	})
+	t.Run("re-resolved to the same pin, lock not to be updated: nothing noted", func(t *testing.T) {
+		// `mockly fetch <ref>` of a declared pack with another tag that
+		// resolves to the pinned version: the entry is not updated, so
+		// there is no digest being recorded to tell anybody about.
+		var log logged
+		other := specs(reg.ref("team/api:1.0.0"))
+		got, lock, err := log.installer(t).Install(context.Background(), other, unpinned(),
+			pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{want.Ref: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[0].Entry.ResolvedTag != "1.0.0" || lock.Find(want.Ref).ManifestIntegrity != "" || log.String() != "" {
+			t.Fatalf("entry = %+v, lock entry = %+v, log = %q; want the lock entry untouched and nothing noted", got[0].Entry, lock.Find(want.Ref), log.String())
 		}
 	})
 	t.Run("still pins the tarball", func(t *testing.T) {
@@ -218,7 +235,7 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 				t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 			}
 			reg.reset()
-			_, _, err := installer().Install(context.Background(), sp, unpinned(), opts)
+			_, _, err := installer(t).Install(context.Background(), sp, unpinned(), opts)
 			if err == nil || !strings.Contains(err.Error(), "changed on the registry") || !strings.Contains(err.Error(), "pins pack.tar.gz "+want.Integrity) {
 				t.Errorf("%s: err = %v, want the tarball change reported", name, err)
 			}
@@ -239,11 +256,11 @@ func TestLockPinsTarballUnderAnotherNameOrTag(t *testing.T) {
 	reg.publish("team/api:1.0.0", "v1", 8080)
 	reg.publish("other/api:1.0.0", "other", 8080)
 	sp := specs(reg.ref("team/api:^1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, otherLock, err := installer().Install(context.Background(), specs(reg.ref("other/api:^1.0.0")), nil, pack.InstallOptions{})
+	_, otherLock, err := installer(t).Install(context.Background(), specs(reg.ref("other/api:^1.0.0")), nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +271,7 @@ func TestLockPinsTarballUnderAnotherNameOrTag(t *testing.T) {
 	nameLock := &pack.LockFile{Version: pack.LockVersion}
 	nameLock.Upsert(renamed)
 	for _, mode := range []pack.Mode{pack.ModeLocked, pack.ModeFrozen} {
-		_, _, err := installer().Install(context.Background(), sp, nameLock, pack.InstallOptions{Mode: mode})
+		_, _, err := installer(t).Install(context.Background(), sp, nameLock, pack.InstallOptions{Mode: mode})
 		if err == nil || !strings.Contains(err.Error(), "team/api:1.0.0 to "+renamed.Integrity+", but that tarball is other/api:1.0.0") {
 			t.Fatalf("mode %d: err = %v, want the name mismatch", mode, err)
 		}
@@ -264,7 +281,7 @@ func TestLockPinsTarballUnderAnotherNameOrTag(t *testing.T) {
 	e.ResolvedTag = "1.5.0" // same pack name, same digest, another version
 	lock.Upsert(e)
 	for _, mode := range []pack.Mode{pack.ModeLocked, pack.ModeFrozen} {
-		_, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
+		_, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
 		if err == nil || !strings.Contains(err.Error(), "team/api:1.5.0 to "+e.Integrity+", but that tarball is team/api:1.0.0") {
 			t.Fatalf("mode %d: err = %v, want the tag mismatch", mode, err)
 		}
@@ -304,7 +321,7 @@ func TestServedManifestFieldsMustMatchBundled(t *testing.T) {
 			reg := newTestRegistry(t)
 			reg.publish("team/api:1.0.0", "v1", 8080)
 			reg.editServedManifest("team/api:1.0.0", tc.edit)
-			_, _, err := installer().Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
+			_, _, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:1.0.0")), nil, pack.InstallOptions{})
 			if err == nil || !strings.Contains(err.Error(), "does not match the manifest inside") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -404,7 +421,7 @@ func TestFrozenVerifiesTheCacheAgainstTheLock(t *testing.T) {
 			reg := newTestRegistry(t)
 			reg.publish("team/api:1.0.0", "genuine", 8080)
 			sp := specs(reg.ref("team/api:1.0.0"))
-			_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+			_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -416,7 +433,7 @@ func TestFrozenVerifiesTheCacheAgainstTheLock(t *testing.T) {
 			d.apply(t, entry)
 			reg.reset()
 
-			got, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
+			got, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen})
 			if d.loads {
 				// Still looks like a cache entry: frozen must notice and
 				// refuse, not serve it and not quietly replace it.
@@ -459,7 +476,7 @@ func TestUnusableCacheEntryIsRefetchedOutsideFrozenToo(t *testing.T) {
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "genuine", 8080)
 	sp := specs(reg.ref("team/api:1.0.0"))
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +490,7 @@ func TestUnusableCacheEntryIsRefetchedOutsideFrozenToo(t *testing.T) {
 		t.Fatal("test fixture: the manifest edit did not apply")
 	}
 
-	got, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{})
+	got, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +520,7 @@ func TestInstallWithAnEmptyLock(t *testing.T) {
 		t.Fatalf("LoadLock of a lock without packs: %v", err)
 	}
 
-	_, _, err = installer().Install(context.Background(), sp, empty, pack.InstallOptions{Mode: pack.ModeFrozen})
+	_, _, err = installer(t).Install(context.Background(), sp, empty, pack.InstallOptions{Mode: pack.ModeFrozen})
 	if err == nil || !strings.Contains(err.Error(), "mockly.lock is empty") {
 		t.Fatalf("frozen: err = %v, want it to say the lock is empty", err)
 	}
@@ -511,7 +528,7 @@ func TestInstallWithAnEmptyLock(t *testing.T) {
 		t.Fatalf("frozen resolved against the registry (%d index requests)", n)
 	}
 	var log logged
-	got, lock, err := log.installer().Install(context.Background(), sp, empty, pack.InstallOptions{})
+	got, lock, err := log.installer(t).Install(context.Background(), sp, empty, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

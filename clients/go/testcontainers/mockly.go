@@ -388,14 +388,15 @@ func (c *MocklyContainer) ClearFault(ctx context.Context) error {
 	return c.expectStatus(ctx, http.MethodDelete, "/api/fault", nil, http.StatusOK, "ClearFault", http.StatusNoContent)
 }
 
-// GetLogs fetches recent log entries from the management API.
-func (c *MocklyContainer) GetLogs(ctx context.Context, matchedID string) ([]mocklydriver.CallEntry, error) {
-	path := "/api/logs"
+// GetLogs fetches recent log entries from the management API, optionally
+// filtered by matched mock ID. With [InPack], matchedID names that pack's
+// mock instead of the local one.
+func (c *MocklyContainer) GetLogs(ctx context.Context, matchedID string, opts ...mocklydriver.CallOption) ([]mocklydriver.CallEntry, error) {
+	q := callQuery(opts)
 	if matchedID != "" {
-		q := url.Values{}
 		q.Set("matched_id", matchedID)
-		path += "?" + q.Encode()
 	}
+	path := withQuery("/api/logs", q)
 
 	resp, err := c.get(ctx, path)
 	if err != nil {
@@ -421,14 +422,14 @@ func (c *MocklyContainer) ClearLogs(ctx context.Context) error {
 	return c.expectStatus(ctx, http.MethodDelete, "/api/logs", nil, http.StatusOK, "ClearLogs")
 }
 
-// GetLogsCount returns the number of recorded logs, optionally filtered by matched mock ID.
-func (c *MocklyContainer) GetLogsCount(ctx context.Context, matchedID string) (int, error) {
-	path := "/api/logs/count"
+// GetLogsCount returns the number of recorded logs, optionally filtered by
+// matched mock ID. With [InPack], matchedID names that pack's mock.
+func (c *MocklyContainer) GetLogsCount(ctx context.Context, matchedID string, opts ...mocklydriver.CallOption) (int, error) {
+	q := callQuery(opts)
 	if matchedID != "" {
-		q := url.Values{}
 		q.Set("matched_id", matchedID)
-		path += "?" + q.Encode()
 	}
+	path := withQuery("/api/logs/count", q)
 
 	resp, err := c.get(ctx, path)
 	if err != nil {
@@ -451,9 +452,10 @@ func (c *MocklyContainer) GetLogsCount(ctx context.Context, matchedID string) (i
 	return count.Count, nil
 }
 
-// GetCalls returns recorded calls for the given mock ID.
-func (c *MocklyContainer) GetCalls(ctx context.Context, mockID string) (*mocklydriver.CallSummary, error) {
-	resp, err := c.get(ctx, "/api/calls/http/"+url.PathEscape(mockID))
+// GetCalls returns recorded calls for the given mock ID: the local mock's,
+// or with [InPack] that pack's.
+func (c *MocklyContainer) GetCalls(ctx context.Context, mockID string, opts ...mocklydriver.CallOption) (*mocklydriver.CallSummary, error) {
+	resp, err := c.get(ctx, withQuery("/api/calls/http/"+url.PathEscape(mockID), callQuery(opts)))
 	if err != nil {
 		return nil, err
 	}
@@ -472,9 +474,10 @@ func (c *MocklyContainer) GetCalls(ctx context.Context, mockID string) (*mocklyd
 	return &summary, nil
 }
 
-// ClearCalls clears recorded calls for the given mock ID.
-func (c *MocklyContainer) ClearCalls(ctx context.Context, mockID string) error {
-	return c.expectStatus(ctx, http.MethodDelete, "/api/calls/http/"+url.PathEscape(mockID), nil, http.StatusOK, "ClearCalls")
+// ClearCalls clears recorded calls for the given mock ID: the local mock's,
+// or with [InPack] that pack's.
+func (c *MocklyContainer) ClearCalls(ctx context.Context, mockID string, opts ...mocklydriver.CallOption) error {
+	return c.expectStatus(ctx, http.MethodDelete, withQuery("/api/calls/http/"+url.PathEscape(mockID), callQuery(opts)), nil, http.StatusOK, "ClearCalls")
 }
 
 // ClearAllCalls clears recorded calls for all mocks.
@@ -483,13 +486,14 @@ func (c *MocklyContainer) ClearAllCalls(ctx context.Context) error {
 }
 
 // WaitForCalls blocks until mockID has been called at least count times.
-func (c *MocklyContainer) WaitForCalls(ctx context.Context, mockID string, count int, timeout time.Duration) (*mocklydriver.CallSummary, error) {
+// With [InPack], mockID names that pack's mock instead of the local one.
+func (c *MocklyContainer) WaitForCalls(ctx context.Context, mockID string, count int, timeout time.Duration, opts ...mocklydriver.CallOption) (*mocklydriver.CallSummary, error) {
 	payload := map[string]any{
 		"count":   count,
 		"timeout": timeout.String(),
 	}
 
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/calls/http/"+url.PathEscape(mockID)+"/wait", payload)
+	resp, err := c.doRequest(ctx, http.MethodPost, withQuery("/api/calls/http/"+url.PathEscape(mockID)+"/wait", callQuery(opts)), payload)
 	if err != nil {
 		return nil, err
 	}
@@ -583,4 +587,27 @@ func (c *MocklyContainer) put(ctx context.Context, path string, body any) (*http
 
 func (c *MocklyContainer) patch(ctx context.Context, path string, body any) (*http.Response, error) {
 	return c.doRequest(ctx, http.MethodPatch, path, body)
+}
+
+// InPack addresses the mock with that id in a loaded mock pack instead of
+// the local config's, by sending "?pack=<host/namespace/name>". It is
+// [mocklydriver.InPack], for GetCalls, ClearCalls, WaitForCalls, GetLogs
+// and GetLogsCount.
+func InPack(pack string) mocklydriver.CallOption { return mocklydriver.InPack(pack) }
+
+func callQuery(opts []mocklydriver.CallOption) url.Values {
+	q := url.Values{}
+	for _, o := range opts {
+		if o != nil {
+			o(q)
+		}
+	}
+	return q
+}
+
+func withQuery(path string, q url.Values) string {
+	if len(q) == 0 {
+		return path
+	}
+	return path + "?" + q.Encode()
 }

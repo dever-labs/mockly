@@ -29,6 +29,9 @@ permissions: {}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The Helm the homelab's Flux helm-controller is built with (v1.7.1, Flux
+  # v2.10.0: helm.sh/helm/v4 v4.3.1). Keep deploy.yml's HELM_VERSION the same.
+  HELM_VERSION: v4.3.1
 
 jobs:
   # ─── Unit + Integration tests ───────────────────────────────────────────────
@@ -53,8 +56,13 @@ jobs:
         with:
           version: v2.14.0
 
+      # Every package of the module, the CLI (./cmd/...) included — not just
+      # ./internal/.... No UI build is needed first: the committed placeholder
+      # assets/dist/index.html is all the go:embed in ./assets requires, and
+      # no test here looks at the UI bundle (the e2e job runs with the real
+      # one). ./tests/e2e is behind the e2e build tag and has its own job.
       - name: Run tests
-        run: go test ./internal/... -race -coverprofile=coverage.txt -covermode=atomic
+        run: go test ./... -race -coverprofile=coverage.txt -covermode=atomic
 
       - name: Check coverage threshold
         run: ./scripts/check-coverage.sh coverage.txt
@@ -86,6 +94,37 @@ jobs:
 
       - name: Run Kotlin client tests
         run: mvn -B test -f clients/kotlin/pom.xml
+
+  # ─── Windows tests ──────────────────────────────────────────────────────────
+  # The pack cache, snapshots, file locks and atomic writes have Windows code
+  # paths (LockFileEx, no deleting or renaming an open file, no POSIX modes)
+  # that the Linux job never runs. Only those packages: the protocol servers'
+  # tests have not been reviewed for Windows. No -race: it needs cgo, which
+  # the runner's Go does not set up. Required wherever the Linux test job is
+  # (e2e, and build, which every publish job needs).
+  test-windows:
+    name: Unit Tests (Windows)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      # The runner checks out with CRLF line endings by default; the tests'
+      # fixtures and digests are of the files as committed.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      - name: Run tests
+        run: go test ./internal/pack/... ./cmd/mockly/...
 
   # ─── UI build ───────────────────────────────────────────────────────────────
   ui:
@@ -126,7 +165,7 @@ jobs:
   # ─── E2E tests (requires built binary) ──────────────────────────────────────
   e2e:
     name: E2E Tests
-    needs: [test, ui]
+    needs: [test, test-windows, ui]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -233,6 +272,93 @@ jobs:
       - name: Run .NET testcontainers tests
         run: dotnet test clients/dotnet --filter "Category=Integration" -v minimal
 
+      # PHP: the runner's own PHP and Composer, as php-client.yml uses. That
+      # workflow runs the unit tests only (composer test excludes the
+      # integration group); these need the image built above.
+      - name: Run PHP testcontainers tests
+        run: |
+          composer install --no-interaction --prefer-dist
+          vendor/bin/phpunit --group integration
+        working-directory: clients/php-testcontainers
+
+      # Elixir: no workflow sets up Elixir, so the tests run in the official
+      # image (pinned by digest), on the host network with the runner's Docker
+      # socket: testcontainers-elixir reaches the containers it starts through
+      # the bridge gateway, as it would on the runner itself.
+      - name: Run Elixir testcontainers tests
+        env:
+          ELIXIR_IMAGE: elixir:1.17-otp-27@sha256:230d6d952c8fbae32161c5306f1bb4b20114ead71a2eefef48d27c14665c653a
+        run: |
+          docker run --rm --network host \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${PWD}:/work" -w /work "${ELIXIR_IMAGE}" \
+            sh -c 'mix local.hex --force && mix local.rebar --force && mix deps.get && mix test --only integration'
+        working-directory: clients/elixir-testcontainers
+
+  # ─── Helm chart (pack registry) ─────────────────────────────────────────────
+  # helm/mockly-registry: `helm lint --strict` and `helm template | kubeconform`
+  # for every values file in the chart's ci/ directory, the guards, and the chart
+  # contract deploy.yml relies on. Same script as `make helm-check`.
+  #
+  # publish-release needs this job, so a release is not published with a chart
+  # that fails its checks. The job has no `if:` and so always runs; it must end
+  # in success for anything to be published.
+  helm-chart:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KUBECONFORM_VERSION: "0.8.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      # The chart and its check script must be there. One exception: a re-publish
+      # by hand (workflow_dispatch) of a tag from before the chart existed, where
+      # neither is in the tree. Anything in between (a chart without the script,
+      # a script that is not executable) fails, on every event.
+      - name: Is there a chart at this ref?
+        id: chart
+        run: |
+          if [ -f helm/mockly-registry/Chart.yaml ] && [ -x scripts/helm-check.sh ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ ! -e helm/mockly-registry ] && [ ! -e scripts/helm-check.sh ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::this tag is from before the Helm chart existed (no helm/mockly-registry, no scripts/helm-check.sh); nothing to check"
+          else
+            echo "::error::helm/mockly-registry/Chart.yaml or an executable scripts/helm-check.sh is missing; the chart cannot be checked"
+            ls -l helm/mockly-registry/Chart.yaml scripts/helm-check.sh || true
+            exit 1
+          fi
+
+      - name: Setup Helm
+        if: steps.chart.outputs.present == 'true'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform (checksum verified)
+        if: steps.chart.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base="https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}"
+          curl -sSfL "${base}/kubeconform-linux-amd64.tar.gz" -o kubeconform-linux-amd64.tar.gz
+          curl -sSfL "${base}/CHECKSUMS" -o kubeconform_checksums.txt
+          grep " kubeconform-linux-amd64.tar.gz\$" kubeconform_checksums.txt | sha256sum -c -
+          tar xzf kubeconform-linux-amd64.tar.gz kubeconform
+          sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
+          kubeconform -v
+
+      - name: Lint, render and validate the chart
+        if: steps.chart.outputs.present == 'true'
+        env:
+          REQUIRE_KUBECONFORM: "1"
+        run: ./scripts/helm-check.sh
+
   # ─── Cross-platform binaries, checksums & Docker image (goreleaser) ────────
   # goreleaser (.goreleaser.yaml) cross-compiles all 5 targets, generates
   # checksums.txt, and builds the release Docker image in one pass, replacing
@@ -245,7 +371,7 @@ jobs:
   # the release release-please already created.
   build:
     name: Build (goreleaser)
-    needs: [test, ui, test-testcontainers]
+    needs: [test, test-windows, ui, test-testcontainers]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -375,8 +501,13 @@ jobs:
   # `packages: write` are only ever granted on a real `release` event, never
   # ambiently available during ordinary push/PR runs.
   publish-release:
+    # deploy.yml looks this job up by this name in the run that built an image
+    # (its step "The build run is this tag's ci.yml run"); change both together.
     name: Publish release assets
-    needs: [build, e2e]
+    # helm-chart: the registry chart is released with the image (deploy.yml), so
+    # its checks gate the publish like the tests do. A needed job that failed or
+    # was skipped skips this one.
+    needs: [build, e2e, helm-chart]
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && contains(inputs.targets, 'release-assets'))
     runs-on: ubuntu-latest
     # OpenBao's cd-publish-mockly role is bound to this environment, so only
@@ -387,6 +518,8 @@ jobs:
       contents: write # attach release assets
       packages: write # push the Docker image to ghcr.io
       id-token: write # OpenBao login, to mint the tap/scoop App token
+    outputs:
+      image_digest: ${{ steps.image.outputs.digest }}
     env:
       GORELEASER_VERSION: "2.18.3"
     steps:
@@ -471,6 +604,97 @@ jobs:
           # Read by .goreleaser.yaml's homebrew_casks/scoops repository.token.
           TAP_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
         run: goreleaser release --clean
+
+      # The digest of the image that was just pushed, taken here, in the job that
+      # pushed it: deploy.yml signs this digest and nothing else. goreleaser
+      # records it per pushed tag (dist/artifacts.json, from `docker push`); the
+      # registry must serve the same digest for :X.Y.Z and :vX.Y.Z right now.
+      - name: Digest of the image goreleaser pushed
+        id: image
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/dever-labs/mockly
+          version="${TAG#v}"
+          recorded() {
+            jq -r --arg name "$1" '[.[] | select(.type == "Published Docker Image" and .name == $name) | .extra.Digest // empty] | unique | join(" ")' dist/artifacts.json
+          }
+          resolve() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest // empty'; }
+          digest=$(recorded "${image}:${version}")
+          if [ -z "${digest}" ]; then
+            # Tags from before the plain-semver image tag was added (re-published
+            # by workflow_dispatch) push only :vX.Y.Z; they have no registry
+            # deploy either. start-deploy decides: it fails if this tag has a
+            # deploy.yml and no digest came from here.
+            echo "::notice::goreleaser pushed no ${image}:${version} at this tag; no digest is passed on"
+            exit 0
+          fi
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::dist/artifacts.json records '${digest}' for ${image}:${version}, not one digest"; exit 1; }
+          for ref in "${image}:${version}" "${image}:${TAG}"; do
+            got=$(resolve "${ref}") || got=""
+            [ "${got}" = "${digest}" ] \
+              || { echo "::error::${ref} is ${got:-missing} in the registry, but goreleaser pushed ${digest}"; exit 1; }
+            rec=$(recorded "${ref}")
+            [ -z "${rec}" ] || [ "${rec}" = "${digest}" ] \
+              || { echo "::error::goreleaser recorded ${rec} for ${ref}, not ${digest}"; exit 1; }
+          done
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Image"
+            echo
+            echo "\`${image}:${version}\` and \`:${TAG}\` are \`${digest}\`."
+            echo
+            echo "To redo the registry deploy by hand (Actions -> Deploy, on ${TAG}, dry run off):"
+            echo "\`image_digest\` = \`${digest}\`, \`build_run_id\` = \`${GITHUB_RUN_ID}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ─── Start the registry deploy ──────────────────────────────────────────────
+  # The image is on GHCR now. deploy.yml signs it, publishes the mockly-registry
+  # Helm chart and opens the prod PR in dever-labs/homelab. It is started on the
+  # tag, not called from here, because the signatures must carry the identity
+  # .../.github/workflows/deploy.yml@refs/tags/vX.Y.Z: that is what homelab's
+  # signature policy and the OpenBao cd-mockly role trust. (A workflow_dispatch
+  # is one of the few events GITHUB_TOKEN may start.)
+  #
+  # A job of its own, with nothing but `actions: write`: publish-release holds
+  # the release credentials and should not also be able to start workflows, and
+  # if starting the deploy fails, "Re-run failed jobs" repeats only this job,
+  # not goreleaser.
+  start-deploy:
+    name: Start the registry deploy
+    needs: [publish-release]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start deploy.yml
+      contents: read # look for deploy.yml at the tag
+    steps:
+      - name: Start deploy.yml on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          IMAGE_DIGEST: ${{ needs.publish-release.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::'${TAG}' is not a release tag like v0.18.0"; exit 1; }
+          # Tags from before deploy.yml existed (re-published by workflow_dispatch)
+          # have no workflow to start. Only a clear "not found" counts as that.
+          if ! out=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/deploy.yml?ref=${TAG}" --jq .path 2>&1); then
+            if grep -q "HTTP 404" <<<"${out}"; then
+              echo "::notice::${TAG} has no deploy.yml; the registry deploy is skipped"
+              exit 0
+            fi
+            echo "::error::could not look for deploy.yml at ${TAG}: ${out}"
+            exit 1
+          fi
+          [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::publish-release passed on no image digest ('${IMAGE_DIGEST}'), so deploy.yml has nothing to sign; see that job's step 'Digest of the image goreleaser pushed'"; exit 1; }
+          gh workflow run deploy.yml --ref "${TAG}" \
+            -f dry_run=false -f image_digest="${IMAGE_DIGEST}" -f build_run_id="${GITHUB_RUN_ID}"
+          echo "Started deploy.yml on ${TAG} for ${IMAGE_DIGEST}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml" >> "$GITHUB_STEP_SUMMARY"
 
   # ─── Publish NuGet package ──────────────────────────────────────────────────
   nuget-publish:

@@ -33,7 +33,8 @@ type BuildOptions struct {
 	// OutputPath, if set, writes the tarball there instead of the ref-keyed
 	// build store (mirrors `docker build -o`). Ignored when DryRun is set.
 	OutputPath string
-	// DryRun resolves and reports the file list without writing a tarball.
+	// DryRun runs the whole build — every check included — and reports the
+	// file list, but leaves no tarball behind.
 	DryRun bool
 }
 
@@ -46,6 +47,10 @@ type BuildResult struct {
 	Manifest    *Manifest
 	Info        *Info
 	Tarball     *TarballInfo // digest/size of the written tarball (nil on dry-run)
+	// Warnings are things a consumer's Mockly will ignore in this pack
+	// (record mode, a JetStream store_dir, ...), as LoadPackConfig reports
+	// them.
+	Warnings []string
 }
 
 // fixedModTime pins tar entry mod times to the Unix epoch so repeated builds
@@ -53,11 +58,31 @@ type BuildResult struct {
 // digests).
 var fixedModTime = time.Unix(0, 0).UTC()
 
-// Build bundles a pack source directory into a pack.tar.gz tagged with ref. It
-// validates pack.yaml, parses the entrypoint as a valid Mockly config, resolves
-// the include allow-list (every glob must match at least one file), and writes
-// the tarball containing manifest.json + info.json + the entrypoint + included
-// files (at their original relative paths) + CHECKSUMS.sha256. No network I/O.
+// maxBuiltTarballBytes is MaxTarballBytes, as a variable so a test can build
+// an "oversized" pack without writing 64 MiB.
+var maxBuiltTarballBytes int64 = MaxTarballBytes
+
+// Build bundles a pack source directory into a pack.tar.gz tagged with ref,
+// which must carry an exact version. It validates pack.yaml, resolves the
+// include allow-list (every glob must match at least one file), and writes
+// the tarball containing manifest.json + info.json + the entrypoint +
+// included files (at their original relative paths) + CHECKSUMS.sha256. No
+// network I/O.
+//
+// A published version is immutable, so Build refuses to produce anything a
+// consumer could not use — and judges that the way a consumer's Mockly will,
+// not by how the pack looks on the author's machine:
+//
+//   - the files to bundle are copied into a staging directory, and the mock
+//     config is loaded from there with LoadPackConfig: sandboxed (no
+//     environment variables, nothing outside the bundled files) and
+//     validated. The manifest's footprint and the mock summaries are
+//     computed from that load;
+//   - the finished tarball must be within MaxTarballBytes and is then put
+//     through CheckLoadable: extracted and loaded once more, exactly as
+//     `mockly start` loads a cached pack.
+//
+// A dry run does all of it too, into a temporary file.
 //
 // Nothing outside the source directory is ever bundled. Symbolic links are
 // not followed blindly:
@@ -73,10 +98,19 @@ var fixedModTime = time.Unix(0, 0).UTC()
 //     are bundled only when an include pattern names the link itself
 //     ("fixtures/shared/*.json" where "shared" is a link), and then only if
 //     it stays inside the source directory.
+//
+// Each source file is read twice: once into the staging directory (its
+// digest and size come from that read) and once more after staging, which
+// must reproduce both, so a file that changes while it is being packed
+// fails the build instead of being bundled half-written.
 func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, error) {
 	// ref may have been built by hand rather than parsed.
 	if err := validateTag(ref.Tag, ref.String()); err != nil {
 		return nil, err
+	}
+	if !ref.IsExact() {
+		return nil, fmt.Errorf("pack: a pack is built as one exact version, but %q has %s; give it a full version, e.g. %s:1.0.0",
+			ref.String(), describeInexactTag(ref), ref.RepositoryRef())
 	}
 	pf, err := LoadPackFile(sourceDir)
 	if err != nil {
@@ -91,7 +125,7 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 	}
 	// (pack.yaml validation has established that entrypoint is relative and
 	// does not climb out of the directory with "..".)
-	entrypointPath, isDir, err := src.resolve(filepath.ToSlash(entrypoint))
+	_, isDir, err := src.resolve(filepath.ToSlash(entrypoint))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("pack: entrypoint %q not found in %q", entrypoint, sourceDir)
@@ -99,10 +133,6 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, fmt.Errorf("pack: entrypoint %q: %w", entrypoint, err)
 	case isDir:
 		return nil, fmt.Errorf("pack: entrypoint %q is a directory", entrypoint)
-	}
-	cfg, err := config.Load(entrypointPath)
-	if err != nil {
-		return nil, fmt.Errorf("pack: entrypoint %q is not a valid mockly config: %w", entrypoint, err)
 	}
 
 	included, err := resolveIncludes(src, pf.Include, entrypoint)
@@ -168,18 +198,47 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, fmt.Errorf("pack: the bundled files total %d bytes, over the %d-byte limit per pack", totalBytes, maxUnpackedBytes)
 	}
 
+	// Stage exactly the files that will be bundled, and load the config from
+	// there as a consumer would: what the author's directory and environment
+	// add on top must not be what makes the pack work. Everything after this
+	// reads the staged copies, never the source directory again.
+	work, err := os.MkdirTemp("", "mockly-pack-build-")
+	if err != nil {
+		return nil, fmt.Errorf("pack: %w", err)
+	}
+	defer os.RemoveAll(work) //nolint:errcheck // best effort
+	stage := filepath.Join(work, "stage")
+	staged, sums, err := stageFiles(src, stage, files)
+	if err != nil {
+		return nil, err
+	}
+	if checksumsHook != nil {
+		checksumsHook()
+	}
+	if err := verifyUnchanged(files, sums); err != nil {
+		return nil, err
+	}
+
 	manifest := &Manifest{
 		SchemaVersion:    SchemaVersion,
 		Name:             ref.Repository(),
-		Tag:              ref.tagOrLatest(),
+		Tag:              ref.Tag,
 		Entrypoint:       filepath.ToSlash(entrypoint),
 		MocklyMinVersion: pf.MocklyMinVersion,
-		Footprint:        ComputeFootprint(cfg),
+	}
+	label := manifest.Name + ":" + manifest.Tag
+	cfg, warnings, err := LoadPackConfig(&CachedPack{Dir: stage, Manifest: manifest}, label)
+	if err != nil {
+		return nil, notLoadableError(err)
+	}
+	manifest.Footprint = ComputeFootprint(cfg)
+	if stagedHook != nil {
+		stagedHook()
 	}
 	info := &Info{
 		SchemaVersion: SchemaVersion,
 		Name:          ref.Repository(),
-		Tag:           ref.tagOrLatest(),
+		Tag:           ref.Tag,
 		Description:   pf.Description,
 		License:       pf.License,
 		Owner:         pf.Owner,
@@ -202,13 +261,14 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		TotalBytes: totalBytes,
 		Manifest:   manifest,
 		Info:       info,
-	}
-	if opts.DryRun {
-		return result, nil
+		Warnings:   warnings,
 	}
 
 	outPath := opts.OutputPath
-	if outPath == "" {
+	switch {
+	case opts.DryRun:
+		outPath = filepath.Join(work, TarballName)
+	case outPath == "":
 		if outPath, err = BuildStorePath(ref); err != nil {
 			return nil, err
 		}
@@ -217,30 +277,174 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, fmt.Errorf("pack: creating output dir: %w", err)
 	}
 
-	tb, unpacked, err := writeTarball(outPath, files, manifest, info)
+	// Built from the staged copies: the bytes that were just checked. It is
+	// written next to outPath and only renamed into place once it has passed
+	// every check, so a failed rebuild leaves the previous tarball as it was.
+	tmp, err := createTempUmask(filepath.Dir(outPath), "."+filepath.Base(outPath)+tempMarker+"*")
+	if err != nil {
+		return nil, fmt.Errorf("pack: creating tarball: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath) //nolint:errcheck // gone after a successful rename
+	tb, unpacked, err := writeTarball(tmp, staged, sums, manifest, info)
 	if err == nil && buildOutputHook != nil {
-		buildOutputHook(outPath)
+		buildOutputHook(tmpPath)
+	}
+	if err == nil && tb.SizeBytes > maxBuiltTarballBytes {
+		err = fmt.Errorf("pack: the tarball is %d bytes, over the limit of %d bytes (%d MiB) for a pack; registries and clients refuse anything larger, so bundle less under include: in %s",
+			tb.SizeBytes, maxBuiltTarballBytes, maxBuiltTarballBytes>>20, PackFileName)
 	}
 	if err == nil {
 		// The size of what was actually read, which is what was packed.
 		result.TotalBytes = unpacked
 		// Whatever was just written must be something a registry and a
-		// client will accept: read it back through the same validation.
+		// client will accept, and a consumer can load: read it back through
+		// the same validation and the same loader.
 		var built *ArchiveInfo
-		if built, err = InspectArchiveFile(outPath); err == nil && built.Tarball.SHA256 != tb.SHA256 {
+		if built, err = InspectArchiveFile(tmpPath); err == nil && built.Tarball.SHA256 != tb.SHA256 {
 			err = fmt.Errorf("pack: %s changed while it was being checked", outPath)
 		}
 		if err != nil {
 			err = fmt.Errorf("pack: the built tarball is not a valid pack: %w", err)
+		} else {
+			_, err = CheckLoadable(tmpPath)
+		}
+	}
+	if err == nil {
+		// (Closed by writeTarball: Windows can't rename an open file.)
+		if rerr := os.Rename(tmpPath, outPath); rerr != nil {
+			err = fmt.Errorf("pack: writing %s: %w", outPath, rerr)
 		}
 	}
 	if err != nil {
-		os.Remove(outPath) //nolint:errcheck,gosec // don't leave an unusable tarball behind
 		return nil, err
+	}
+	if opts.DryRun {
+		return result, nil
 	}
 	result.TarballPath = outPath
 	result.Tarball = tb
 	return result, nil
+}
+
+// describeInexactTag says what a reference has in place of an exact version.
+func describeInexactTag(ref Reference) string {
+	switch {
+	case ref.Tag == "":
+		return "no version"
+	case ref.IsRange():
+		return fmt.Sprintf("the version range %q", ref.Tag)
+	}
+	return fmt.Sprintf("the tag %q", ref.Tag)
+}
+
+// stageFiles copies each source file to its path under stage, hashing what
+// it reads, and returns the staged files and the digest and size of each as
+// read (by bundled name).
+func stageFiles(src *sourceTree, stage string, files []sourceFile) ([]sourceFile, map[string]fileSum, error) {
+	staged := make([]sourceFile, 0, len(files))
+	sums := make(map[string]fileSum, len(files))
+	for _, file := range files {
+		dst := filepath.Join(stage, filepath.FromSlash(file.name))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return nil, nil, fmt.Errorf("pack: staging %q: %w", file.name, err)
+		}
+		if openSourceHook != nil {
+			openSourceHook(file.name)
+		}
+		sum, err := copyHashed(src, file, dst)
+		if err != nil {
+			return nil, nil, fmt.Errorf("pack: staging %q: %w", file.name, err)
+		}
+		sums[file.name] = sum
+		staged = append(staged, sourceFile{name: file.name, path: dst})
+	}
+	return staged, sums, nil
+}
+
+// copyHashed copies the source file to the new file dst as a stream,
+// returning the digest and size of the bytes copied.
+//
+// The file was resolved (every symbolic link on its way vetted) before it is
+// opened here, and opening follows whatever the path leads to by then: a
+// directory on the way swapped for a link out of the pack in between would
+// have the file at the other end bundled. So once it is open, the path is
+// resolved again and must still lead, link by vetted link, to the same real
+// path, and what is there must be the very file that was opened.
+func copyHashed(src *sourceTree, file sourceFile, dst string) (fileSum, error) {
+	in, err := os.Open(file.path) //nolint:gosec // a file of the pack being built
+	if err != nil {
+		return fileSum{}, err
+	}
+	defer in.Close() //nolint:errcheck // read-only
+	if openedSourceHook != nil {
+		openedSourceHook(file.name)
+	}
+	if err := stillTheResolvedFile(src, file, in); err != nil {
+		return fileSum{}, err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a private staging copy
+	if err != nil {
+		return fileSum{}, err
+	}
+	h := sha256.New()
+	n, err := copyStream(io.MultiWriter(out, h), in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fileSum{}, err
+	}
+	return fileSum{sha256: hex.EncodeToString(h.Sum(nil)), size: n}, nil
+}
+
+// stillTheResolvedFile checks that the open file f is the source file as it
+// was resolved: resolving its bundled name again gives the same real path,
+// and the regular file there (not following a final link) is f itself.
+// (Without openat2-style resolution this is a check after the fact, not a
+// lock: it closes the window down to an attacker who can swap a directory
+// back and forth between these calls.)
+func stillTheResolvedFile(src *sourceTree, file sourceFile, f *os.File) error {
+	changed := func(why string) error {
+		return fmt.Errorf("%q changed while it was being packed (%s)", file.name, why)
+	}
+	again, _, err := src.resolve(file.name)
+	if err != nil {
+		return changed(err.Error())
+	}
+	if again != file.path {
+		return changed(fmt.Sprintf("it now resolves to %q, not %q", again, file.path))
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	now, err := os.Lstat(file.path)
+	if err != nil {
+		return changed(err.Error())
+	}
+	if !now.Mode().IsRegular() || !os.SameFile(opened, now) {
+		return changed("the file that was opened is no longer the one at its path")
+	}
+	return nil
+}
+
+// verifyUnchanged reads each source file once more: it must still be what
+// was staged, in size and in content.
+func verifyUnchanged(files []sourceFile, sums map[string]fileSum) error {
+	for _, file := range files {
+		want := sums[file.name]
+		sum, n, err := hashFile(file.path)
+		switch {
+		case err != nil:
+			return fmt.Errorf("pack: reading %q: %w", file.name, err)
+		case n != want.size:
+			return fmt.Errorf("pack: %q changed while it was being packed (its size is no longer %d bytes)", file.name, want.size)
+		case sum != want.sha256:
+			return fmt.Errorf("pack: %q changed while it was being packed (same size, other content)", file.name)
+		}
+	}
+	return nil
 }
 
 // buildOutputHook, if set, is called with the path of the tarball Build has
@@ -249,8 +453,24 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 var buildOutputHook func(path string)
 
 // checksumsHook, if set, is called between the two reads Build makes of the
-// source files. Tests use it to change a file in that window.
+// source files (staging, then the check that they are unchanged). Tests use
+// it to change a file in that window.
 var checksumsHook func()
+
+// openSourceHook, if set, is called with the bundled name of each source
+// file just before Build opens it to stage it (after it was resolved). Tests
+// use it to swap a directory for a symbolic link in that window.
+var openSourceHook func(name string)
+
+// openedSourceHook, if set, is called with the bundled name of each source
+// file once Build has opened it, before it checks that what it opened is
+// still the resolved file. Tests use it to replace the file in that window.
+var openedSourceHook func(name string)
+
+// stagedHook, if set, is called once the staged copies have been checked
+// and loaded, before anything is written from them. Tests use it to change
+// the source directory after the point where Build stops reading it.
+var stagedHook func()
 
 // sourceFile is one file to bundle: its path in the pack and where its
 // content is read from.
@@ -368,14 +588,13 @@ func resolveIncludes(src *sourceTree, patterns []string, entrypoint string) ([]s
 	return filtered, nil
 }
 
-// writeTarball streams a reproducible gzip-compressed tar to outPath while
-// hashing the exact bytes written, returning the tarball's sha256 and size
-// and the total size of the source files as they were read.
-func writeTarball(outPath string, files []sourceFile, manifest *Manifest, info *Info) (*TarballInfo, int64, error) {
-	f, err := os.Create(outPath)
-	if err != nil {
-		return nil, 0, fmt.Errorf("pack: creating tarball: %w", err)
-	}
+// writeTarball streams a reproducible gzip-compressed tar into f (and closes
+// it) while hashing the exact bytes written, returning the tarball's sha256
+// and size and the total size of the source files as they were read. sums is the
+// digest and size of each file (by name) as staged; the CHECKSUMS.sha256
+// lines are made from it, and each file read into the tarball must
+// reproduce it.
+func writeTarball(f *os.File, files []sourceFile, sums map[string]fileSum, manifest *Manifest, info *Info) (*TarballInfo, int64, error) {
 	// Only reached on error paths; the success path closes and checks below.
 	defer f.Close() //nolint:errcheck
 
@@ -394,16 +613,7 @@ func writeTarball(outPath string, files []sourceFile, manifest *Manifest, info *
 	}
 
 	// Per-file checksums over the bundled source files (sha256sum format).
-	// Each file is read once here — its digest and its size come from that
-	// one read — and once more into the tarball, where the second read must
-	// reproduce both.
-	checksums, sums, err := buildChecksums(files)
-	if err != nil {
-		return nil, 0, err
-	}
-	if checksumsHook != nil {
-		checksumsHook()
-	}
+	checksums := buildChecksums(files, sums)
 
 	// Metadata first, then source files in sorted order — fully deterministic.
 	if err := writeTarBytes(tw, manifestFileName, manifestJSON); err != nil {
@@ -495,21 +705,20 @@ func writeTarFile(tw *tar.Writer, file sourceFile, want fileSum) error {
 }
 
 // buildChecksums produces sha256sum-style "<hex>  <relpath>\n" lines for the
-// bundled source files, sorted by path, and the digest and size of each file
-// as read.
-func buildChecksums(files []sourceFile) ([]byte, map[string]fileSum, error) {
-	lines := make([]string, 0, len(files))
-	sums := make(map[string]fileSum, len(files))
+// bundled source files, sorted by path, from their digests in sums. (Readers
+// don't depend on the order; it only keeps the file reproducible and easy to
+// read.)
+func buildChecksums(files []sourceFile, sums map[string]fileSum) []byte {
+	names := make([]string, 0, len(files))
 	for _, file := range files {
-		sum, n, err := hashFile(file.path)
-		if err != nil {
-			return nil, nil, fmt.Errorf("pack: reading %q for checksum: %w", file.name, err)
-		}
-		sums[file.name] = fileSum{sha256: sum, size: n}
-		lines = append(lines, fmt.Sprintf("%s  %s", sum, file.name))
+		names = append(names, file.name)
 	}
-	sort.Strings(lines)
-	return []byte(strings.Join(lines, "\n") + "\n"), sums, nil
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		lines = append(lines, fmt.Sprintf("%s  %s", sums[name].sha256, name))
+	}
+	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
 // copyBuffers are the buffers streamed copies run through. io.Copy allocates

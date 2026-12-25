@@ -189,6 +189,20 @@ Console.WriteLine(updatedState["retry-count"]);
 await server.DeleteStateAsync("retry-count");
 ```
 
+#### Mocks from a pack
+
+A mock from a [mock pack](../packs/using-packs.md) is addressed by its id together with the pack's `host/namespace/name` (without a version), which the client sends as the [management API](../reference/management-api.md#call-verification-http)'s `?pack=`. Leave the pack out and the call addresses the local config's mock, as before; log entries carry `matched_source`, the pack the matched mock came from.
+
+```csharp
+const string pack = "registry.example.com/acme/payments";
+var summary = await server.GetCallsAsync("get-orders", pack);
+await server.WaitForCallsAsync("get-orders", 1, TimeSpan.FromSeconds(5), pack);
+await server.ClearCallsAsync("get-orders", pack);
+var logs = await server.GetLogsAsync("get-orders", pack); // logs[0].MatchedSource
+```
+
+The pack overloads are part of `IMocklyServer` (`GetCallsAsync`, `ClearCallsAsync`, `WaitForCallsAsync`, `GetLogsAsync`, `GetLogsCountAsync`); `MocklyContainer` adds a `CancellationToken` to each. A `null` pack means the local mock.
+
 ### Logs
 
 ```csharp

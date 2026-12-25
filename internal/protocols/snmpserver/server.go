@@ -13,9 +13,11 @@ import (
 	"github.com/gosnmp/gosnmp"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
+	"github.com/dever-labs/mockly/internal/webhook"
 )
 
 // Server is the SNMP mock agent server.
@@ -30,8 +32,8 @@ type Server struct {
 	traps  []config.SNMPTrap
 	values sync.Map // OID → current value (for SET support)
 
-	engineID  string    // stable SNMPv3 engine ID for this Server instance
-	startedAt time.Time // used to derive the SNMPv3 engineTime counter
+	engineID  string        // stable SNMPv3 engine ID for this Server instance
+	startedAt time.Time     // used to derive the SNMPv3 engineTime counter
 	restart   chan struct{} // closed to signal a restart is needed
 
 	ready     chan struct{} // closed once the UDP port is bound and accepting packets
@@ -286,7 +288,7 @@ func (s *Server) buildOIDs(mocks []config.SNMPMock) []*pduItem {
 					time.Sleep(fault.Delay.Duration)
 				}
 				if mock.State != nil {
-					if val, _ := s.store.Get(mock.State.Key); val != mock.State.Value {
+					if !engine.MatchState(mock.State, s.store, mock.Source) {
 						return nil, fmt.Errorf("state condition not met")
 					}
 				}
@@ -300,10 +302,11 @@ func (s *Server) buildOIDs(mocks []config.SNMPMock) []*pduItem {
 				raw, _ := s.values.Load(mock.OID)
 				wrapped, err := wrapValue(asn1Type, raw)
 				s.log.Log(logger.Entry{
-					Protocol:  "snmp",
-					Method:    "GET",
-					Path:      mock.OID,
-					MatchedID: mock.ID,
+					Protocol:      "snmp",
+					Method:        "GET",
+					Path:          mock.OID,
+					MatchedID:     mock.ID,
+					MatchedSource: mock.Source,
 				})
 				return wrapped, err
 			},
@@ -321,10 +324,11 @@ func (s *Server) buildOIDs(mocks []config.SNMPMock) []*pduItem {
 				}
 				s.values.Store(mock.OID, value)
 				s.log.Log(logger.Entry{
-					Protocol:  "snmp",
-					Method:    "SET",
-					Path:      mock.OID,
-					MatchedID: mock.ID,
+					Protocol:      "snmp",
+					Method:        "SET",
+					Path:          mock.OID,
+					MatchedID:     mock.ID,
+					MatchedSource: mock.Source,
 				})
 				return nil
 			},
@@ -395,7 +399,15 @@ func (s *Server) sendTrap(trap *config.SNMPTrap) error {
 		ExponentialTimeout: false,
 		MaxOids:            gosnmp.MaxOids,
 	}
+	if trap.PublicOnly {
+		// A pack's trap: only to a public address, judged on the address
+		// the socket connects to (after name resolution).
+		g.Control = webhook.PublicOnlyControl("; allow it with allow: [snmp-traps, local-network] on the pack's entry in packs:")
+	}
 	if err := g.Connect(); err != nil {
+		if trap.PublicOnly {
+			return fmt.Errorf("blocked: SNMP trap %q of pack %s to %s: %w", trap.ID, trap.Source, trap.Target, err)
+		}
 		return fmt.Errorf("connecting to trap target %s: %w", trap.Target, err)
 	}
 	defer g.Conn.Close() //nolint:errcheck
@@ -444,10 +456,11 @@ func (s *Server) sendTrap(trap *config.SNMPTrap) error {
 	}
 
 	s.log.Log(logger.Entry{
-		Protocol:  "snmp",
-		Method:    "TRAP",
-		Path:      trap.OID,
-		MatchedID: trap.ID,
+		Protocol:      "snmp",
+		Method:        "TRAP",
+		Path:          trap.OID,
+		MatchedID:     trap.ID,
+		MatchedSource: trap.Source,
 	})
 	return nil
 }

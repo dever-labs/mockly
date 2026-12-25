@@ -1581,3 +1581,24 @@ func TestIsHTMLContentType(t *testing.T) {
 		}
 	}
 }
+
+// A body.file that can't be read is reported as BodyErr, and its path
+// never ends up in the body served to the client.
+func TestHTTPMatch_BodyFileReadFailure(t *testing.T) {
+	missing := "/nonexistent-mockly-test/secret/page.html"
+	mocks := []config.HTTPMock{{
+		ID:       "m1",
+		Request:  config.HTTPRequest{Method: "GET", Path: "/page"},
+		Response: config.HTTPResponse{Status: 200, Body: config.HTTPBody{File: missing}},
+	}}
+	result, ok := match(mocks, "GET", "/page", nil)
+	if !ok {
+		t.Fatal("expected match")
+	}
+	if result.BodyErr == nil || !strings.Contains(result.BodyErr.Error(), missing) {
+		t.Fatalf("BodyErr = %v, want an error naming %s", result.BodyErr, missing)
+	}
+	if strings.Contains(result.Body, "secret") {
+		t.Fatalf("the body leaks the path: %q", result.Body)
+	}
+}

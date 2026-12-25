@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -42,19 +43,24 @@ Examples:
   mockly fetch acme.internal/payments-team/payments-api:2.3.0 --save`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if save && len(args) == 0 {
-				return fmt.Errorf("--save needs at least one <ref>")
+				return usageErrorf(cmd, "--save needs at least one <ref>")
 			}
 			proj, err := loadPackProject(cfgFile)
 			if err != nil {
 				return err
 			}
+			defer proj.Close() //nolint:errcheck // nothing is served from it
+
+			if len(args) == 0 && len(proj.specs) == 0 {
+				fmt.Printf("No packs declared in %s.\n", proj.configPath)
+				return nil
+			}
+			if err := proj.loadLock(); err != nil {
+				return err
+			}
 
 			if len(args) == 0 {
-				if len(proj.specs) == 0 {
-					fmt.Printf("No packs declared in %s.\n", proj.configPath)
-					return nil
-				}
-				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: proj.local})
+				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: localFootprint(proj.cfg)})
 				if err != nil {
 					return err
 				}
@@ -64,7 +70,7 @@ Examples:
 
 			adhoc, err := specsFromArgs(args)
 			if err != nil {
-				return err
+				return asUsageError(cmd, err)
 			}
 			if save {
 				return proj.fetchAndSave(cmd.Context(), args, adhoc)
@@ -128,16 +134,20 @@ Examples:
 			if err != nil {
 				return err
 			}
+			defer proj.Close() //nolint:errcheck // nothing is served from it
 			if len(proj.specs) == 0 {
 				fmt.Printf("No packs declared in %s.\n", proj.configPath)
 				return nil
+			}
+			if err := proj.loadLock(); err != nil {
+				return err
 			}
 
 			only := map[string]bool{}
 			for _, arg := range args {
 				ref, err := pack.ParseReference(arg)
 				if err != nil {
-					return err
+					return asUsageError(cmd, err)
 				}
 				key := ref.RepositoryRef()
 				if !proj.declares(key) {
@@ -155,7 +165,7 @@ Examples:
 			installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{
 				Mode:   pack.ModeUpdate,
 				Update: only,
-				Local:  proj.local,
+				Local:  localFootprint(proj.cfg),
 			})
 			if err != nil {
 				return err
@@ -213,14 +223,35 @@ when that mockly exits.`,
 	return cmd
 }
 
-// packProject is the pack-related state of one mockly.yaml: its declared
-// packs, its own footprint, and its mockly.lock.
+// packProject is the pack-related state of one mockly.yaml: its config, its
+// declared packs, and its mockly.lock.
 type packProject struct {
+	cfg        *config.Config
 	configPath string // the main mockly.yaml (directory mode resolved)
 	lockPath   string
 	specs      []pack.Spec
-	local      pack.Footprint
-	lock       *pack.LockFile // nil if mockly.lock doesn't exist yet
+	lock       *pack.LockFile // as on disk (see loadLock); nil if there is none yet
+	// merged is what the last mergePacks did to cfg (nil before it): the
+	// per-pack summary `mockly start` prints.
+	merged *pack.MergeResult
+	// installer is the one Installer of the project, made by the first
+	// resolve. A --frozen-lockfile install loads packs from private
+	// snapshots that live as long as it does (see pack.ModeFrozen), so it
+	// must be kept, by pointer, for as long as cfg is in use — the files
+	// cfg names inside the packs (body files, TLS cert/key) are read from
+	// there — and then closed, with Close.
+	installer *pack.Installer
+}
+
+// Close gives up what the project's packs are loaded from: the private
+// snapshots of a frozen install, which are removed. After it, the pack
+// files cfg names may be gone. Safe to call more than once, and on a nil
+// project.
+func (p *packProject) Close() error {
+	if p == nil || p.installer == nil {
+		return nil
+	}
+	return p.installer.Close()
 }
 
 func loadPackProject(cfgPath string) (*packProject, error) {
@@ -236,23 +267,29 @@ func loadPackProject(cfgPath string) (*packProject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", mainPath, err)
 	}
-	lockPath := filepath.Join(filepath.Dir(mainPath), pack.LockFileName)
-	lock, err := pack.LoadLock(lockPath)
-	if errors.Is(err, pack.ErrLockEmpty) && len(specs) == 0 {
+	return &packProject{
+		cfg:        cfg,
+		configPath: mainPath,
+		lockPath:   filepath.Join(filepath.Dir(mainPath), pack.LockFileName),
+		specs:      specs,
+	}, nil
+}
+
+// loadLock reads the project's mockly.lock. It is deliberately not part of
+// loadPackProject: a project that declares no packs must never read the
+// file, so a stray or unreadable mockly.lock can't break `mockly start`.
+func (p *packProject) loadLock() error {
+	lock, err := pack.LoadLock(p.lockPath)
+	if errors.Is(err, pack.ErrLockEmpty) && len(p.specs) == 0 {
 		// An empty mockly.lock next to a config that declares no packs pins
 		// nothing and has nothing to pin: there is no lock.
 		lock, err = nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &packProject{
-		configPath: mainPath,
-		lockPath:   lockPath,
-		specs:      specs,
-		local:      localFootprint(cfg),
-		lock:       lock,
-	}, nil
+	p.lock = lock
+	return nil
 }
 
 func (p *packProject) declares(repoRef string) bool {
@@ -293,8 +330,11 @@ func (p *packProject) fetchAndSave(ctx context.Context, args []string, adhoc []p
 			specs = append(specs, a)
 		}
 	}
-	installed, lock, err := p.resolve(ctx, specs, pack.InstallOptions{Local: p.local})
+	installed, lock, err := p.resolve(ctx, specs, pack.InstallOptions{Local: localFootprint(p.cfg)})
 	if err != nil {
+		return err
+	}
+	if err := p.mergePacks(installed); err != nil {
 		return err
 	}
 
@@ -321,27 +361,118 @@ func (p *packProject) fetchAndSave(ctx context.Context, args []string, adhoc []p
 	return nil
 }
 
-// resolve runs the installer against the project's lock without persisting
-// the result.
+// resolve runs the project's installer against the project's lock without
+// persisting the result. The installer works on a copy, so p.lock stays
+// what is on disk.
 func (p *packProject) resolve(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, *pack.LockFile, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	in := &pack.Installer{Client: pack.NewClient(), Log: func(msg string) { fmt.Fprintln(os.Stderr, "note:", msg) }}
-	return in.Install(ctx, specs, p.lock, opts)
+	if p.installer == nil {
+		p.installer = &pack.Installer{Client: pack.NewClient(), Log: func(msg string) { fmt.Fprintln(os.Stderr, "note:", msg) }}
+	}
+	return p.installer.Install(ctx, specs, p.lock.Clone(), opts)
 }
 
-// install runs the installer and persists the updated lock.
+// mergePacks loads the installed packs (sandboxed) and merges them into
+// p.cfg under the local-wins / later-pack-wins rules, printing the merge's
+// warnings to stderr. It is also the second half of the conflict check: the
+// installer's pre-check only sees ports, and it takes the loaded mocks and
+// their ids to tell two sources fighting over a path from an override.
+func (p *packProject) mergePacks(installed []pack.Installed) error {
+	packCfgs, warnings, err := pack.LoadInstalled(installed)
+	if err != nil {
+		return err
+	}
+	merged, err := pack.MergePacks(p.cfg, packCfgs)
+	if err != nil {
+		return err
+	}
+	for _, w := range append(warnings, merged.Warnings...) {
+		fmt.Fprintln(os.Stderr, "warn:", w)
+	}
+	p.merged = merged
+	return nil
+}
+
+// install runs the installer, merges the packs into p.cfg (unless
+// opts.SkipConflictCheck says they aren't part of this config) and persists
+// the updated lock — in that order, so a conflict leaves the lock alone.
+// Frozen and offline runs never write it: they only ever verify what's
+// pinned. Nor does a run that changed nothing: an up-to-date mockly.lock is
+// left untouched (mtime, comments and all), so `mockly start` works from a
+// read-only directory. A lock that did change and can't be written is an
+// error.
 func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, error) {
 	installed, lock, err := p.resolve(ctx, specs, opts)
 	if err != nil {
 		return nil, err
 	}
-	if err := lock.Save(p.lockPath); err != nil {
-		return nil, err
+	if !opts.SkipConflictCheck {
+		if err := p.mergePacks(installed); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Mode != pack.ModeFrozen && !opts.Offline && !lock.Equal(p.lock) {
+		if err := lock.Save(p.lockPath); err != nil {
+			return nil, err
+		}
 	}
 	p.lock = lock
 	return installed, nil
+}
+
+// loadEffectiveProject loads the config at path and merges in every pack its
+// packs: list declares — installing whatever is missing (per opts), loading
+// each pack sandboxed, and applying the local-wins / later-pack-wins merge
+// (see packProject.install). Warnings go to stderr. A config without packs:
+// is returned as loaded, without mockly.lock ever being read. proj.cfg is
+// the effective config and proj.merged the per-pack summary (nil when the
+// config declares no packs).
+//
+// The --ui-port/--api-port overrides are applied here, before anything else
+// looks at the config, so the conflict pre-check sees the ports Mockly will
+// really bind.
+//
+// The caller owns the project and must Close it once nothing reads the
+// files proj.cfg names any more (see packProject.installer). On an error
+// there is nothing to close.
+func loadEffectiveProject(ctx context.Context, path string, opts pack.InstallOptions) (*packProject, error) {
+	proj, err := loadPackProject(path)
+	if err != nil {
+		return nil, err
+	}
+	if uiPort > 0 {
+		proj.cfg.Mockly.UI.Port = uiPort
+	}
+	if apiPort > 0 {
+		proj.cfg.Mockly.API.Port = apiPort
+	}
+	if len(proj.specs) == 0 {
+		return proj, nil
+	}
+	if err := proj.loadLock(); err != nil {
+		return nil, err
+	}
+	opts.Local = localFootprint(proj.cfg)
+	if _, err := proj.install(ctx, proj.specs, opts); err != nil {
+		proj.Close() //nolint:errcheck,gosec // already failing; what a failed install left is removed
+		return nil, err
+	}
+	return proj, nil
+}
+
+// printPackSummary prints what each merged pack contributed, one line per
+// pack in the style of the start banner: its ref and resolved version, its
+// served mocks by protocol, and its remaps. Nothing for a config without
+// packs (merged == nil).
+func printPackSummary(w io.Writer, merged *pack.MergeResult) {
+	if merged == nil {
+		return
+	}
+	for _, p := range merged.Packs {
+		_, _ = fmt.Fprintf(w, "→ Pack              %s\n", p)
+	}
 }
 
 // localFootprint is what the local config itself binds: its protocols plus

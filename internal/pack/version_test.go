@@ -26,7 +26,7 @@ func TestMocklyMinVersionIsEnforced(t *testing.T) {
 	sp := specs(reg.ref("team/api:1.0.0"))
 
 	withMocklyVersion(t, "v2.4.9")
-	_, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, _, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	want := reg.host + "/team/api:1.0.0 requires mockly 2.5.0 or newer, but this is mockly 2.4.9"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("too old: err = %v, want %q", err, want)
@@ -37,20 +37,20 @@ func TestMocklyMinVersionIsEnforced(t *testing.T) {
 
 	for _, ok := range []string{"2.5.0", "v2.5.1", "3.0.0"} {
 		pack.MocklyVersion = ok
-		if _, _, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{}); err != nil {
+		if _, _, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{}); err != nil {
 			t.Fatalf("mockly %s: %v", ok, err)
 		}
 	}
 
 	// Now cached and locked: an older binary sharing the cache is still
 	// refused, in every mode.
-	_, lock, err := installer().Install(context.Background(), sp, nil, pack.InstallOptions{})
+	_, lock, err := installer(t).Install(context.Background(), sp, nil, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pack.MocklyVersion = "2.5.0-rc.1" // a prerelease of the minimum is older than it
 	for _, mode := range []pack.Mode{pack.ModeLocked, pack.ModeFrozen, pack.ModeUpdate} {
-		_, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
+		_, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{Mode: mode})
 		if err == nil || !strings.Contains(err.Error(), "requires mockly 2.5.0 or newer, but this is mockly 2.5.0-rc.1") {
 			t.Fatalf("mode %d, warm cache: err = %v", mode, err)
 		}
@@ -60,7 +60,7 @@ func TestMocklyMinVersionIsEnforced(t *testing.T) {
 	// one: "(devel)", a pseudo-version between tags, a dirty tree.
 	for _, dev := range []string{"(devel)", "v2.4.1-0.20260102150405-abcdef123456", "v0.0.0-20260102150405-abcdef123456", "v2.4.0+dirty"} {
 		pack.MocklyVersion = dev
-		if _, _, err := installer().Install(context.Background(), sp, lock, pack.InstallOptions{}); err != nil {
+		if _, _, err := installer(t).Install(context.Background(), sp, lock, pack.InstallOptions{}); err != nil {
 			t.Fatalf("development build %q: %v", dev, err)
 		}
 	}

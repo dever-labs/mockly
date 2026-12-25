@@ -109,7 +109,7 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 	}
 	mock, ok, uriParams := s.matchMock(method, uri)
 	resp := config.SIPResponse{Status: 200, Reason: defaultSIPReason(200)}
-	matchedID := ""
+	matchedID, matchedSource := "", ""
 	if ok {
 		resp = mock.Response
 		if resp.Status == 0 {
@@ -125,17 +125,18 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 				Body:       body,
 				Headers:    headers,
 				PathParams: uriParams,
+				Namespace:  mock.Source,
 			}
 			resp.Body = engine.Render(resp.Body, reqCtx)
 		}
 		if mock.Delay.Duration > 0 {
 			time.Sleep(mock.Delay.Duration)
 		}
-		matchedID = mock.ID
+		matchedID, matchedSource = mock.ID, mock.Source
 	}
 	message := buildSIPResponse(resp, headers)
 	_, _ = conn.WriteTo(message, addr)
-	s.log.Log(logger.Entry{Protocol: "sip", Method: method, Path: uri, Status: resp.Status, Body: body, MatchedID: matchedID, PathParams: uriParams})
+	s.log.Log(logger.Entry{Protocol: "sip", Method: method, Path: uri, Status: resp.Status, Body: body, MatchedID: matchedID, MatchedSource: matchedSource, PathParams: uriParams})
 }
 
 func parseSIPMessage(data []byte) (string, string, map[string]string, string) {
@@ -191,7 +192,7 @@ func (s *Server) matchMock(method, uri string) (config.SIPMock, bool, map[string
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

@@ -198,6 +198,20 @@ println!("{:?}", updated_state.get("retry-count"));
 server.delete_state("retry-count")?;
 ```
 
+#### Mocks from a pack
+
+A mock from a [mock pack](../packs/using-packs.md) is addressed by its id together with the pack's `host/namespace/name` (without a version), which the client sends as the [management API](../reference/management-api.md#call-verification-http)'s `?pack=`. Leave the pack out and the call addresses the local config's mock, as before; log entries carry `matched_source`, the pack the matched mock came from.
+
+```rust
+let pack = Some("registry.example.com/acme/payments");
+let summary = server.get_calls_in_pack(pack, "get-orders")?;
+server.wait_for_calls_in_pack(pack, "get-orders", 1, 5)?;
+server.clear_calls_in_pack(pack, "get-orders")?;
+let logs = server.get_logs_in_pack(pack, Some("get-orders"))?; // logs[0].matched_source
+```
+
+`mockly-testcontainers` has the same `*_in_pack` methods; `None` means the local mock.
+
 ### Logs
 
 ```rust

@@ -232,6 +232,43 @@ describeIntegration('MocklyContainer inline config integration', () => {
   })
 })
 
+describeIntegration('MocklyContainer pack option integration', () => {
+  let container: StartedMocklyContainer
+
+  beforeAll(async () => {
+    container = await new MocklyContainerBuilder().start()
+  })
+
+  afterAll(async () => {
+    await container.stop()
+  })
+
+  // No pack is loaded, so every helper given a pack is refused, and the
+  // server's answer names the pack: proof that ?pack= arrives decoded as the
+  // pack's host/namespace/name. Without it, the same helpers address the
+  // local mock.
+  test('pack reaches the server', async () => {
+    const pack = 'localhost:5000/team/api'
+    const calls: Array<() => Promise<unknown>> = [
+      () => container.getCalls('m1', { pack }),
+      () => container.clearCalls('m1', { pack }),
+      () => container.waitForCalls('m1', 0, '1s', { pack }),
+      () => container.getLogs('m1', { pack }),
+      () => container.getLogsCount('m1', { pack }),
+    ]
+    for (const call of calls) {
+      await expect(call()).rejects.toThrow(/HTTP 404/)
+    }
+
+    const res = await fetch(`${container.getApiBase()}/api/calls/http/m1?pack=${encodeURIComponent(pack)}`)
+    expect(res.status).toBe(404)
+    expect(((await res.json()) as { error: string }).error).toContain(`no pack "${pack}" is loaded`)
+
+    expect(await container.getLogs('m1')).toEqual([])
+    expect(await container.getLogsCount('m1')).toBe(0)
+  })
+})
+
 describeIntegration('MocklyContainer options integration', () => {
   let container: StartedMocklyContainer
 

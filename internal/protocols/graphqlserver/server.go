@@ -144,12 +144,13 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, `{"errors":[{"message":"this operation is a subscription; connect via WebSocket (graphql-transport-ws) on this same path to receive the stream"}]}`)
 		s.log.Log(logger.Entry{
-			Protocol:  "graphql",
-			Method:    opType,
-			Path:      req.OperationName,
-			Status:    http.StatusOK,
-			Duration:  time.Since(start).Milliseconds(),
-			MatchedID: mock.ID,
+			Protocol:      "graphql",
+			Method:        opType,
+			Path:          req.OperationName,
+			Status:        http.StatusOK,
+			Duration:      time.Since(start).Milliseconds(),
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
 		})
 		return
 	}
@@ -174,7 +175,7 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 	delay := mock.Delay.Duration
 	httpStatus := http.StatusOK
 
-	if patch := s.scenarios.PatchFor(mock.ID); patch != nil {
+	if patch := s.scenarios.PatchFor(mock.Source, mock.ID); patch != nil {
 		if patch.Disabled {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -234,12 +235,13 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, string(respBytes))
 
 	s.log.Log(logger.Entry{
-		Protocol:  "graphql",
-		Method:    opType,
-		Path:      req.OperationName,
-		Status:    httpStatus,
-		Duration:  time.Since(start).Milliseconds(),
-		MatchedID: mock.ID,
+		Protocol:      "graphql",
+		Method:        opType,
+		Path:          req.OperationName,
+		Status:        httpStatus,
+		Duration:      time.Since(start).Milliseconds(),
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
 	})
 }
 
@@ -394,13 +396,13 @@ func (s *Server) runSubscription(ctx context.Context, conn *websocket.Conn, writ
 		return
 	}
 
-	reqCtx := engine.RequestContext{Path: httpReq.URL.Path, Body: req.Query}
+	reqCtx := engine.RequestContext{Path: httpReq.URL.Path, Body: req.Query, Namespace: mock.Source}
 
 	connID := fmt.Sprintf("graphql-%p-%s", conn, id)
 	pushCh := make(chan string, 16)
 	closeCh := make(chan string, 1)
 	unregister := s.streams.Register(&streamregistry.Connection{
-		Info: streamregistry.Info{ID: connID, Protocol: "graphql", MockID: mock.ID, StartedAt: start},
+		Info: streamregistry.Info{ID: connID, Protocol: "graphql", MockID: mock.ID, Source: mock.Source, StartedAt: start},
 		Push: func(data string) error {
 			select {
 			case pushCh <- data:
@@ -454,14 +456,14 @@ func (s *Server) runSubscription(ctx context.Context, conn *websocket.Conn, writ
 			} else {
 				writeWSMessage(conn, writeMu, graphqlWSMessage{ID: id, Type: "complete"})
 			}
-			s.logSubscription(opType, req.OperationName, mock.ID, start)
+			s.logSubscription(opType, req.OperationName, mock.Source, mock.ID, start)
 			return
 		case data := <-pushCh:
 			if timer != nil {
 				timer.Stop()
 			}
 			if !sendEvent(data) {
-				s.logSubscription(opType, req.OperationName, mock.ID, start)
+				s.logSubscription(opType, req.OperationName, mock.Source, mock.ID, start)
 				return
 			}
 			// An externally pushed event doesn't consume the configured
@@ -470,21 +472,22 @@ func (s *Server) runSubscription(ctx context.Context, conn *websocket.Conn, writ
 			ev := mock.Stream[idx]
 			idx++
 			if !sendEvent(engine.Render(ev.Data, reqCtx)) {
-				s.logSubscription(opType, req.OperationName, mock.ID, start)
+				s.logSubscription(opType, req.OperationName, mock.Source, mock.ID, start)
 				return
 			}
 		}
 	}
 }
 
-func (s *Server) logSubscription(opType, opName, mockID string, start time.Time) {
+func (s *Server) logSubscription(opType, opName, source, mockID string, start time.Time) {
 	s.log.Log(logger.Entry{
-		Protocol:  "graphql",
-		Method:    opType,
-		Path:      opName,
-		Status:    http.StatusOK,
-		Duration:  time.Since(start).Milliseconds(),
-		MatchedID: mockID,
+		Protocol:      "graphql",
+		Method:        opType,
+		Path:          opName,
+		Status:        http.StatusOK,
+		Duration:      time.Since(start).Milliseconds(),
+		MatchedID:     mockID,
+		MatchedSource: source,
 	})
 }
 
@@ -493,7 +496,7 @@ func (s *Server) matchMock(opType, opName string) (config.GraphQLMock, bool) {
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}
@@ -543,19 +546,19 @@ func (s *Server) ListStreams() []streamregistry.Info {
 // mockID, in addition to whatever that subscription's configured stream
 // list already sends. data must be valid JSON (the GraphQL execution
 // result, e.g. `{"data":{...}}`); it is sent verbatim, not templated.
-func (s *Server) PushStream(connID, mockID, data string) (int, error) {
+func (s *Server) PushStream(connID, source, mockID, data string) (int, error) {
 	if !json.Valid([]byte(data)) {
 		return 0, fmt.Errorf("data is not valid JSON: %q", data)
 	}
-	return s.streams.Push(connID, mockID, data)
+	return s.streams.Push(connID, source, mockID, data)
 }
 
 // CloseStream ends either one specific subscription (connID) or every
 // currently active subscription serving mockID. If errMsg is non-empty the
 // subscription ends with a graphql-transport-ws "error" message instead of
 // "complete".
-func (s *Server) CloseStream(connID, mockID, errMsg string) (int, error) {
-	return s.streams.CloseConn(connID, mockID, errMsg)
+func (s *Server) CloseStream(connID, source, mockID, errMsg string) (int, error) {
+	return s.streams.CloseConn(connID, source, mockID, errMsg)
 }
 
 // StatusInfo returns JSON-serialisable server info.

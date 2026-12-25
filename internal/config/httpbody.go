@@ -328,7 +328,7 @@ func ExpandHTTPMocks(mocks []HTTPMock, baseDir string, restrict bool) ([]HTTPMoc
 	}
 	seen := make(map[string]owner, len(out)) // "METHOD path" -> first owner seen
 	for i, m := range out {
-		key := strings.ToUpper(m.Request.Method) + " " + m.Request.Path
+		key := strings.ToUpper(m.Request.Method) + " " + m.Request.PathPrefix + m.Request.Path
 		if prev, ok := seen[key]; ok && (prev.generated || generated[i]) {
 			return nil, fmt.Errorf("mock %q: request %s conflicts with mock %q (duplicate method+path, likely from a body.dir expansion)", m.ID, key, prev.id)
 		}

@@ -1,0 +1,768 @@
+name: Deploy
+
+# Releases the pack registry (helm/mockly-registry) to the dever-labs homelab.
+# The org's release flow (dever-labs/devhub docs/adopting-the-release-flow.md),
+# adapted to Mockly: there is no staging environment, and the image is built by
+# goreleaser in ci.yml, not here.
+#
+#   release-please PR merged -> GitHub release vX.Y.Z
+#     -> ci.yml: goreleaser pushes ghcr.io/dever-labs/mockly:X.Y.Z; the job
+#        "start-deploy" then starts this workflow on the tag, with the digest
+#        goreleaser pushed and its own run id
+#        (gh workflow run deploy.yml --ref vX.Y.Z -f image_digest=... -f build_run_id=...)
+#     -> here: check that :X.Y.Z and :vX.Y.Z are that digest and that the run is
+#        this tag's ci.yml run; sign the digest (cosign keyless), attest an SBOM
+#        and provenance; lint + package + push + sign the chart; then open or
+#        update the one standing PR in dever-labs/homelab (branch
+#        deploy/mockly-prod); last, start dast.yml as a run of its own
+#   a person merges that PR -> Flux rolls prod (https://mockly-packs.dever.dk)
+#
+# No workflow talks to the cluster.
+#
+# The file name and the ref matter. A real run must be dispatched on a v* tag:
+# the signatures then carry the identity
+#   https://github.com/dever-labs/mockly/.github/workflows/deploy.yml@refs/tags/vX.Y.Z
+# which is what homelab trusts: its Kyverno policy
+# verify-dever-labs-image-signatures, the merge-deploy gate on the prod PR, and
+# the OpenBao role cd-mockly (bound to deploy.yml on main and v* tags).
+#
+# By hand: Actions -> Deploy -> Run workflow.
+#
+#   Dry run (the default): lints the chart, checks the chart contract and
+#   renders it. On a tag it also prints the digests :X.Y.Z and :vX.Y.Z resolve to
+#   (and fails if image_digest is given and they are not it). It signs and pushes
+#   nothing and opens no PR.
+#
+#   Redo a release: pick the tag as the ref, turn "dry run" off, and give
+#   image_digest and build_run_id. Both are in the summary of the ci.yml run that
+#   published the tag. They are never taken from the tag by this workflow: what a
+#   tag points at is exactly what has to be checked.
+#
+# What a repeated run does:
+#   - image: the same digest is signed and attested again. That adds a signature
+#     and two attestations next to the existing ones; it changes nothing about
+#     the image, and every one of them verifies.
+#   - chart: version X.Y.Z is pushed once. A later run finds it in the registry;
+#     if it is signed by this release it is left alone, if not (the run that
+#     pushed it died before signing) the existing digest is signed after its
+#     content was compared with the chart at this tag. Nothing is pushed twice,
+#     so the digest behind X.Y.Z never changes. (A second run would not package
+#     the same bytes: the archive carries the file times of its checkout and the
+#     pushed manifest its creation time. A second push meant another digest.)
+#   - prod PR: rewritten only when X.Y.Z is newer than what homelab's main pins
+#     and not older than what an open deploy/mockly-prod PR already proposes.
+#     Otherwise the job succeeds with a notice and touches nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: lint, check and render the chart; sign and push nothing, open no PR"
+        required: false
+        type: boolean
+        default: true
+      image_digest:
+        description: "sha256:... of the image goreleaser pushed for this tag (set by ci.yml). Required unless dry run"
+        required: false
+        type: string
+        default: ""
+      build_run_id:
+        description: "Run id of the ci.yml run that built and pushed the image (set by ci.yml). Required unless dry run"
+        required: false
+        type: string
+        default: ""
+
+# Deny all permissions by default; each job opts in to what it needs.
+permissions: {}
+
+# One release run at a time, in the order they were started. rollback.yml has a
+# group of its own: a rollback must not wait for a release run.
+concurrency:
+  group: deploy-minas-tirith-mockly
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The Helm the homelab's Flux helm-controller is built with (v1.7.1, Flux
+  # v2.10.0: helm.sh/helm/v4 v4.3.1). Keep ci.yml's HELM_VERSION the same.
+  HELM_VERSION: v4.3.1
+  IMAGE: ghcr.io/dever-labs/mockly
+  CHART: mockly-registry
+  CHART_PATH: helm/mockly-registry
+  CHART_REGISTRY: oci://ghcr.io/dever-labs/charts
+  # The product's name in homelab: workloads/minas-tirith/prod/<product>, namespace
+  # <product>-prod, Flux Kustomization wl-<product>-prod, branch deploy/<product>-prod.
+  PRODUCT: mockly
+  GITOPS_REPO: dever-labs/homelab
+  # OpenBao role trusted for this workflow on main / v* tags (homelab configs/openbao/auth).
+  CD_ROLE: cd-mockly
+
+jobs:
+  # ─── Resolve version, check the inputs ─────────────────────────────────────
+  # Every later job takes the version, the digest and the run id from this job's
+  # outputs, never from the inputs: here they are checked for their form.
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      dry: ${{ steps.version.outputs.dry }}
+      image_digest: ${{ steps.version.outputs.image_digest }}
+      build_run_id: ${{ steps.version.outputs.build_run_id }}
+    steps:
+      - name: Resolve version
+        id: version
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          set -euo pipefail
+          # release-please tags look like v0.18.0; the image and the chart use 0.18.0.
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            dry="${DRY_RUN}"
+          elif [ "${DRY_RUN}" = true ]; then
+            version="0.0.0-dry-run.${GITHUB_RUN_NUMBER}"
+            dry=true
+          else
+            echo "::error::a release run must be started on a vX.Y.Z tag (this is ${GITHUB_REF}); on a branch only a dry run is possible"
+            exit 1
+          fi
+          [ "${dry}" = true ] || dry=false
+
+          if [ -n "${IMAGE_DIGEST}" ] && ! [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::image_digest must look like sha256:<64 hex digits>"
+            exit 1
+          fi
+          if [ -n "${BUILD_RUN_ID}" ] && ! [[ "${BUILD_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::error::build_run_id must be a run id (digits only)"
+            exit 1
+          fi
+          if [ "${dry}" = false ] && { [ -z "${IMAGE_DIGEST}" ] || [ -z "${BUILD_RUN_ID}" ]; }; then
+            echo "::error::a release run needs image_digest and build_run_id. ci.yml passes both; to redo a release by hand, take them from the summary of the ci.yml run that published ${GITHUB_REF_NAME}. They are not read from the tag."
+            exit 1
+          fi
+          {
+            echo "version=${version}"
+            echo "dry=${dry}"
+            echo "image_digest=${IMAGE_DIGEST}"
+            echo "build_run_id=${BUILD_RUN_ID}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version ${version} (dry run: ${dry}, image digest: ${IMAGE_DIGEST:-none given}, build run: ${BUILD_RUN_ID:-none given})"
+
+  # ─── Chart contract ────────────────────────────────────────────────────────
+  # What the flow needs from the chart: it lints, and with image.tag unset it runs
+  # the image tagged with the chart's appVersion, which this workflow sets to the
+  # release version when it packages the chart.
+  validate:
+    name: Helm lint & chart contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # With the values files in ci/: in git the chart's appVersion is a
+      # placeholder, and the chart refuses to render without an image version.
+      - name: Helm lint
+        run: |
+          set -euo pipefail
+          for values in "${CHART_PATH}"/ci/*-values.yaml; do
+            helm lint "${CHART_PATH}" --strict -f "${values}"
+          done
+
+      - name: Chart contract
+        run: |
+          set -euo pipefail
+          name=$(sed -nE 's/^name:[[:space:]]*//p' "${CHART_PATH}/Chart.yaml" | tr -d "\"' ")
+          [ "${name}" = "${CHART}" ] || { echo "::error::${CHART_PATH}/Chart.yaml name is '${name}', expected '${CHART}'"; exit 1; }
+          helm package "${CHART_PATH}" --version 0.0.0-contract --app-version 9.9.9-contract -d /tmp/contract >/dev/null
+          images=$(helm template contract /tmp/contract/*.tgz | sed -nE 's/^[[:space:]-]*image:[[:space:]]*//p' | tr -d "\"' " | sort -u)
+          echo "${images}"
+          echo "${images}" | grep -qxF "${IMAGE}:9.9.9-contract" \
+            || { echo "::error::with image.tag unset the chart must run ${IMAGE}:<appVersion>; it renders the images above"; exit 1; }
+
+  # ─── Sign and attest the image ─────────────────────────────────────────────
+  # goreleaser (ci.yml, job publish-release) has already pushed the image, and
+  # ci.yml told this run which digest that was. This job signs that digest, after
+  # checking that both release tags are it and that the run it names is this tag's
+  # ci.yml run. Keyless cosign (Sigstore public good): signatures and attestations
+  # live in GHCR and Rekor. Verify with `cosign verify`.
+  sign-image:
+    name: Sign & attest image
+    runs-on: ubuntu-latest
+    needs: [version, validate]
+    if: needs.version.outputs.dry != 'true'
+    permissions:
+      contents: read
+      actions: read # read the ci.yml run that built the image
+      packages: write # signatures and attestations are stored next to the image
+      id-token: write # cosign keyless signing (Fulcio OIDC)
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - name: Log in to GHCR
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${REGISTRY_TOKEN}" | docker login ghcr.io -u "${REGISTRY_USER}" --password-stdin
+
+      # Nothing else ties this run to the build: a tag can be moved, so the digest
+      # comes from the job that pushed it and both tags must still be it.
+      - name: Both release tags are the digest goreleaser pushed
+        id: digest
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          IMAGE_DIGEST: ${{ needs.version.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::no valid image digest to check against"; exit 1; }
+          resolve() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest // empty'; }
+          bad=0
+          for tag in "${VERSION}" "v${VERSION}"; do
+            got=$(resolve "${IMAGE}:${tag}") || got=""
+            if [ "${got}" = "${IMAGE_DIGEST}" ]; then
+              echo "${IMAGE}:${tag} is ${got}"
+            else
+              echo "::error::${IMAGE}:${tag} is ${got:-missing}, not ${IMAGE_DIGEST}, the digest ci.yml's publish-release job pushed. Nothing is signed."
+              bad=1
+            fi
+          done
+          [ "${bad}" = 0 ] || exit 1
+          echo "digest=${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # build_run_id is an input, and it ends up in a signed attestation: check
+      # it against GitHub before believing it. The run must be a ci.yml run of
+      # this repository whose job "Publish release assets" succeeded, and it must
+      # belong to this tag:
+      #   - started by the release (event "release"): its commit is the tag's
+      #   - started by hand to re-publish the tag (event "workflow_dispatch"):
+      #     ci.yml then runs on the tag itself or on the default branch and checks
+      #     the tag out (its job "build" verifies that). On the default branch the
+      #     run's commit is not the tag's, and the provenance says so: the builder
+      #     is ci.yml at the ref it really ran on.
+      - name: The build run is this tag's ci.yml run
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ needs.version.outputs.build_run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ "${BUILD_RUN_ID}" =~ ^[0-9]+$ ]] \
+            || { echo "::error::no valid build run id to check"; exit 1; }
+          want_path=".github/workflows/ci.yml"
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BUILD_RUN_ID}") \
+            || { echo "::error::run ${BUILD_RUN_ID} was not found in ${GITHUB_REPOSITORY}"; exit 1; }
+          field() { jq -r "$1 // empty" <<<"${run}"; }
+          repo=$(field .repository.full_name)
+          path=$(field .path)
+          event=$(field .event)
+          head_sha=$(field .head_sha)
+          head_branch=$(field .head_branch)
+          no() { echo "::error::run ${BUILD_RUN_ID} is not the ci.yml run that built ${GITHUB_REF_NAME}: $*"; exit 1; }
+          [ "${repo}" = "${GITHUB_REPOSITORY}" ] || no "it belongs to '${repo}'"
+          [ "${path}" = "${want_path}" ] || no "its workflow is '${path}', not ${want_path}"
+          [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] || no "it has no commit"
+          case "${event}" in
+            release)
+              [ "${head_sha}" = "${GITHUB_SHA}" ] \
+                || no "it ran for commit ${head_sha}, the tag is ${GITHUB_SHA}"
+              build_ref="${GITHUB_REF}"
+              ;;
+            workflow_dispatch)
+              if [ "${head_sha}" = "${GITHUB_SHA}" ] && [ "${head_branch}" = "${GITHUB_REF_NAME}" ]; then
+                build_ref="${GITHUB_REF}"
+              elif [ -n "${DEFAULT_BRANCH}" ] && [ "${head_branch}" = "${DEFAULT_BRANCH}" ]; then
+                build_ref="refs/heads/${DEFAULT_BRANCH}"
+              else
+                no "it was started by hand on '${head_branch}' (${head_sha}), which is neither this tag nor ${DEFAULT_BRANCH:-the default branch}"
+              fi
+              ;;
+            *) no "it was started by '${event}', not by a release or by hand" ;;
+          esac
+          published=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${BUILD_RUN_ID}/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name == "Publish release assets") | .conclusion') \
+            || no "its jobs could not be read"
+          [ "${published}" = success ] \
+            || no "its job 'Publish release assets' is '${published:-missing}', not success"
+          {
+            echo "ref=${build_ref}"
+            echo "sha=${head_sha}"
+            echo "event=${event}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Build run ${BUILD_RUN_ID}: ci.yml@${build_ref} (${head_sha}), started by ${event}"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # sigstore/cosign-installer@v4.1.4
+
+      - name: Sign image (keyless)
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # anchore/sbom-action@v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.digest.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          format: cyclonedx-json
+          output-file: /tmp/sbom.cdx.json
+          upload-artifact: false
+          # The SBOM is attested with cosign (next step), not attached to the release.
+          upload-release-assets: false
+
+      - name: Attest SBOM (keyless)
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: cosign attest --yes --type cyclonedx --predicate /tmp/sbom.cdx.json "${IMAGE}@${DIGEST}"
+
+      - name: Attest build provenance (keyless)
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          BUILD_RUN_ID: ${{ needs.version.outputs.build_run_id }}
+          BUILD_REF: ${{ steps.build.outputs.ref }}
+          BUILD_SHA: ${{ steps.build.outputs.sha }}
+          BUILD_EVENT: ${{ steps.build.outputs.event }}
+        run: |
+          set -euo pipefail
+          # Minimal SLSA v0.2 predicate: ties the digest to the tag and commit it was
+          # built from and to the run that built it. The build ran in ci.yml (job
+          # publish-release, goreleaser with Dockerfile.release), so that is the
+          # build type and the builder, at the ref that run really had: the tag for
+          # a release, the default branch when the tag was re-published by hand.
+          # configSource is the workflow definition that ran; materials is the
+          # source that was built, which is always the tag's commit. This workflow
+          # only attests the build, which is why nothing is claimed as complete.
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          BUILD_WORKFLOW="${REPO_URL}/.github/workflows/ci.yml"
+          jq -n \
+            --arg buildType "${BUILD_WORKFLOW}" \
+            --arg builderId "${BUILD_WORKFLOW}@${BUILD_REF}" \
+            --arg repo "${REPO_URL}" \
+            --arg sourceCommit "${GITHUB_SHA}" \
+            --arg sourceRef "${GITHUB_REF}" \
+            --arg workflowCommit "${BUILD_SHA}" \
+            --arg workflowRef "${BUILD_REF}" \
+            --arg event "${BUILD_EVENT}" \
+            --arg buildRunId "${BUILD_RUN_ID}" \
+            --arg buildInvocation "${REPO_URL}/actions/runs/${BUILD_RUN_ID}" \
+            --arg attestedBy "${REPO_URL}/.github/workflows/deploy.yml@${GITHUB_REF}" \
+            --arg attestRun "${REPO_URL}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" \
+            --arg attestedOn "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{
+              buildType: $buildType,
+              builder: {id: $builderId},
+              invocation: {
+                configSource: {uri: ($repo + "@" + $workflowRef), digest: {sha1: $workflowCommit}, entryPoint: ".github/workflows/ci.yml"},
+                parameters: {ref: $sourceRef, event: $event, job: "publish-release", tool: "goreleaser", dockerfile: "Dockerfile.release"},
+                environment: {githubRunId: $buildRunId, attestedBy: $attestedBy, attestationRun: $attestRun, attestedOn: $attestedOn}
+              },
+              metadata: {
+                buildInvocationId: $buildInvocation,
+                completeness: {parameters: false, environment: false, materials: false},
+                reproducible: false
+              },
+              materials: [{uri: ($repo + "@" + $sourceRef), digest: {sha1: $sourceCommit}}]
+            }' > /tmp/provenance.json
+          cosign attest --yes --type slsaprovenance --predicate /tmp/provenance.json "${IMAGE}@${DIGEST}"
+          {
+            echo "### Image"
+            echo
+            echo "\`${IMAGE}@${DIGEST}\` signed and attested (SBOM, provenance)."
+            echo "Built by ci.yml@${BUILD_REF}, run ${REPO_URL}/actions/runs/${BUILD_RUN_ID}."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ─── Push and sign the chart ───────────────────────────────────────────────
+  # version == appVersion == release version: Flux pins the chart by that version,
+  # and the chart then runs the image signed above.
+  #
+  # A chart version is pushed once. Two runs do not package the same bytes (the
+  # archive carries the file times of its checkout, the manifest its creation
+  # time), so pushing X.Y.Z again would put another digest under the same
+  # version, after the first one was signed and possibly deployed. A repeated
+  # run therefore looks in the registry first.
+  push-chart:
+    name: Push Helm chart to GHCR
+    runs-on: ubuntu-latest
+    needs: [version, sign-image]
+    if: needs.version.outputs.dry != 'true'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless signing (Fulcio OIDC)
+    outputs:
+      digest: ${{ steps.chart.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # sigstore/cosign-installer@v4.1.4
+
+      - name: Log in to GHCR
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${REGISTRY_TOKEN}" | helm registry login ghcr.io -u "${REGISTRY_USER}" --password-stdin
+          # cosign reads Docker's credential store, not helm's.
+          echo "${REGISTRY_TOKEN}" | docker login ghcr.io -u "${REGISTRY_USER}" --password-stdin
+
+      - name: Push the chart, unless this version is already there
+        id: chart
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ref="${CHART_REGISTRY#oci://}/${CHART}"   # ghcr.io/dever-labs/charts/mockly-registry
+          host="${ref%%/*}"
+          repo="${ref#*/}"
+          api="https://${host}"
+
+          # The digest the registry serves for a tag, read from the registry
+          # itself (OCI distribution API): the sha256 of the manifest it returns.
+          # Prints nothing when the tag does not exist; fails on anything else.
+          registry_digest() {
+            local token code
+            token=$(curl -sS -u "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
+              "${api}/token?service=${host}&scope=repository:${repo}:pull" | jq -r '.token // empty' 2>/dev/null) || token=""
+            code=$(curl -sS -o /tmp/chart-manifest.json -w '%{http_code}' \
+              ${token:+-H "Authorization: Bearer ${token}"} \
+              -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+              "${api}/v2/${repo}/manifests/$1")
+            case "${code}" in
+              200) echo "sha256:$(sha256sum /tmp/chart-manifest.json | cut -d' ' -f1)" ;;
+              404) ;;
+              401|403)
+                # GHCR hands out no pull token for a package that does not exist
+                # yet (the first release). That reads the same as "not allowed",
+                # so ask helm too: if helm can read the chart, something is wrong.
+                if helm show chart "${CHART_REGISTRY}/${CHART}" --version "$1" >/dev/null 2>&1; then
+                  echo "::error::${host} answered ${code} for ${repo}:$1, but helm can read that chart" >&2
+                  return 1
+                fi
+                echo "${host} answered ${code} for ${repo}:$1 and helm finds no such chart: taken as not published yet" >&2
+                ;;
+              *) echo "::error::${host} answered ${code} for ${repo}:$1" >&2; return 1 ;;
+            esac
+          }
+          identity="^https://github\.com/${GITHUB_REPOSITORY//./\\.}/\.github/workflows/deploy\.yml@refs/tags/v${VERSION//./\\.}$"
+          signed_by_this_release() {
+            cosign verify "${ref}@$1" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity-regexp "${identity}" >/dev/null 2>&1
+          }
+
+          helm package "${CHART_PATH}" --version "${VERSION}" --app-version "${VERSION}" -d /tmp/chart >/dev/null
+          package="/tmp/chart/${CHART}-${VERSION}.tgz"
+
+          existing=$(registry_digest "${VERSION}")
+          if [ -z "${existing}" ]; then
+            output=$(helm push "${package}" "${CHART_REGISTRY}" 2>&1 | tee /dev/stderr)
+            digest=$(registry_digest "${VERSION}")
+            [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+              || { echo "::error::${ref}:${VERSION} is not in the registry after the push"; exit 1; }
+            # Cross-check with what helm printed.
+            pushed=$(grep -oE 'sha256:[0-9a-f]{64}' <<<"${output}" | head -1 || true)
+            [ "${pushed}" = "${digest}" ] \
+              || { echo "::error::helm pushed ${pushed:-an unknown digest}, but ${ref}:${VERSION} is ${digest}"; exit 1; }
+            sign=true
+            echo "Pushed ${ref}:${VERSION} (${digest})"
+          elif signed_by_this_release "${existing}"; then
+            digest="${existing}"
+            sign=false
+            echo "::notice::${ref}:${VERSION} is already published and signed by this release (${digest}); it is not pushed again."
+          else
+            # There, but not signed by this release: an earlier run pushed it and
+            # failed before signing. Sign that digest instead of pushing another
+            # one, but only if it holds the chart of this tag.
+            mkdir -p /tmp/chart-existing /tmp/chart-new
+            helm pull "${CHART_REGISTRY}/${CHART}" --version "${VERSION}" --untar --untardir /tmp/chart-existing >/dev/null
+            tar -xzf "${package}" -C /tmp/chart-new
+            [ "$(registry_digest "${VERSION}")" = "${existing}" ] \
+              || { echo "::error::${ref}:${VERSION} changed while it was being checked"; exit 1; }
+            if ! diff -r /tmp/chart-existing /tmp/chart-new; then
+              echo "::error::${ref}:${VERSION} exists (${existing}), is not signed by this release, and its content differs from the chart at ${GITHUB_REF_NAME} (diff above). It is neither signed nor replaced: find out who pushed it; delete that package version if it is wrong, then run this again."
+              exit 1
+            fi
+            digest="${existing}"
+            sign=true
+            echo "::notice::${ref}:${VERSION} was already published (${digest}) but not signed; its content is the chart at ${GITHUB_REF_NAME}, so that digest is signed and nothing is pushed."
+          fi
+          {
+            echo "digest=${digest}"
+            echo "sign=${sign}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Sign chart (keyless)
+        if: steps.chart.outputs.sign == 'true'
+        env:
+          DIGEST: ${{ steps.chart.outputs.digest }}
+        run: cosign sign --yes "${CHART_REGISTRY#oci://}/${CHART}@${DIGEST}"
+
+      - name: Summary
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DIGEST: ${{ steps.chart.outputs.digest }}
+        run: |
+          {
+            echo "### Chart"
+            echo
+            echo "\`${CHART_REGISTRY}/${CHART}:${VERSION}\` is \`${DIGEST}\`, signed by this release."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ─── Prod PR ───────────────────────────────────────────────────────────────
+  # One standing PR (deploy/mockly-prod) in homelab, rewritten by each release; a
+  # person merges it to release prod. Only the two "# updated by CI" lines of the
+  # prod HelmRelease change. To roll back prod, use rollback.yml.
+  #
+  # Forward only. homelab's merge-deploy gate rejects a deploy/* PR that does not
+  # move to a newer version, so a run for an older release (a re-publish of an
+  # old tag, say) must not overwrite the branch: it would replace the real
+  # release PR with one that can never be merged.
+  prod-pr:
+    name: Prod PR (human-merged)
+    runs-on: ubuntu-latest
+    needs: [version, push-chart]
+    if: needs.version.outputs.dry != 'true'
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC -> OpenBao (CD role)
+    outputs:
+      onboarded: ${{ steps.pr.outputs.onboarded }}
+    steps:
+      - name: Checkout this repo (token script only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          path: token-script
+          sparse-checkout: scripts/gh-app-token.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # The dever-labs-cd App's key is sign-only in OpenBao's transit engine: the job
+      # logs in with GitHub OIDC and has OpenBao sign the App JWT, so no PEM or PAT
+      # is stored in GitHub.
+      #
+      # The login comes before the "is prod onboarded?" check below, because that
+      # check needs the homelab checkout and the checkout needs this token. So the
+      # role has to exist before the first release: it lands in homelab in a PR of
+      # its own, ahead of the onboarding PR (docs/registry/release-and-rollback.md,
+      # "First release").
+      - name: Log in to OpenBao
+        id: bao
+        continue-on-error: true
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # hashicorp/vault-action@v4
+        with:
+          url: https://vault.dever.dk
+          method: jwt
+          role: ${{ env.CD_ROLE }}
+          path: jwt
+          exportToken: true
+          secrets: |
+            dever/data/shared/ci/github-cd-app app_id | CD_APP_ID
+
+      # Never a silent pass: without the token there is no prod PR.
+      - name: The OpenBao login must have worked
+        if: steps.bao.outcome != 'success'
+        run: |
+          echo "::error title=OpenBao login failed (role ${CD_ROLE})::The image and the chart of this release are signed and published, but the prod PR could not be opened: logging in to https://vault.dever.dk with the JWT role '${CD_ROLE}' failed (see the step above). If this is the first release, the role is probably missing: it is homelab's clusters/minas-tirith/configs/openbao/auth/jwt-role.${CD_ROLE}.json, which must be merged and applied (job openbao-configure) before a release. See docs/registry/release-and-rollback.md, 'First release' and 'If the OpenBao login fails'. Once it is fixed, re-run this job: nothing is signed or pushed twice."
+          exit 1
+
+      - name: Generate CD app token
+        id: cd-token
+        env:
+          VAULT_ADDR: https://vault.dever.dk
+          APP_ID: ${{ env.CD_APP_ID }}
+          OWNER: dever-labs
+          REPOSITORIES: homelab
+          TRANSIT_KEY: github-cd-app
+        run: python3 token-script/scripts/gh-app-token.py
+
+      - name: Checkout gitops repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          repository: ${{ env.GITOPS_REPO }}
+          token: ${{ steps.cd-token.outputs.token }}
+          ref: main
+
+      - name: Open or update the prod PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.cd-token.outputs.token }}
+          APP_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          FILE="workloads/minas-tirith/prod/${PRODUCT}/helmrelease.yaml"
+          BRANCH="deploy/${PRODUCT}-prod"
+          # Prod is onboarded in homelab separately; until its Flux Kustomization
+          # exists there is nothing to update.
+          if ! grep -q "name: wl-${PRODUCT}-prod" clusters/minas-tirith/bootstrap/workloads.yaml; then
+            echo "::notice::${PRODUCT} prod is not onboarded in homelab yet (no wl-${PRODUCT}-prod); skipping the prod PR."
+            echo "onboarded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "onboarded=true" >> "$GITHUB_OUTPUT"
+
+          # The chart version on the "# updated by CI" line of a HelmRelease (stdin).
+          pinned() { sed -n 's|.*version: "\([^"]*\)"  # updated by CI$|\1|p' | head -1; }
+          # newer A B: A is a strictly newer version than B (as homelab's gate compares).
+          newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+          semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+          CURRENT=$(pinned < "${FILE}")
+          [[ "${CURRENT}" =~ ${semver} ]] \
+            || { echo "::error::no 'version: \"X.Y.Z\"  # updated by CI' line in ${FILE} on ${GITOPS_REPO} main (found '${CURRENT}')"; exit 1; }
+          if ! newer "${VERSION}" "${CURRENT}"; then
+            echo "::notice::${GITOPS_REPO} main pins prod to ${CURRENT}; ${VERSION} is not newer, so the prod PR is left as it is. (To put prod on an older version, use rollback.yml.)"
+            exit 0
+          fi
+          # What an open PR on the branch already proposes: a run for an older
+          # release must not replace it.
+          if gh pr view "${BRANCH}" --repo "${GITOPS_REPO}" --json state -q .state 2>/dev/null | grep -q OPEN; then
+            OPEN_PR=true
+          else
+            OPEN_PR=false
+          fi
+          if [ "${OPEN_PR}" = true ] && git fetch --quiet --depth 1 origin "refs/heads/${BRANCH}"; then
+            PROPOSED=$(git show "FETCH_HEAD:${FILE}" | pinned)
+            if [[ "${PROPOSED}" =~ ${semver} ]] && newer "${PROPOSED}" "${VERSION}"; then
+              echo "::notice::the open prod PR (${BRANCH}) already proposes ${PROPOSED}; ${VERSION} is older, so the PR is left as it is."
+              exit 0
+            fi
+          fi
+
+          sed -i "s|tag: .*  # updated by CI|tag: ${VERSION}  # updated by CI|g" "${FILE}"
+          sed -i "s|version: \".*\"  # updated by CI|version: \"${VERSION}\"  # updated by CI|g" "${FILE}"
+          grep -q "tag: ${VERSION}  # updated by CI" "${FILE}" \
+            || { echo "ERROR: image tag marker not found/updated in ${FILE}"; exit 1; }
+          grep -q "version: \"${VERSION}\"  # updated by CI" "${FILE}" \
+            || { echo "ERROR: chart version marker not found/updated in ${FILE}"; exit 1; }
+
+          # Release notes of every version between prod and this one.
+          NOTES=""
+          for t in $(GH_TOKEN="${APP_TOKEN}" gh release list --repo "${GITHUB_REPOSITORY}" --limit 30 --json tagName -q '.[].tagName' | sed 's/^v//' | sort -V); do
+            [ "$t" = "${CURRENT}" ] && continue
+            [ "$(printf '%s\n%s\n' "${CURRENT}" "$t" | sort -V | tail -1)" = "$t" ] || continue
+            [ "$(printf '%s\n%s\n' "$t" "${VERSION}" | sort -V | tail -1)" = "${VERSION}" ] || continue
+            BODY=$(GH_TOKEN="${APP_TOKEN}" gh release view "v${t}" --repo "${GITHUB_REPOSITORY}" --json body -q .body)
+            NOTES="${NOTES}### ${t}"$'\n\n'"${BODY}"$'\n\n'
+          done
+          # shellcheck disable=SC2016 # the backticks are Markdown, not a command
+          printf 'Promotes the %s pack registry (prod, https://mockly-packs.dever.dk) from **%s** to **%s**.\n\nThe image `%s:%s` and the chart `%s` %s are signed by this release (%s/%s/actions/runs/%s). There is no staging environment: review the changes below before merging.\n\nMerge to release to prod. This is the only open prod PR for %s; every release rewrites it until it is merged.\n\n## Changes\n\n%s\n' \
+            "${PRODUCT}" "${CURRENT}" "${VERSION}" "${IMAGE}" "${VERSION}" "${CHART}" "${VERSION}" \
+            "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${GITHUB_RUN_ID}" "${PRODUCT}" "${NOTES}" > /tmp/pr-body.md
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${BRANCH}"
+          git add "${FILE}"
+          git commit -m "chore(prod/${PRODUCT}): release ${VERSION}"
+          git push origin "${BRANCH}" --force
+
+          TITLE="release(${PRODUCT}): prod ${CURRENT} -> ${VERSION}"
+          if [ "${OPEN_PR}" = true ]; then
+            gh pr edit "${BRANCH}" --repo "${GITOPS_REPO}" --title "${TITLE}" --body-file /tmp/pr-body.md
+          else
+            gh pr create --repo "${GITOPS_REPO}" --base main --head "${BRANCH}" --title "${TITLE}" --body-file /tmp/pr-body.md
+          fi
+
+  # ─── DAST ──────────────────────────────────────────────────────────────────
+  # Passive ZAP baseline against prod (.zap/targets.json), started as a run of its
+  # own: this run, and with it the release concurrency group, ends when the prod
+  # PR is open, not up to half an hour later when the scan is done. Prod still
+  # runs the previous release at this point (the prod PR isn't merged yet), so
+  # the scan is a regular check of the live site, not a gate on this release.
+  # Skipped until prod exists in homelab. Result: Actions -> DAST.
+  start-dast:
+    name: Start the prod DAST run
+    runs-on: ubuntu-latest
+    needs: [prod-pr]
+    if: needs.prod-pr.outputs.onboarded == 'true'
+    permissions:
+      actions: write # start dast.yml
+      contents: read
+    steps:
+      - name: Start dast.yml (non-blocking) on this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh workflow run dast.yml --ref "${GITHUB_REF_NAME}" -f non-blocking=true
+          echo "Started the prod DAST scan: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/dast.yml" >> "$GITHUB_STEP_SUMMARY"
+
+  # ─── Dry run ───────────────────────────────────────────────────────────────
+  dry-run:
+    name: Dry run
+    needs: [version, validate]
+    runs-on: ubuntu-latest
+    if: needs.version.outputs.dry == 'true'
+    permissions:
+      contents: read
+      packages: read # look up the release tags' digests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Package and render as the release would
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          helm package "${CHART_PATH}" --version "${VERSION}" --app-version "${VERSION}" -d /tmp/chart
+          helm template "${PRODUCT}" "/tmp/chart/${CHART}-${VERSION}.tgz" --namespace "${PRODUCT}-prod" \
+            -f "${CHART_PATH}/ci/homelab-values.yaml" --set-string image.tag="${VERSION}"
+          echo "Dry run: nothing was signed or pushed, and no PR was opened." >> "$GITHUB_STEP_SUMMARY"
+
+      # Only on a tag. A dry run may read the digests from the tags, because it
+      # signs nothing; a release run is given the digest and checks the tags
+      # against it. With image_digest given, this is that check, rehearsed.
+      - name: What the release tags resolve to
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          IMAGE_DIGEST: ${{ needs.version.outputs.image_digest }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "${REGISTRY_TOKEN}" | docker login ghcr.io -u "${REGISTRY_USER}" --password-stdin
+          resolve() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest // empty'; }
+          bad=0
+          for tag in "${VERSION}" "v${VERSION}"; do
+            got=$(resolve "${IMAGE}:${tag}" 2>/dev/null) || got=""
+            echo "${IMAGE}:${tag} is ${got:-missing}"
+            echo "- \`${IMAGE}:${tag}\` is \`${got:-missing}\`" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "${IMAGE_DIGEST}" ] && [ "${got}" != "${IMAGE_DIGEST}" ]; then
+              echo "::error::${IMAGE}:${tag} is ${got:-missing}, not the given image_digest ${IMAGE_DIGEST}; a release run would stop here"
+              bad=1
+            fi
+          done
+          [ "${bad}" = 0 ] || exit 1

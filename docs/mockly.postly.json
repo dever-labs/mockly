@@ -814,7 +814,9 @@
               "method": "GET",
               "url": "{{baseUrl}}/api/state",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
@@ -828,7 +830,9 @@
               "method": "POST",
               "url": "{{baseUrl}}/api/state",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [
                 { "key": "Content-Type", "value": "application/json", "enabled": true }
               ],
@@ -844,13 +848,32 @@
               "method": "DELETE",
               "url": "{{baseUrl}}/api/state/{{stateKey}}",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
               "auth": { "type": "inherit", "config": {} },
               "ssl": "inherit",
               "description": "Deletes a single state key. Replace {{stateKey}} with the key name.",
+              "protocolConfig": {}
+            },
+            {
+              "name": "Clear State",
+              "method": "DELETE",
+              "url": "{{baseUrl}}/api/state",
+              "protocol": "http",
+              "params": [
+                { "key": "prefix", "value": "cart:", "enabled": false },
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
+              "headers": [],
+              "bodyType": "none",
+              "bodyContent": "",
+              "auth": { "type": "inherit", "config": {} },
+              "ssl": "inherit",
+              "description": "Deletes every state key that starts with the prefix \u2014 every key when the prefix is empty or disabled. Works on the local state, or with ?pack= on that pack's state namespace.",
               "protocolConfig": {}
             }
           ]
@@ -910,7 +933,9 @@
               "method": "GET",
               "url": "{{baseUrl}}/api/scenarios/{{scenarioId}}",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
@@ -924,7 +949,9 @@
               "method": "PUT",
               "url": "{{baseUrl}}/api/scenarios/{{scenarioId}}",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [
                 { "key": "Content-Type", "value": "application/json", "enabled": true }
               ],
@@ -940,7 +967,9 @@
               "method": "DELETE",
               "url": "{{baseUrl}}/api/scenarios/{{scenarioId}}",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
@@ -954,7 +983,9 @@
               "method": "POST",
               "url": "{{baseUrl}}/api/scenarios/{{scenarioId}}/activate",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
@@ -968,13 +999,31 @@
               "method": "DELETE",
               "url": "{{baseUrl}}/api/scenarios/{{scenarioId}}/activate",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
               "auth": { "type": "inherit", "config": {} },
               "ssl": "inherit",
               "description": "Deactivates a scenario, restoring original mock responses.",
+              "protocolConfig": {}
+            },
+            {
+              "name": "Deactivate Scenario (POST)",
+              "method": "POST",
+              "url": "{{baseUrl}}/api/scenarios/{{scenarioId}}/deactivate",
+              "protocol": "http",
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
+              "headers": [],
+              "bodyType": "none",
+              "bodyContent": "",
+              "auth": { "type": "inherit", "config": {} },
+              "ssl": "inherit",
+              "description": "POST alias of DELETE /api/scenarios/{id}/activate. Enable ?pack= to deactivate a mock pack's scenario.",
               "protocolConfig": {}
             }
           ]
@@ -1106,6 +1155,64 @@
           ]
         },
         {
+          "name": "Streams",
+          "description": "Open streaming connections (HTTP stream.keep_open, gRPC keep_open, GraphQL subscriptions): list them, push ad-hoc events, close them.",
+          "auth": { "type": "none", "config": {} },
+          "ssl": "inherit",
+          "requests": [
+            {
+              "name": "List Open Streams",
+              "method": "GET",
+              "url": "{{baseUrl}}/api/streams",
+              "protocol": "http",
+              "params": [],
+              "headers": [],
+              "bodyType": "none",
+              "bodyContent": "",
+              "auth": { "type": "inherit", "config": {} },
+              "ssl": "inherit",
+              "description": "Every open streaming connection. A connection to a mock pack's mock carries the pack as \"source\".",
+              "protocolConfig": {}
+            },
+            {
+              "name": "Push Stream Event",
+              "method": "POST",
+              "url": "{{baseUrl}}/api/streams/push",
+              "protocol": "http",
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
+              "headers": [
+                { "key": "Content-Type", "value": "application/json", "enabled": true }
+              ],
+              "bodyType": "json",
+              "bodyContent": "{\n  \"protocol\": \"http\",\n  \"mock_id\": \"live-ticker\",\n  \"data\": \"{\\\"price\\\":101}\"\n}",
+              "auth": { "type": "inherit", "config": {} },
+              "ssl": "inherit",
+              "description": "Delivers \"data\" as one more event on the connection named by conn_id, or on every open connection of the mock named by mock_id: the local mock, or with ?pack= that pack's mock with that id.",
+              "protocolConfig": {}
+            },
+            {
+              "name": "Close Streams",
+              "method": "POST",
+              "url": "{{baseUrl}}/api/streams/close",
+              "protocol": "http",
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
+              "headers": [
+                { "key": "Content-Type", "value": "application/json", "enabled": true }
+              ],
+              "bodyType": "json",
+              "bodyContent": "{\n  \"protocol\": \"http\",\n  \"mock_id\": \"live-ticker\"\n}",
+              "auth": { "type": "inherit", "config": {} },
+              "ssl": "inherit",
+              "description": "Closes the connection named by conn_id, or every open connection of the mock named by mock_id (the local mock, or with ?pack= that pack's); a non-empty \"error\" ends it as an error.",
+              "protocolConfig": {}
+            }
+          ]
+        },
+        {
           "name": "Logs",
           "description": "Access captured request/response logs.",
           "auth": { "type": "none", "config": {} },
@@ -1116,7 +1223,9 @@
               "method": "GET",
               "url": "{{baseUrl}}/api/logs",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
@@ -1144,7 +1253,9 @@
               "method": "GET",
               "url": "{{baseUrl}}/api/logs/count",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
@@ -1180,7 +1291,9 @@
               "method": "GET",
               "url": "{{baseUrl}}/api/calls/http/{{mockId}}",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",
@@ -1194,7 +1307,9 @@
               "method": "POST",
               "url": "{{baseUrl}}/api/calls/http/{{mockId}}/wait",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [
                 { "key": "Content-Type", "value": "application/json", "enabled": true }
               ],
@@ -1210,7 +1325,9 @@
               "method": "DELETE",
               "url": "{{baseUrl}}/api/calls/http/{{mockId}}",
               "protocol": "http",
-              "params": [],
+              "params": [
+                { "key": "pack", "value": "registry.example.com/payments-team/payments-api", "enabled": false }
+              ],
               "headers": [],
               "bodyType": "none",
               "bodyContent": "",

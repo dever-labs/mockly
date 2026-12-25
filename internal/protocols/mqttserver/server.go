@@ -175,7 +175,7 @@ func (s *Server) matchMock(topic string) (config.MQTTMock, bool, map[string]stri
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}
@@ -346,6 +346,7 @@ func (h *mockHook) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet
 		Path:       topic,
 		Body:       payload,
 		PathParams: topicParams,
+		Namespace:  mock.Source,
 	}
 	go func() {
 		if resp.Delay.Duration > 0 {
@@ -368,13 +369,14 @@ func (h *mockHook) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet
 			return
 		}
 		h.srv.log.Log(logger.Entry{
-			Protocol:   "mqtt",
-			Method:     "PUBLISH_RESP",
-			Path:       responseTopic,
-			Status:     0,
-			Body:       responsePayload,
-			MatchedID:  mock.ID,
-			PathParams: topicParams,
+			Protocol:      "mqtt",
+			Method:        "PUBLISH_RESP",
+			Path:          responseTopic,
+			Status:        0,
+			Body:          responsePayload,
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
+			PathParams:    topicParams,
 		})
 	}()
 

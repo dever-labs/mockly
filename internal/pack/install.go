@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -114,8 +115,14 @@ type InstallOptions struct {
 	// against. Ignored when SkipConflictCheck is set.
 	Local Footprint
 	// SkipConflictCheck skips the footprint pre-check — for ad-hoc
-	// `mockly fetch <ref>`, whose pack isn't merged into any config.
+	// `mockly fetch <ref>`, whose pack isn't merged into any config. The
+	// pre-check covers ports only; MergePacks checks paths, on loaded packs.
 	SkipConflictCheck bool
+	// Offline fails instead of touching the network: every pack must already
+	// be pinned in the lock and present in the cache. Used when a running
+	// `mockly start --watch` reloads its config — a running instance never
+	// resolves or fetches packs — and by `mockly config validate`.
+	Offline bool
 	// NoLockUpdate lists host/namespace/name refs whose lock entries Install
 	// must leave exactly as they are, even though it resolves, fetches and
 	// caches those packs — for an ad-hoc `mockly fetch <ref>` of a pack that
@@ -149,8 +156,8 @@ type resolved struct {
 //     resolve the tag via index.json; then take the footprint from the cached
 //     pack if present, else fetch the tiny manifest.json and verify it
 //     against manifest_integrity when the lock pins one;
-//  2. footprint conflict pre-check across local config + all packs, in
-//     declaration order;
+//  2. footprint conflict pre-check (ports) across local config + all packs,
+//     in declaration order;
 //  3. per uncached pack, concurrently: download pack.tar.gz straight into
 //     the cache's staging area (never into memory), verify its digest
 //     against the lock / manifest, validate and extract it as a stream,
@@ -166,6 +173,11 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 			return nil, nil, (*LockFile)(nil).CheckDrift(nil)
 		}
 		lock = &LockFile{Version: LockVersion}
+	}
+	for _, s := range specs {
+		if err := checkLockedHost(lock, s, specs); err != nil {
+			return nil, nil, err
+		}
 	}
 	if opts.Mode == ModeFrozen {
 		refs := make([]Reference, len(specs))
@@ -324,6 +336,9 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 			}
 			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached, locked: locked}, nil
 		}
+		if opts.Offline {
+			return nil, &NotAvailableOfflineError{Ref: label, Reason: "is not in the local cache"}
+		}
 
 		raw, err := in.Client.fetchManifestBytes(ctx, ref, locked.ResolvedTag)
 		if err != nil {
@@ -358,6 +373,9 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 	}
 
 	// Unreachable for ModeFrozen: CheckDrift guaranteed a matching entry.
+	if opts.Offline {
+		return nil, &NotAvailableOfflineError{Ref: ref.String(), Reason: "is not pinned in " + LockFileName}
+	}
 	tag := ref.Tag
 	if !ref.IsExact() {
 		ix, err := in.Client.FetchIndex(ctx, ref)
@@ -421,6 +439,61 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 	}
 	return r, nil
 }
+
+// checkLockedHost refuses to resolve a pack from another registry than the
+// one mockly.lock pins it from, when the only reason is that the default
+// registry host changed. A ref written without a host means "the default
+// registry", and lock entries record the host that was at the time — so a
+// lock written with MOCKLY_DEFAULT_REGISTRY_HOST set has no entry for the
+// same ref read without it (or the other way round). Treating that as "not
+// locked yet" would silently fetch the pack from a different registry, and
+// under --frozen-lockfile report a perfectly good lock as incomplete.
+//
+// An entry that another declared spec claims (declared lists every spec of
+// the install) is that pack's pin, not a stale one of this ref: the same
+// namespace/name may be declared from two registries at once.
+func checkLockedHost(lock *LockFile, s Spec, declared []Spec) error {
+	if !s.HostImplicit || lock.Find(s.Ref.RepositoryRef()) != nil {
+		return nil
+	}
+	suffix := "/" + s.Ref.Repository()
+	for _, e := range lock.Packs {
+		host, ok := strings.CutSuffix(e.Ref, suffix)
+		if !ok || host == s.Ref.Host || strings.Contains(host, "/") {
+			continue
+		}
+		if slices.ContainsFunc(declared, func(d Spec) bool { return d.Ref.RepositoryRef() == e.Ref }) {
+			continue
+		}
+		now := "the built-in default registry"
+		if os.Getenv(defaultHostEnv) != "" {
+			now = "the default registry set by " + defaultHostEnv
+		}
+		return fmt.Errorf("pack: %s is declared without a registry host, which now means %s (%s), but %s pins it from %s. "+
+			"Refusing to resolve it from a different registry than the one that was locked: set %s=%s to use the locked one, "+
+			"or write the host in the ref (%s%s) so it no longer depends on the default; to switch registries on purpose, remove the %s entry from %s",
+			s.Ref.Repository(), s.Ref.Host, now, LockFileName, host,
+			defaultHostEnv, host, host, suffix, e.Ref, LockFileName)
+	}
+	return nil
+}
+
+// NotAvailableOfflineError is what an offline Install returns for a pack it
+// cannot provide without the network: one that is not pinned in mockly.lock,
+// or is pinned but not (validly) in the local cache.
+type NotAvailableOfflineError struct {
+	Ref    string // the pack, as host/namespace/name:tag
+	Reason string // "is not in the local cache" / "is not pinned in mockly.lock"
+}
+
+func (e *NotAvailableOfflineError) Error() string {
+	return fmt.Sprintf("pack: %s %s: %s", e.Ref, e.Reason, offlineAdvice)
+}
+
+// offlineAdvice ends the errors for a pack an offline Install can't provide —
+// one added to packs: (or re-tagged) while `mockly start --watch` is running.
+const offlineAdvice = "a running mockly never resolves or fetches packs, so restart it " +
+	"(or run `mockly fetch` and save the config again)"
 
 // changedOnRegistry is the error for a registry now serving different
 // content for a version than mockly.lock recorded for it — the go.sum rule:

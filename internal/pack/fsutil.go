@@ -44,6 +44,8 @@ var (
 	currentUID        = os.Geteuid // -1 where the platform has no uids
 	// inPlaceWrite writes data at the start of f.
 	inPlaceWrite = func(f *os.File, data []byte) (int, error) { return f.WriteAt(data, 0) }
+	// tempWrite writes data to the temp file of the atomic route.
+	tempWrite = func(f *os.File, data []byte) (int, error) { return f.Write(data) }
 )
 
 // WriteFileAtomic replaces the file at path with data so that readers — and a
@@ -203,15 +205,14 @@ func describeFileMode(m os.FileMode) string {
 // can write to is refused (see WriteFileAtomic).
 func resolveWriteTarget(path string) (string, error) {
 	for range 40 {
-		// The directory part can be resolved by the OS; only the last
-		// element may legitimately not exist.
-		if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-			path = filepath.Join(dir, filepath.Base(path))
-		}
 		fi, err := os.Lstat(path)
 		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
 			// Not a symlink, or nothing there: write it (and let the write
-			// report whatever is wrong with the path).
+			// report whatever is wrong with the path). The path is kept as
+			// the caller spelled it — the OS follows links in its directory
+			// part anyway — so errors and warnings name the file the way
+			// the user knows it, not its real path (on Windows, not the long
+			// form of an 8.3 name such as RUNNER~1; on macOS, not /private/var).
 			return path, nil //nolint:nilerr // see above
 		}
 		if err := checkLinkOwner(path, fi); err != nil {
@@ -222,7 +223,13 @@ func resolveWriteTarget(path string) (string, error) {
 			return "", err
 		}
 		if !filepath.IsAbs(link) {
-			link = filepath.Join(filepath.Dir(path), link)
+			// Relative to the directory the link is really in: ".." in it
+			// climbs from there, not from the name of a linked directory.
+			dir := filepath.Dir(path)
+			if real, err := filepath.EvalSymlinks(dir); err == nil {
+				dir = real
+			}
+			link = filepath.Join(dir, link)
 		}
 		path = link
 	}
@@ -278,7 +285,7 @@ func (w atomicWrite) viaRename() (stage int, err error) {
 		return stageCreateTemp, err
 	}
 	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after a successful rename
-	if _, err := tmp.Write(w.data); err != nil {
+	if _, err := tempWrite(tmp, w.data); err != nil {
 		tmp.Close() //nolint:errcheck,gosec // already failing
 		return stageWriteTemp, err
 	}

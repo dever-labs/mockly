@@ -1,10 +1,14 @@
 package io.mockly.testcontainers;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.mockly.driver.model.CallEntry;
 import io.mockly.driver.model.FaultConfig;
 import io.mockly.driver.model.Mock;
 import io.mockly.driver.model.MockRequest;
 import io.mockly.driver.model.MockResponse;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -74,5 +78,59 @@ class MocklyContainerTest {
         assertTrue(json.contains("\"delay\":\"200ms\""));
         assertTrue(json.contains("\"status\":503"));
         assertTrue(json.contains("\"error_rate\":0.5"));
+    }
+
+    @Test
+    void testWithQueryAddsPackOnlyWhenGiven() {
+        assertEquals("/api/calls/http/m1?pack=reg.example.com%2Facme%2Fpay",
+                MocklyContainer.withQuery("/api/calls/http/m1", "pack", "reg.example.com/acme/pay"));
+        assertEquals("/api/calls/http/m1", MocklyContainer.withQuery("/api/calls/http/m1", "pack", null));
+        assertEquals("/api/logs?matched_id=m1&pack=h%2Fn%2Fp",
+                MocklyContainer.withQuery("/api/logs", "matched_id", "m1", "pack", "h/n/p"));
+        assertEquals("/api/logs?pack=h%2Fn%2Fp",
+                MocklyContainer.withQuery("/api/logs", "matched_id", null, "pack", "h/n/p"));
+    }
+
+    @Test
+    void testCallEntriesParseMatchedSourceAndIgnoreUnknownFields() throws Exception {
+        String json = "[{\"id\":\"c1\",\"timestamp\":\"t\",\"protocol\":\"http\",\"path\":\"/x\","
+                + "\"duration_ms\":1,\"matched_id\":\"m1\",\"matched_source\":\"reg.example.com/acme/pay\","
+                + "\"near_misses\":[{\"mock_id\":\"m2\",\"reason\":\"path\"}]}]";
+
+        List<CallEntry> entries = MocklyContainer.parseCallEntries(json);
+
+        assertEquals("m1", entries.get(0).getMatchedId());
+        assertEquals("reg.example.com/acme/pay", entries.get(0).getMatchedSource());
+    }
+
+    @Test
+    void testMocksParseWithFieldsThisClientDoesNotModel() throws Exception {
+        // GET /api/mocks/http adds effective_path (and source, for a pack's
+        // mock); a newer server may add more, nested ones included.
+        String json = "[{\"id\":\"m1\",\"source\":\"reg.example.com/acme/pay\","
+                + "\"request\":{\"method\":\"GET\",\"path\":\"/x\",\"new_request_field\":1},"
+                + "\"response\":{\"status\":200,\"new_response_field\":{\"a\":1}},"
+                + "\"effective_path\":\"/svc/x\",\"some_future_field\":true}]";
+
+        List<Mock> mocks = MocklyContainer.parseMocks(json);
+
+        assertEquals("m1", mocks.get(0).getId());
+        assertEquals("/x", mocks.get(0).getRequest().getPath());
+        assertEquals(200, mocks.get(0).getResponse().getStatus());
+    }
+
+    @Test
+    void testEveryResponseDtoIgnoresUnknownFields() {
+        int checked = 0;
+        for (Class<?> nested : MocklyContainer.class.getDeclaredClasses()) {
+            String name = nested.getSimpleName();
+            if (name.endsWith("Dto") || name.endsWith("Response")) {
+                JsonIgnoreProperties ann =
+                        nested.getAnnotation(JsonIgnoreProperties.class);
+                assertTrue(ann != null && ann.ignoreUnknown(), name + " must ignore unknown properties");
+                checked++;
+            }
+        }
+        assertTrue(checked >= 9, "checked " + checked + " DTOs");
     }
 }

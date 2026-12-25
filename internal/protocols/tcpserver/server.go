@@ -129,12 +129,13 @@ func (s *Server) handleConn(conn net.Conn) {
 		_, _ = conn.Write(resp)
 
 		s.log.Log(logger.Entry{
-			Protocol:  "tcp",
-			Method:    "RECV",
-			Path:      fmt.Sprintf(":%d", s.cfg.Port),
-			Status:    0,
-			Body:      string(data),
-			MatchedID: mock.ID,
+			Protocol:      "tcp",
+			Method:        "RECV",
+			Path:          fmt.Sprintf(":%d", s.cfg.Port),
+			Status:        0,
+			Body:          string(data),
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
 		})
 
 		if mock.Close {
@@ -149,7 +150,7 @@ func (s *Server) matchMock(data []byte) (config.TCPMock, bool) {
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

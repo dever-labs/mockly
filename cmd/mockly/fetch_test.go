@@ -1,6 +1,13 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,11 +16,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/pack"
 )
 
@@ -151,13 +160,22 @@ type packFixture struct {
 	host     string
 	cfgPath  string
 	lockPath string
+	requests atomic.Int64 // registry requests served so far
 }
 
 func newPackFixture(t *testing.T, config string) *packFixture {
 	t.Helper()
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	f := &packFixture{t: t, layout: pack.Layout{Root: t.TempDir()}}
-	srv := httptest.NewServer(http.FileServer(http.Dir(f.layout.Root)))
+	files := http.FileServer(http.Dir(f.layout.Root))
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests.Add(1)
+		files.ServeHTTP(w, r)
+	}))
+	// Not on a port handed out to the servers under test (see handedOut).
+	srv.Listener.Close() //nolint:errcheck,gosec // replaced
+	srv.Listener = listenUnreserved(t)
+	srv.Start()
 	t.Cleanup(srv.Close)
 	f.host = strings.TrimPrefix(srv.URL, "http://")
 	proj := t.TempDir()
@@ -168,13 +186,23 @@ func newPackFixture(t *testing.T, config string) *packFixture {
 }
 
 // publish publishes namespace/name:tag as a pack with one HTTP mock for path
-// on port 8080.
+// on port 8080. The mock's id is the pack's name ("team/api" -> "team-api"),
+// so two packs' mocks are different mocks, not overrides of one another.
 func (f *packFixture) publish(nameTag, path string) {
+	f.t.Helper()
+	name, _, _ := strings.Cut(nameTag, ":")
+	f.publishConfig(nameTag, fmt.Sprintf(
+		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: %s\n        request: {method: GET, path: %s}\n        response: {status: 200, body: %q}\n",
+		strings.ReplaceAll(name, "/", "-"), path, nameTag))
+}
+
+// publishConfig publishes namespace/name:tag as a pack whose entrypoint is
+// the given mockly.yaml.
+func (f *packFixture) publishConfig(nameTag, mocklyYAML string) {
 	f.t.Helper()
 	dir := f.t.TempDir()
 	writeTestFile(f.t, filepath.Join(dir, "pack.yaml"), "description: d\n")
-	writeTestFile(f.t, filepath.Join(dir, "mockly.yaml"), fmt.Sprintf(
-		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: m\n        request: {method: GET, path: %s}\n        response: {status: 200, body: %q}\n", path, nameTag))
+	writeTestFile(f.t, filepath.Join(dir, "mockly.yaml"), mocklyYAML)
 	ref, err := pack.ParseReference(f.host + "/" + nameTag)
 	if err != nil {
 		f.t.Fatal(err)
@@ -186,6 +214,97 @@ func (f *packFixture) publish(nameTag, path string) {
 	if _, err := f.layout.Publish(ref, []byte(readFile(f.t, res.TarballPath)), time.Now()); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// publishRaw publishes namespace/name:tag as a hand-made tarball around the
+// given mockly.yaml, the way a tool other than `mockly pack` (or an older
+// one) could: nothing checks that the pack loads. The manifest's footprint is
+// the config's real one unless mutate changes it.
+func (f *packFixture) publishRaw(nameTag, mocklyYAML string, mutate func(*pack.Manifest)) {
+	f.t.Helper()
+	ref, err := pack.ParseReference(f.host + "/" + nameTag)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	src := filepath.Join(f.t.TempDir(), "mockly.yaml")
+	writeTestFile(f.t, src, mocklyYAML)
+	cfg, err := config.Load(src)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	m := &pack.Manifest{SchemaVersion: pack.SchemaVersion, Name: ref.Repository(), Tag: ref.Tag, Entrypoint: "mockly.yaml", Footprint: pack.ComputeFootprint(cfg)}
+	if mutate != nil {
+		mutate(m)
+	}
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	info := fmt.Sprintf(`{"schema_version":%d,"name":%q,"tag":%q}`, pack.SchemaVersion, m.Name, m.Tag)
+	sum := sha256.Sum256([]byte(mocklyYAML))
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range [][2]string{
+		{"manifest.json", string(manifest)}, {"info.json", info}, {"mockly.yaml", mocklyYAML},
+		{"CHECKSUMS.sha256", hex.EncodeToString(sum[:]) + "  mockly.yaml\n"},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: e[0], Mode: 0o644, Size: int64(len(e[1])), Typeflag: tar.TypeReg}); err != nil {
+			f.t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e[1])); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.layout.Publish(ref, buf.Bytes(), time.Now()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// captureOutput runs fn with os.Stdout and os.Stderr redirected, and returns
+// what it wrote to each.
+func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+	redirect := func(target **os.File) (restore func() string) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig := *target
+		*target = w
+		out := make(chan string, 1)
+		go func() {
+			data, _ := io.ReadAll(r)
+			out <- string(data)
+		}()
+		return func() string {
+			*target = orig
+			w.Close() //nolint:errcheck,gosec // test pipe
+			return <-out
+		}
+	}
+	restoreOut, restoreErr := redirect(&os.Stdout), redirect(&os.Stderr)
+	// Deferred, so both are put back even if fn ends the test.
+	defer func() { stdout, stderr = restoreOut(), restoreErr() }()
+	fn()
+	return
+}
+
+// execCmd executes one command constructor with args, returning its error.
+func execCmd(c func() *cobra.Command, args ...string) error {
+	cmd := c()
+	cmd.SetArgs(args)
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	return cmd.Execute()
 }
 
 // run executes a command against the fixture's project and returns its error.
@@ -372,6 +491,59 @@ func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	layout := pack.Layout{Root: t.TempDir()}
+	srv := httptest.NewServer(http.FileServer(http.Dir(layout.Root)))
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	src := t.TempDir()
+	writeTestFile(t, filepath.Join(src, "pack.yaml"), "description: d\n")
+	writeTestFile(t, filepath.Join(src, "mockly.yaml"),
+		"protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: from-pack\n        request: {method: GET, path: /x}\n        response: {status: 200, body: pack}\n")
+	ref, err := pack.ParseReference(host + "/team/api:1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := pack.Build(src, ref, pack.BuildOptions{OutputPath: filepath.Join(src, "p.tgz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := layout.Publish(ref, []byte(readFile(t, res.TarballPath)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	proj := t.TempDir()
+	cfgPath := filepath.Join(proj, "mockly.yaml")
+	writeTestFile(t, cfgPath, "protocols:\n  http:\n    enabled: true\n    port: 8080\n    mocks:\n      - id: local\n        request: {method: GET, path: /local}\n        response: {status: 200}\npacks:\n  - ref: "+host+"/team/api:^1.0.0\n    path_prefix: /api\n")
+
+	ctx := context.Background()
+	if _, err := loadEffectiveConfig(ctx, cfgPath, pack.InstallOptions{Mode: pack.ModeFrozen}); err == nil {
+		t.Fatal("--frozen-lockfile with no mockly.lock must fail")
+	}
+
+	cfg, err := loadEffectiveConfig(ctx, cfgPath, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, m := range cfg.Protocols.HTTP.Mocks {
+		paths[m.ID] = m.Request.DisplayPath()
+	}
+	if paths["local"] != "/local" || paths["from-pack"] != "/api/x" {
+		t.Fatalf("merged mocks = %v", paths)
+	}
+	if _, err := os.Stat(filepath.Join(proj, pack.LockFileName)); err != nil {
+		t.Fatalf("mockly.lock not written: %v", err)
+	}
+
+	// A --watch reload is offline + frozen: works with the registry gone.
+	srv.Close()
+	if _, err := testReload(t, cfgPath, false); err != nil {
+		t.Fatalf("offline reload: %v", err)
 	}
 }
 

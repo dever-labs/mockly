@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	yaml "gopkg.in/yaml.v3"
@@ -251,10 +252,16 @@ func (e LockEntry) problem() string {
 	if len(parts) != 3 || validateHost(parts[0]) != nil || !segmentRe.MatchString(parts[1]) || !segmentRe.MatchString(parts[2]) {
 		return fmt.Sprintf("has the ref %q, which is not host/namespace/name", truncateForError(e.Ref))
 	}
-	if validateTag(e.Tag, e.Ref) != nil {
+	if err := validateTag(e.Tag, e.Ref); err != nil {
+		if why := tagProblem(strings.TrimLeft(e.Tag, "^~")); why != "" && len(e.Tag) <= maxTagLen {
+			return fmt.Sprintf("(%s) has the tag %q, which is not a version, a ^ or ~ range, or latest: %s", e.Ref, e.Tag, why)
+		}
 		return fmt.Sprintf("(%s) has the tag %q, which is not a version, a ^ or ~ range, or latest", e.Ref, truncateForError(e.Tag))
 	}
 	if !isSemver(e.ResolvedTag) {
+		if why := tagProblem(e.ResolvedTag); why != "" && len(e.ResolvedTag) <= maxTagLen {
+			return fmt.Sprintf("(%s) has the resolved_tag %q, which is not a version: %s", e.Ref, e.ResolvedTag, why)
+		}
 		return fmt.Sprintf("(%s) has the resolved_tag %q, which is not a version", e.Ref, truncateForError(e.ResolvedTag))
 	}
 	if _, err := integrityHex(e.Integrity); err != nil {
@@ -295,6 +302,24 @@ func (l *LockFile) Save(path string) error {
 		return fmt.Errorf("pack: writing %s: %w", path, err)
 	}
 	return nil
+}
+
+// Clone returns an independent copy of the lockfile (nil for nil).
+func (l *LockFile) Clone() *LockFile {
+	if l == nil {
+		return nil
+	}
+	return &LockFile{Version: l.Version, Packs: slices.Clone(l.Packs)}
+}
+
+// Equal reports whether two lockfiles pin the same things. A nil lockfile
+// (no mockly.lock) equals nothing, not even an empty one: saving an empty
+// lock still creates the file.
+func (l *LockFile) Equal(o *LockFile) bool {
+	if l == nil || o == nil {
+		return false
+	}
+	return l.Version == o.Version && slices.Equal(l.Packs, o.Packs)
 }
 
 // Find returns the entry for a host-qualified, tag-less ref (host/namespace/

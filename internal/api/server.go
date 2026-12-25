@@ -3,11 +3,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -44,8 +47,10 @@ type ProtocolServer interface {
 // configured mock events already send.
 type StreamProtocol interface {
 	ListStreams() []streamregistry.Info
-	PushStream(connID, mockID, data string) (int, error)
-	CloseStream(connID, mockID, errMsg string) (int, error)
+	// source is the pack of the mock addressed by mockID ("" for the
+	// local config).
+	PushStream(connID, source, mockID, data string) (int, error)
+	CloseStream(connID, source, mockID, errMsg string) (int, error)
 }
 
 // HTTPProtocol is the subset of httpserver.Server used by the API.
@@ -54,6 +59,8 @@ type HTTPProtocol interface {
 	GetMocks() []config.HTTPMock
 	SetMocks([]config.HTTPMock)
 	CallCount(mockID string) int64
+	CallCountOf(source, mockID string) int64
+	ResetCallCount(source, mockID string)
 	ResetCallCounts()
 	StreamProtocol
 }
@@ -132,7 +139,12 @@ type SNMPProtocol interface {
 
 // Server is the management API HTTP server.
 type Server struct {
-	cfg       *config.Config
+	cfg *config.Config // as started: what the API itself listens with
+	// current is the config the protocol servers serve: cfg, until a
+	// --watch reload applies another (Reload). POST /api/reset restores
+	// its mocks.
+	currentMu sync.RWMutex
+	current   *config.Config
 	store     *state.Store
 	scenarios *scenarios.Store
 	log       *logger.Logger
@@ -170,6 +182,28 @@ func (s *Server) SetMetrics(m *metrics.Registry) {
 	s.metrics = m
 }
 
+// Reload makes cfg the config the protocol servers serve: apply hands it
+// to them. It runs under the lock POST /api/reset holds, so a reset
+// restores the mocks of the config before or of the one after, never of
+// one the servers no longer serve. Settings read only at startup (the
+// API's port, TLS, CORS) stay as started; a reload that changes them is
+// refused before it gets here.
+func (s *Server) Reload(cfg *config.Config, apply func()) {
+	s.currentMu.Lock()
+	defer s.currentMu.Unlock()
+	if apply != nil {
+		apply()
+	}
+	s.current = cfg
+}
+
+// currentConfig is the config the protocol servers serve (see Reload).
+func (s *Server) currentConfig() *config.Config {
+	s.currentMu.RLock()
+	defer s.currentMu.RUnlock()
+	return s.current
+}
+
 // New creates a management API Server.
 func New(
 	cfg *config.Config,
@@ -200,6 +234,7 @@ func New(
 ) *Server {
 	return &Server{
 		cfg:       cfg,
+		current:   cfg,
 		store:     store,
 		scenarios: sc,
 		log:       log,
@@ -439,6 +474,8 @@ func (s *Server) buildRouter() http.Handler {
 		r.Delete("/api/mocks/sip/{id}", s.deleteSIPMock)
 
 		r.Get("/api/state", s.getState)
+		// Registered as its own route: "namespaces" is not a state key here.
+		r.Get("/api/state/namespaces", s.listStateNamespaces)
 		r.Post("/api/state", s.setState)
 		r.Delete("/api/state", s.resetStatePrefix)
 		r.Delete("/api/state/{key}", s.deleteState)
@@ -515,14 +552,6 @@ func (s *Server) listProtocols(w http.ResponseWriter, r *http.Request) {
 // HTTP mocks
 // ---------------------------------------------------------------------------
 
-func (s *Server) listHTTPMocks(w http.ResponseWriter, r *http.Request) {
-	if s.http == nil {
-		writeJSON(w, http.StatusOK, []config.HTTPMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.http.GetMocks())
-}
-
 // resolveAddedMockBody rejects both a body.dir and a body.file reference
 // on an added/updated mock: this single-mock management endpoint is a
 // network-reachable control plane and should never resolve a caller-
@@ -552,98 +581,6 @@ func resolveAddedMockBody(m *config.HTTPMock) error {
 	return nil
 }
 
-func (s *Server) addHTTPMock(w http.ResponseWriter, r *http.Request) {
-	if s.http == nil {
-		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
-		return
-	}
-	var m config.HTTPMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := resolveAddedMockBody(&m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("http-%d", time.Now().UnixNano())
-	}
-	mocks := s.http.GetMocks()
-	// Upsert by ID rather than always appending: re-running "mockly add
-	// page --file/--dir" (a natural part of iterating on a page's content
-	// or re-applying the same scaffold after a restart) deterministically
-	// reuses the same generated ID(s), so a second run should replace the
-	// existing mock, not silently duplicate it (which would otherwise leave
-	// two same-ID mocks registered, only one of which is reachable via the
-	// update/delete-by-ID endpoints).
-	replaced := false
-	for i, existing := range mocks {
-		if existing.ID == m.ID {
-			mocks[i] = m
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		mocks = append(mocks, m)
-	}
-	s.http.SetMocks(mocks)
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateHTTPMock(w http.ResponseWriter, r *http.Request) {
-	if s.http == nil {
-		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.HTTPMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := resolveAddedMockBody(&updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.http.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.http.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteHTTPMock(w http.ResponseWriter, r *http.Request) {
-	if s.http == nil {
-		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.http.GetMocks()
-	filtered := make([]config.HTTPMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.http.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
 // httpResponsePatch carries only the response fields that should change.
 type httpResponsePatch struct {
 	Status  *int              `json:"status,omitempty"`
@@ -652,123 +589,9 @@ type httpResponsePatch struct {
 	Delay   *config.Duration  `json:"delay,omitempty"`
 }
 
-func (s *Server) patchHTTPMock(w http.ResponseWriter, r *http.Request) {
-	if s.http == nil {
-		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var patch httpResponsePatch
-	if err := decodeBody(r, &patch); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	mocks := s.http.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			if patch.Status != nil {
-				mocks[i].Response.Status = *patch.Status
-			}
-			if patch.Body != nil {
-				mocks[i].Response.Body = config.NewHTTPBodyLiteral(*patch.Body)
-			}
-			if patch.Headers != nil {
-				if mocks[i].Response.Headers == nil {
-					mocks[i].Response.Headers = make(map[string]string)
-				}
-				for k, v := range patch.Headers {
-					mocks[i].Response.Headers[k] = v
-				}
-			}
-			if patch.Delay != nil {
-				mocks[i].Response.Delay = *patch.Delay
-			}
-			s.http.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, mocks[i])
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
 // ---------------------------------------------------------------------------
 // WebSocket mocks
 // ---------------------------------------------------------------------------
-
-func (s *Server) listWSMocks(w http.ResponseWriter, r *http.Request) {
-	if s.ws == nil {
-		writeJSON(w, http.StatusOK, []config.WebSocketMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.ws.GetMocks())
-}
-
-func (s *Server) addWSMock(w http.ResponseWriter, r *http.Request) {
-	if s.ws == nil {
-		writeError(w, http.StatusServiceUnavailable, "websocket protocol not enabled")
-		return
-	}
-	var m config.WebSocketMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("ws-%d", time.Now().UnixNano())
-	}
-	mocks := s.ws.GetMocks()
-	mocks = append(mocks, m)
-	s.ws.SetMocks(mocks)
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateWSMock(w http.ResponseWriter, r *http.Request) {
-	if s.ws == nil {
-		writeError(w, http.StatusServiceUnavailable, "websocket protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.WebSocketMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.ws.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.ws.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteWSMock(w http.ResponseWriter, r *http.Request) {
-	if s.ws == nil {
-		writeError(w, http.StatusServiceUnavailable, "websocket protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.ws.GetMocks()
-	filtered := make([]config.WebSocketMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.ws.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
 
 // wsOnConnectPatch carries only the WS on_connect fields to change.
 type wsOnConnectPatch struct {
@@ -776,115 +599,9 @@ type wsOnConnectPatch struct {
 	Delay *config.Duration `json:"delay,omitempty"`
 }
 
-func (s *Server) patchWSMock(w http.ResponseWriter, r *http.Request) {
-	if s.ws == nil {
-		writeError(w, http.StatusServiceUnavailable, "websocket protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var patch wsOnConnectPatch
-	if err := decodeBody(r, &patch); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	mocks := s.ws.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			if mocks[i].OnConnect == nil {
-				mocks[i].OnConnect = &config.WebSocketAction{}
-			}
-			if patch.Send != nil {
-				mocks[i].OnConnect.Send = *patch.Send
-			}
-			if patch.Delay != nil {
-				mocks[i].OnConnect.Delay = *patch.Delay
-			}
-			s.ws.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, mocks[i])
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
 // ---------------------------------------------------------------------------
 // gRPC mocks
 // ---------------------------------------------------------------------------
-
-func (s *Server) listGRPCMocks(w http.ResponseWriter, r *http.Request) {
-	if s.grpc == nil {
-		writeJSON(w, http.StatusOK, []config.GRPCMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.grpc.GetMocks())
-}
-
-func (s *Server) addGRPCMock(w http.ResponseWriter, r *http.Request) {
-	if s.grpc == nil {
-		writeError(w, http.StatusServiceUnavailable, "grpc protocol not enabled")
-		return
-	}
-	var m config.GRPCMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("grpc-%d", time.Now().UnixNano())
-	}
-	mocks := s.grpc.GetMocks()
-	mocks = append(mocks, m)
-	s.grpc.SetMocks(mocks)
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateGRPCMock(w http.ResponseWriter, r *http.Request) {
-	if s.grpc == nil {
-		writeError(w, http.StatusServiceUnavailable, "grpc protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.GRPCMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.grpc.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.grpc.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteGRPCMock(w http.ResponseWriter, r *http.Request) {
-	if s.grpc == nil {
-		writeError(w, http.StatusServiceUnavailable, "grpc protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.grpc.GetMocks()
-	filtered := make([]config.GRPCMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.grpc.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
 
 // grpcResponsePatch carries only the gRPC response fields to change.
 type grpcResponsePatch struct {
@@ -893,48 +610,61 @@ type grpcResponsePatch struct {
 	Delay    *config.Duration       `json:"delay,omitempty"`
 }
 
-func (s *Server) patchGRPCMock(w http.ResponseWriter, r *http.Request) {
-	if s.grpc == nil {
-		writeError(w, http.StatusServiceUnavailable, "grpc protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var patch grpcResponsePatch
-	if err := decodeBody(r, &patch); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	mocks := s.grpc.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			if patch.Response != nil {
-				mocks[i].Response = patch.Response
-			}
-			if patch.Error != nil {
-				mocks[i].Error = patch.Error
-			}
-			if patch.Delay != nil {
-				mocks[i].Delay = *patch.Delay
-			}
-			s.grpc.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, mocks[i])
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
 // ---------------------------------------------------------------------------
 // Scenarios
 // ---------------------------------------------------------------------------
+
+// Scenarios are kept per source, like mocks: the local config's, and each
+// pack's (config.Scenario.Source). The endpoints that take an id address the
+// local scenario with that id unless "?pack=<host/namespace/name>" names the
+// pack whose scenario is meant. A pack's scenario is read-only — it cannot
+// be replaced or deleted, and none can be created in a pack — but it can be
+// activated and deactivated.
 
 func (s *Server) listScenarios(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.scenarios.All())
 }
 
-func (s *Server) createScenario(w http.ResponseWriter, r *http.Request) {
+// decodeScenario reads a scenario from a request body. What a client sends
+// is always a local scenario: a "source" is refused.
+func decodeScenario(r *http.Request) (config.Scenario, error) {
 	var sc config.Scenario
 	if err := decodeBody(r, &sc); err != nil {
+		return sc, err
+	}
+	if sc.Source != "" {
+		return sc, errors.New(sourceNotSettable)
+	}
+	return sc, nil
+}
+
+// scenarioNotFound answers 404 for a scenario that does not exist where the
+// request looked for it, saying where else it exists.
+func (s *Server) scenarioNotFound(w http.ResponseWriter, pack, id string) {
+	if pack != "" {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("scenario %q not found in pack %s", id, pack))
+		return
+	}
+	var packs []string
+	for _, sc := range s.scenarios.All() {
+		if sc.ID == id && sc.Source != "" {
+			packs = append(packs, sc.Source)
+		}
+	}
+	if len(packs) == 0 {
+		writeError(w, http.StatusNotFound, "scenario not found")
+		return
+	}
+	writeError(w, http.StatusNotFound, fmt.Sprintf("scenario not found: no local scenario has the id %q, but pack %s has one; a pack's scenario is addressed with ?pack=, as in ?pack=%s", id, strings.Join(packs, ", "), url.QueryEscape(packs[0])))
+}
+
+func (s *Server) createScenario(w http.ResponseWriter, r *http.Request) {
+	if pack := r.URL.Query().Get("pack"); pack != "" {
+		writeError(w, http.StatusBadRequest, "a scenario cannot be created in a pack: pack scenarios are read-only (leave ?pack= out to create a local scenario)")
+		return
+	}
+	sc, err := decodeScenario(r)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -944,22 +674,48 @@ func (s *Server) createScenario(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getScenario(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	sc, ok := s.scenarios.Get(id)
+	pack, ok := s.packParam(w, r)
 	if !ok {
-		writeError(w, http.StatusNotFound, "scenario not found")
+		return
+	}
+	sc, ok := s.scenarios.GetFrom(pack, id)
+	if !ok {
+		s.scenarioNotFound(w, pack, id)
 		return
 	}
 	writeJSON(w, http.StatusOK, sc)
 }
 
+// localScenario finds the local scenario a PUT or DELETE is about. It
+// answers 409 when the request addresses a pack's scenario, and 404 when
+// there is no such scenario.
+func (s *Server) localScenario(w http.ResponseWriter, r *http.Request) (id string, ok bool) {
+	id = chi.URLParam(r, "id")
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return id, false
+	}
+	if _, found := s.scenarios.GetFrom(pack, id); !found {
+		s.scenarioNotFound(w, pack, id)
+		return id, false
+	}
+	if pack != "" {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": fmt.Sprintf("scenario %q comes from pack %s and is read-only (it can be activated and deactivated); change it in the pack, or define a scenario of your own in your config", id, pack),
+			"pack":  pack,
+		})
+		return id, false
+	}
+	return id, true
+}
+
 func (s *Server) updateScenario(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if _, ok := s.scenarios.Get(id); !ok {
-		writeError(w, http.StatusNotFound, "scenario not found")
+	id, ok := s.localScenario(w, r)
+	if !ok {
 		return
 	}
-	var sc config.Scenario
-	if err := decodeBody(r, &sc); err != nil {
+	sc, err := decodeScenario(r)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -969,7 +725,10 @@ func (s *Server) updateScenario(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteScenario(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id, ok := s.localScenario(w, r)
+	if !ok {
+		return
+	}
 	if !s.scenarios.Delete(id) {
 		writeError(w, http.StatusNotFound, "scenario not found")
 		return
@@ -984,29 +743,45 @@ func (s *Server) listActiveScenarios(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// activationResult is the response of the activate/deactivate endpoints:
+// the id as addressed, the pack if one was, and the active list, in which a
+// pack's scenario appears as "<pack>/<id>" (scenarios.QualifiedID).
+func (s *Server) activationResult(verb, pack, id string) map[string]interface{} {
+	out := map[string]interface{}{
+		verb:     id,
+		"active": s.scenarios.ActiveIDs(),
+	}
+	if pack != "" {
+		out["pack"] = pack
+	}
+	return out
+}
+
 func (s *Server) activateScenario(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if !s.scenarios.Activate(id) {
-		writeError(w, http.StatusNotFound, "scenario not found")
+	pack, ok := s.packParam(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"activated": id,
-		"active":    s.scenarios.ActiveIDs(),
-	})
+	if !s.scenarios.ActivateFrom(pack, id) {
+		s.scenarioNotFound(w, pack, id)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.activationResult("activated", pack, id))
 }
 
 func (s *Server) deactivateScenario(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, ok := s.scenarios.Get(id); !ok {
-		writeError(w, http.StatusNotFound, "scenario not found")
+	pack, ok := s.packParam(w, r)
+	if !ok {
 		return
 	}
-	s.scenarios.Deactivate(id)
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"deactivated": id,
-		"active":      s.scenarios.ActiveIDs(),
-	})
+	if _, ok := s.scenarios.GetFrom(pack, id); !ok {
+		s.scenarioNotFound(w, pack, id)
+		return
+	}
+	s.scenarios.DeactivateFrom(pack, id)
+	writeJSON(w, http.StatusOK, s.activationResult("deactivated", pack, id))
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,313 +845,17 @@ func (s *Server) getEffectiveProtocolFault(w http.ResponseWriter, r *http.Reques
 // GraphQL mocks
 // ---------------------------------------------------------------------------
 
-func (s *Server) listGraphQLMocks(w http.ResponseWriter, r *http.Request) {
-	if s.graphql == nil {
-		writeJSON(w, http.StatusOK, []config.GraphQLMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.graphql.GetMocks())
-}
-
-func (s *Server) addGraphQLMock(w http.ResponseWriter, r *http.Request) {
-	if s.graphql == nil {
-		writeError(w, http.StatusServiceUnavailable, "graphql protocol not enabled")
-		return
-	}
-	var m config.GraphQLMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("gql-%d", time.Now().UnixNano())
-	}
-	mocks := s.graphql.GetMocks()
-	s.graphql.SetMocks(append(mocks, m))
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateGraphQLMock(w http.ResponseWriter, r *http.Request) {
-	if s.graphql == nil {
-		writeError(w, http.StatusServiceUnavailable, "graphql protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.GraphQLMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.graphql.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.graphql.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteGraphQLMock(w http.ResponseWriter, r *http.Request) {
-	if s.graphql == nil {
-		writeError(w, http.StatusServiceUnavailable, "graphql protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.graphql.GetMocks()
-	filtered := make([]config.GraphQLMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.graphql.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
 // ---------------------------------------------------------------------------
 // TCP mocks
 // ---------------------------------------------------------------------------
-
-func (s *Server) listTCPMocks(w http.ResponseWriter, r *http.Request) {
-	if s.tcp == nil {
-		writeJSON(w, http.StatusOK, []config.TCPMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.tcp.GetMocks())
-}
-
-func (s *Server) addTCPMock(w http.ResponseWriter, r *http.Request) {
-	if s.tcp == nil {
-		writeError(w, http.StatusServiceUnavailable, "tcp protocol not enabled")
-		return
-	}
-	var m config.TCPMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("tcp-%d", time.Now().UnixNano())
-	}
-	s.tcp.SetMocks(append(s.tcp.GetMocks(), m))
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateTCPMock(w http.ResponseWriter, r *http.Request) {
-	if s.tcp == nil {
-		writeError(w, http.StatusServiceUnavailable, "tcp protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.TCPMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.tcp.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.tcp.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteTCPMock(w http.ResponseWriter, r *http.Request) {
-	if s.tcp == nil {
-		writeError(w, http.StatusServiceUnavailable, "tcp protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.tcp.GetMocks()
-	filtered := make([]config.TCPMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.tcp.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
 
 // ---------------------------------------------------------------------------
 // Redis mocks
 // ---------------------------------------------------------------------------
 
-func (s *Server) listRedisMocks(w http.ResponseWriter, r *http.Request) {
-	if s.redis == nil {
-		writeJSON(w, http.StatusOK, []config.RedisMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.redis.GetMocks())
-}
-
-func (s *Server) addRedisMock(w http.ResponseWriter, r *http.Request) {
-	if s.redis == nil {
-		writeError(w, http.StatusServiceUnavailable, "redis protocol not enabled")
-		return
-	}
-	var m config.RedisMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("redis-%d", time.Now().UnixNano())
-	}
-	s.redis.SetMocks(append(s.redis.GetMocks(), m))
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateRedisMock(w http.ResponseWriter, r *http.Request) {
-	if s.redis == nil {
-		writeError(w, http.StatusServiceUnavailable, "redis protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.RedisMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.redis.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.redis.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteRedisMock(w http.ResponseWriter, r *http.Request) {
-	if s.redis == nil {
-		writeError(w, http.StatusServiceUnavailable, "redis protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.redis.GetMocks()
-	filtered := make([]config.RedisMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.redis.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
 // ---------------------------------------------------------------------------
 // SMTP rules + inbox
 // ---------------------------------------------------------------------------
-
-func (s *Server) listSMTPRules(w http.ResponseWriter, r *http.Request) {
-	if s.smtp == nil {
-		writeJSON(w, http.StatusOK, []config.SMTPRule{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.smtp.GetRules())
-}
-
-func (s *Server) addSMTPRule(w http.ResponseWriter, r *http.Request) {
-	if s.smtp == nil {
-		writeError(w, http.StatusServiceUnavailable, "smtp protocol not enabled")
-		return
-	}
-	var rule config.SMTPRule
-	if err := decodeBody(r, &rule); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if rule.ID == "" {
-		rule.ID = fmt.Sprintf("smtp-%d", time.Now().UnixNano())
-	}
-	if rule.Action == "" {
-		rule.Action = "accept"
-	}
-	s.smtp.SetRules(append(s.smtp.GetRules(), rule))
-	writeJSON(w, http.StatusCreated, rule)
-}
-
-func (s *Server) updateSMTPRule(w http.ResponseWriter, r *http.Request) {
-	if s.smtp == nil {
-		writeError(w, http.StatusServiceUnavailable, "smtp protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.SMTPRule
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	rules := s.smtp.GetRules()
-	for i, rule := range rules {
-		if rule.ID == id {
-			rules[i] = updated
-			s.smtp.SetRules(rules)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "rule not found")
-}
-
-func (s *Server) deleteSMTPRule(w http.ResponseWriter, r *http.Request) {
-	if s.smtp == nil {
-		writeError(w, http.StatusServiceUnavailable, "smtp protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	rules := s.smtp.GetRules()
-	filtered := make([]config.SMTPRule, 0, len(rules))
-	found := false
-	for _, rule := range rules {
-		if rule.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, rule)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "rule not found")
-		return
-	}
-	s.smtp.SetRules(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
 
 func (s *Server) listEmails(w http.ResponseWriter, r *http.Request) {
 	if s.smtp == nil {
@@ -1442,79 +921,6 @@ func (s *Server) sendWebhook(w http.ResponseWriter, r *http.Request) {
 // MQTT mocks + captured messages
 // ---------------------------------------------------------------------------
 
-func (s *Server) listMQTTMocks(w http.ResponseWriter, r *http.Request) {
-	if s.mqtt == nil {
-		writeJSON(w, http.StatusOK, []config.MQTTMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.mqtt.GetMocks())
-}
-
-func (s *Server) addMQTTMock(w http.ResponseWriter, r *http.Request) {
-	if s.mqtt == nil {
-		writeError(w, http.StatusServiceUnavailable, "mqtt protocol not enabled")
-		return
-	}
-	var m config.MQTTMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("mqtt-%d", time.Now().UnixNano())
-	}
-	s.mqtt.SetMocks(append(s.mqtt.GetMocks(), m))
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateMQTTMock(w http.ResponseWriter, r *http.Request) {
-	if s.mqtt == nil {
-		writeError(w, http.StatusServiceUnavailable, "mqtt protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.MQTTMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.mqtt.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.mqtt.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteMQTTMock(w http.ResponseWriter, r *http.Request) {
-	if s.mqtt == nil {
-		writeError(w, http.StatusServiceUnavailable, "mqtt protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.mqtt.GetMocks()
-	filtered := make([]config.MQTTMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.mqtt.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
 func (s *Server) listMQTTMessages(w http.ResponseWriter, r *http.Request) {
 	if s.mqtt == nil {
 		writeJSON(w, http.StatusOK, []interface{}{})
@@ -1534,79 +940,6 @@ func (s *Server) clearMQTTMessages(w http.ResponseWriter, r *http.Request) {
 // NATS mocks + captured messages
 // ---------------------------------------------------------------------------
 
-func (s *Server) listNATSMocks(w http.ResponseWriter, r *http.Request) {
-	if s.nats == nil {
-		writeJSON(w, http.StatusOK, []config.NATSMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.nats.GetMocks())
-}
-
-func (s *Server) addNATSMock(w http.ResponseWriter, r *http.Request) {
-	if s.nats == nil {
-		writeError(w, http.StatusServiceUnavailable, "nats protocol not enabled")
-		return
-	}
-	var m config.NATSMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("nats-%d", time.Now().UnixNano())
-	}
-	s.nats.SetMocks(append(s.nats.GetMocks(), m))
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateNATSMock(w http.ResponseWriter, r *http.Request) {
-	if s.nats == nil {
-		writeError(w, http.StatusServiceUnavailable, "nats protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.NATSMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.nats.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.nats.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteNATSMock(w http.ResponseWriter, r *http.Request) {
-	if s.nats == nil {
-		writeError(w, http.StatusServiceUnavailable, "nats protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.nats.GetMocks()
-	filtered := make([]config.NATSMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.nats.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
 func (s *Server) listNATSMessages(w http.ResponseWriter, r *http.Request) {
 	if s.nats == nil {
 		writeJSON(w, http.StatusOK, []interface{}{})
@@ -1625,104 +958,6 @@ func (s *Server) clearNATSMessages(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // SNMP mocks + traps
 // ---------------------------------------------------------------------------
-
-func (s *Server) listSNMPMocks(w http.ResponseWriter, r *http.Request) {
-	if s.snmp == nil {
-		writeJSON(w, http.StatusOK, []config.SNMPMock{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.snmp.GetMocks())
-}
-
-func (s *Server) addSNMPMock(w http.ResponseWriter, r *http.Request) {
-	if s.snmp == nil {
-		writeError(w, http.StatusServiceUnavailable, "snmp protocol not enabled")
-		return
-	}
-	var m config.SNMPMock
-	if err := decodeBody(r, &m); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("snmp-%d", time.Now().UnixNano())
-	}
-	s.snmp.SetMocks(append(s.snmp.GetMocks(), m))
-	writeJSON(w, http.StatusCreated, m)
-}
-
-func (s *Server) updateSNMPMock(w http.ResponseWriter, r *http.Request) {
-	if s.snmp == nil {
-		writeError(w, http.StatusServiceUnavailable, "snmp protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	var updated config.SNMPMock
-	if err := decodeBody(r, &updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.ID = id
-	mocks := s.snmp.GetMocks()
-	for i, m := range mocks {
-		if m.ID == id {
-			mocks[i] = updated
-			s.snmp.SetMocks(mocks)
-			writeJSON(w, http.StatusOK, updated)
-			return
-		}
-	}
-	writeError(w, http.StatusNotFound, "mock not found")
-}
-
-func (s *Server) deleteSNMPMock(w http.ResponseWriter, r *http.Request) {
-	if s.snmp == nil {
-		writeError(w, http.StatusServiceUnavailable, "snmp protocol not enabled")
-		return
-	}
-	id := chi.URLParam(r, "id")
-	mocks := s.snmp.GetMocks()
-	filtered := make([]config.SNMPMock, 0, len(mocks))
-	found := false
-	for _, m := range mocks {
-		if m.ID == id {
-			found = true
-		} else {
-			filtered = append(filtered, m)
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "mock not found")
-		return
-	}
-	s.snmp.SetMocks(filtered)
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
-func (s *Server) listSNMPTraps(w http.ResponseWriter, r *http.Request) {
-	if s.snmp == nil {
-		writeJSON(w, http.StatusOK, []config.SNMPTrap{})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.snmp.GetTraps())
-}
-
-func (s *Server) addSNMPTrap(w http.ResponseWriter, r *http.Request) {
-	if s.snmp == nil {
-		writeError(w, http.StatusServiceUnavailable, "snmp protocol not enabled")
-		return
-	}
-	var t config.SNMPTrap
-	if err := decodeBody(r, &t); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if t.ID == "" {
-		t.ID = fmt.Sprintf("trap-%d", time.Now().UnixNano())
-	}
-	s.snmp.SetTraps(append(s.snmp.GetTraps(), t))
-	writeJSON(w, http.StatusCreated, t)
-}
 
 func (s *Server) sendSNMPTrap(w http.ResponseWriter, r *http.Request) {
 	if s.snmp == nil {
@@ -1776,7 +1011,8 @@ func (s *Server) listStreams(w http.ResponseWriter, _ *http.Request) {
 }
 
 // streamTargetRequest is the shared shape of POST /api/streams/push and
-// POST /api/streams/close request bodies.
+// POST /api/streams/close request bodies. A mock_id is the local mock's,
+// or with "?pack=<host/namespace/name>" that pack's.
 type streamTargetRequest struct {
 	Protocol string `json:"protocol"` // "http", "grpc", or "graphql"
 	ConnID   string `json:"conn_id"`  // targets one specific connection
@@ -1795,12 +1031,16 @@ func (s *Server) pushStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "conn_id or mock_id is required")
 		return
 	}
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return
+	}
 	p, ok := s.streamProtocolByName(body.Protocol)
 	if !ok {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown or unavailable protocol %q (want http, grpc, or graphql)", body.Protocol))
 		return
 	}
-	n, err := p.PushStream(body.ConnID, body.MockID, body.Data)
+	n, err := p.PushStream(body.ConnID, pack, body.MockID, body.Data)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1818,12 +1058,16 @@ func (s *Server) closeStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "conn_id or mock_id is required")
 		return
 	}
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return
+	}
 	p, ok := s.streamProtocolByName(body.Protocol)
 	if !ok {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown or unavailable protocol %q (want http, grpc, or graphql)", body.Protocol))
 		return
 	}
-	n, err := p.CloseStream(body.ConnID, body.MockID, body.Error)
+	n, err := p.CloseStream(body.ConnID, pack, body.MockID, body.Error)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1831,8 +1075,32 @@ func (s *Server) closeStream(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"reached": n})
 }
 
+// stateStore returns the state store a request is about: the local config's
+// by default — the only one before packs existed — or, with
+// "?pack=<host/namespace/name>", that pack's own namespace, which shares
+// nothing with the local state or another pack's (state.Store.Namespace).
+// It answers 404 and returns ok=false for a pack this instance does not
+// know, so that a mistyped name never creates a namespace.
+func (s *Server) stateStore(w http.ResponseWriter, r *http.Request) (*state.Store, bool) {
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return nil, false
+	}
+	return s.store.Namespace(pack), true
+}
+
+// listStateNamespaces names the pack namespaces of the state store: one per
+// loaded pack, whether or not it holds any key yet.
+func (s *Server) listStateNamespaces(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string][]string{"namespaces": s.knownPacks()})
+}
+
 func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.All())
+	store, ok := s.stateStore(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, store.All())
 }
 
 // setState writes the given key/value pairs. An optional "?ttl=<duration>"
@@ -1840,6 +1108,10 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 // this request; omitted or "0" means the keys never expire (the default,
 // backward-compatible behaviour).
 func (s *Server) setState(w http.ResponseWriter, r *http.Request) {
+	store, ok := s.stateStore(w, r)
+	if !ok {
+		return
+	}
 	var body map[string]string
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1855,25 +1127,33 @@ func (s *Server) setState(w http.ResponseWriter, r *http.Request) {
 		ttl = d
 	}
 	for k, v := range body {
-		s.store.SetTTL(k, v, ttl)
+		store.SetTTL(k, v, ttl)
 	}
-	writeJSON(w, http.StatusOK, s.store.All())
+	writeJSON(w, http.StatusOK, store.All())
 }
 
 func (s *Server) deleteState(w http.ResponseWriter, r *http.Request) {
+	store, ok := s.stateStore(w, r)
+	if !ok {
+		return
+	}
 	key := chi.URLParam(r, "key")
-	s.store.Delete(key)
+	store.Delete(key)
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": key})
 }
 
 // resetStatePrefix clears only state keys starting with "?prefix=...", e.g.
 // DELETE /api/state?prefix=login: — leaving all other keys untouched so
 // unrelated mocks/scenarios sharing the same store aren't affected. With no
-// prefix (or an empty one) it behaves like a full state wipe, equivalent to
-// the state portion of POST /api/reset.
+// prefix (or an empty one) it wipes the whole store it addresses: the local
+// state, or with ?pack= that pack's. (POST /api/reset wipes all of them.)
 func (s *Server) resetStatePrefix(w http.ResponseWriter, r *http.Request) {
+	store, ok := s.stateStore(w, r)
+	if !ok {
+		return
+	}
 	prefix := r.URL.Query().Get("prefix")
-	s.store.ResetPrefix(prefix)
+	store.ResetPrefix(prefix)
 	writeJSON(w, http.StatusOK, map[string]string{"reset_prefix": prefix})
 }
 
@@ -1881,32 +1161,37 @@ func (s *Server) resetStatePrefix(w http.ResponseWriter, r *http.Request) {
 // Logs
 // ---------------------------------------------------------------------------
 
-func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
+// loggedEntries is the request log, filtered with "?matched_id=" to the
+// entries that matched the local mock with that id, or with "?pack=" as
+// well that pack's mock with that id.
+func (s *Server) loggedEntries(w http.ResponseWriter, r *http.Request) ([]logger.Entry, bool) {
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return nil, false
+	}
 	entries := s.log.Entries()
 	if id := r.URL.Query().Get("matched_id"); id != "" {
 		filtered := entries[:0:0]
 		for _, e := range entries {
-			if e.MatchedID == id {
+			if e.Matched(pack, id) {
 				filtered = append(filtered, e)
 			}
 		}
 		entries = filtered
 	}
-	writeJSON(w, http.StatusOK, entries)
+	return entries, true
+}
+
+func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
+	if entries, ok := s.loggedEntries(w, r); ok {
+		writeJSON(w, http.StatusOK, entries)
+	}
 }
 
 func (s *Server) getLogsCount(w http.ResponseWriter, r *http.Request) {
-	entries := s.log.Entries()
-	count := len(entries)
-	if id := r.URL.Query().Get("matched_id"); id != "" {
-		count = 0
-		for _, e := range entries {
-			if e.MatchedID == id {
-				count++
-			}
-		}
+	if entries, ok := s.loggedEntries(w, r); ok {
+		writeJSON(w, http.StatusOK, map[string]int{"count": len(entries)})
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"count": count})
 }
 
 func (s *Server) clearLogs(w http.ResponseWriter, r *http.Request) {
@@ -1923,33 +1208,35 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
-	s.store.Reset()
+	s.store.ResetAll()
 	s.log.Clear()
 	s.scenarios.ClearDirectFaults()
 	engine.ResetSequences()
-	for _, id := range s.scenarios.ActiveIDs() {
-		s.scenarios.Deactivate(id)
-	}
+	s.scenarios.DeactivateAll()
 
-	// Restore each protocol's mocks to the values from the original config.
+	// Restore each protocol's mocks to those of the config being served:
+	// the one Mockly started with, or the last one a --watch reload applied.
+	s.currentMu.RLock()
+	defer s.currentMu.RUnlock()
+	cfg := s.current
 	if s.http != nil {
 		var mocks []config.HTTPMock
-		if s.cfg.Protocols.HTTP != nil {
-			mocks = s.cfg.Protocols.HTTP.Mocks
+		if cfg.Protocols.HTTP != nil {
+			mocks = cfg.Protocols.HTTP.Mocks
 		}
 		s.http.SetMocks(mocks) // SetMocks also resets call counts
 	}
 	if s.ws != nil {
 		var mocks []config.WebSocketMock
-		if s.cfg.Protocols.WebSocket != nil {
-			mocks = s.cfg.Protocols.WebSocket.Mocks
+		if cfg.Protocols.WebSocket != nil {
+			mocks = cfg.Protocols.WebSocket.Mocks
 		}
 		s.ws.SetMocks(mocks)
 	}
 	if s.grpc != nil {
 		var mocks []config.GRPCMock
-		if s.cfg.Protocols.GRPC != nil {
-			for _, svc := range s.cfg.Protocols.GRPC.Services {
+		if cfg.Protocols.GRPC != nil {
+			for _, svc := range cfg.Protocols.GRPC.Services {
 				mocks = append(mocks, svc.Mocks...)
 			}
 		}
@@ -1957,132 +1244,132 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.graphql != nil {
 		var mocks []config.GraphQLMock
-		if s.cfg.Protocols.GraphQL != nil {
-			mocks = s.cfg.Protocols.GraphQL.Mocks
+		if cfg.Protocols.GraphQL != nil {
+			mocks = cfg.Protocols.GraphQL.Mocks
 		}
 		s.graphql.SetMocks(mocks)
 	}
 	if s.tcp != nil {
 		var mocks []config.TCPMock
-		if s.cfg.Protocols.TCP != nil {
-			mocks = s.cfg.Protocols.TCP.Mocks
+		if cfg.Protocols.TCP != nil {
+			mocks = cfg.Protocols.TCP.Mocks
 		}
 		s.tcp.SetMocks(mocks)
 	}
 	if s.redis != nil {
 		var mocks []config.RedisMock
-		if s.cfg.Protocols.Redis != nil {
-			mocks = s.cfg.Protocols.Redis.Mocks
+		if cfg.Protocols.Redis != nil {
+			mocks = cfg.Protocols.Redis.Mocks
 		}
 		s.redis.SetMocks(mocks)
 		s.redis.ResetData()
 	}
 	if s.smtp != nil {
 		var rules []config.SMTPRule
-		if s.cfg.Protocols.SMTP != nil {
-			rules = s.cfg.Protocols.SMTP.Rules
+		if cfg.Protocols.SMTP != nil {
+			rules = cfg.Protocols.SMTP.Rules
 		}
 		s.smtp.SetRules(rules)
 		s.smtp.GetInbox().Clear()
 	}
 	if s.mqtt != nil {
 		var mocks []config.MQTTMock
-		if s.cfg.Protocols.MQTT != nil {
-			mocks = s.cfg.Protocols.MQTT.Mocks
+		if cfg.Protocols.MQTT != nil {
+			mocks = cfg.Protocols.MQTT.Mocks
 		}
 		s.mqtt.SetMocks(mocks)
 		s.mqtt.GetMessageStore().Clear()
 	}
 	if s.nats != nil {
 		var mocks []config.NATSMock
-		if s.cfg.Protocols.NATS != nil {
-			mocks = s.cfg.Protocols.NATS.Mocks
+		if cfg.Protocols.NATS != nil {
+			mocks = cfg.Protocols.NATS.Mocks
 		}
 		s.nats.SetMocks(mocks)
 		s.nats.GetMessageStore().Clear()
 	}
 	if s.snmp != nil {
 		var mocks []config.SNMPMock
-		if s.cfg.Protocols.SNMP != nil {
-			mocks = s.cfg.Protocols.SNMP.Mocks
+		if cfg.Protocols.SNMP != nil {
+			mocks = cfg.Protocols.SNMP.Mocks
 		}
 		s.snmp.SetMocks(mocks)
 		var traps []config.SNMPTrap
-		if s.cfg.Protocols.SNMP != nil {
-			traps = s.cfg.Protocols.SNMP.Traps
+		if cfg.Protocols.SNMP != nil {
+			traps = cfg.Protocols.SNMP.Traps
 		}
 		s.snmp.SetTraps(traps)
 	}
 	if s.dns != nil {
 		var mocks []config.DNSMock
-		if s.cfg.Protocols.DNS != nil {
-			mocks = s.cfg.Protocols.DNS.Mocks
+		if cfg.Protocols.DNS != nil {
+			mocks = cfg.Protocols.DNS.Mocks
 		}
 		s.dns.SetMocks(mocks)
 	}
 	if s.amqp != nil {
 		var mocks []config.AMQPMock
-		if s.cfg.Protocols.AMQP != nil {
-			mocks = s.cfg.Protocols.AMQP.Mocks
+		if cfg.Protocols.AMQP != nil {
+			mocks = cfg.Protocols.AMQP.Mocks
 		}
 		s.amqp.SetMocks(mocks)
 		s.amqp.GetMessageStore().Clear()
 	}
 	if s.kafka != nil {
 		var mocks []config.KafkaMock
-		if s.cfg.Protocols.Kafka != nil {
-			mocks = s.cfg.Protocols.Kafka.Mocks
+		if cfg.Protocols.Kafka != nil {
+			mocks = cfg.Protocols.Kafka.Mocks
 		}
 		s.kafka.SetMocks(mocks)
 		s.kafka.GetMessageStore().Clear()
 	}
 	if s.ldap != nil {
 		var mocks []config.LDAPMock
-		if s.cfg.Protocols.LDAP != nil {
-			mocks = s.cfg.Protocols.LDAP.Mocks
+		if cfg.Protocols.LDAP != nil {
+			mocks = cfg.Protocols.LDAP.Mocks
 		}
 		s.ldap.SetMocks(mocks)
 	}
 	if s.imap != nil {
 		var items []config.IMAPMailbox
-		if s.cfg.Protocols.IMAP != nil {
-			items = s.cfg.Protocols.IMAP.Mailboxes
+		if cfg.Protocols.IMAP != nil {
+			items = cfg.Protocols.IMAP.Mailboxes
 		}
 		s.imap.SetMailboxes(items)
 	}
 	if s.ftp != nil {
 		var items []config.FTPFile
-		if s.cfg.Protocols.FTP != nil {
-			items = s.cfg.Protocols.FTP.Files
+		if cfg.Protocols.FTP != nil {
+			items = cfg.Protocols.FTP.Files
 		}
 		s.ftp.SetFiles(items)
 	}
 	if s.memcached != nil {
 		var mocks []config.MemcachedMock
-		if s.cfg.Protocols.Memcached != nil {
-			mocks = s.cfg.Protocols.Memcached.Mocks
+		if cfg.Protocols.Memcached != nil {
+			mocks = cfg.Protocols.Memcached.Mocks
 		}
 		s.memcached.SetMocks(mocks)
 	}
 	if s.stomp != nil {
 		var mocks []config.STOMPMock
-		if s.cfg.Protocols.STOMP != nil {
-			mocks = s.cfg.Protocols.STOMP.Mocks
+		if cfg.Protocols.STOMP != nil {
+			mocks = cfg.Protocols.STOMP.Mocks
 		}
 		s.stomp.SetMocks(mocks)
 		s.stomp.GetMessageStore().Clear()
 	}
 	if s.coap != nil {
 		var mocks []config.CoAPMock
-		if s.cfg.Protocols.CoAP != nil {
-			mocks = s.cfg.Protocols.CoAP.Mocks
+		if cfg.Protocols.CoAP != nil {
+			mocks = cfg.Protocols.CoAP.Mocks
 		}
 		s.coap.SetMocks(mocks)
 	}
 	if s.sip != nil {
 		var mocks []config.SIPMock
-		if s.cfg.Protocols.SIP != nil {
-			mocks = s.cfg.Protocols.SIP.Mocks
+		if cfg.Protocols.SIP != nil {
+			mocks = cfg.Protocols.SIP.Mocks
 		}
 		s.sip.SetMocks(mocks)
 	}
@@ -2096,23 +1383,33 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 
 type callSummary struct {
 	MockID string         `json:"mock_id"`
+	Pack   string         `json:"pack,omitempty"`
 	Count  int64          `json:"count"`
 	Calls  []logger.Entry `json:"calls"`
 }
 
+// getHTTPCalls reports how often a mock was called, and the calls. The mock
+// is the local one with that id, or with "?pack=<host/namespace/name>" that
+// pack's: a pack's mock and a local one with the same id are told apart, in
+// the count and in the calls listed.
 func (s *Server) getHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	if s.http == nil {
 		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
 		return
 	}
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return
+	}
 	mockID := chi.URLParam(r, "mockId")
-	entries := s.log.EntriesByMockID(mockID)
+	entries := s.log.EntriesByMockID("http", pack, mockID)
 	if entries == nil {
 		entries = []logger.Entry{}
 	}
 	writeJSON(w, http.StatusOK, callSummary{
 		MockID: mockID,
-		Count:  s.http.CallCount(mockID),
+		Pack:   pack,
+		Count:  s.http.CallCountOf(pack, mockID),
 		Calls:  entries,
 	})
 }
@@ -2122,10 +1419,15 @@ func (s *Server) clearHTTPMockCalls(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
 		return
 	}
-	// Clear log entries for this specific mock by rebuilding without them.
+	// The local mock with that id, or with ?pack= that pack's: its calls
+	// and its count, nobody else's.
+	pack, ok := s.packParam(w, r)
+	if !ok {
+		return
+	}
 	mockID := chi.URLParam(r, "mockId")
-	s.log.ClearByMockID(mockID)
-	s.http.ResetCallCounts() // simplest: reset all counts (full reset per mock not tracked separately)
+	s.log.ClearByMockID("http", pack, mockID)
+	s.http.ResetCallCount(pack, mockID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
 
@@ -2139,14 +1441,19 @@ func (s *Server) clearAllHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
 
-// waitHTTPCalls blocks until a mock has been called at least N times,
-// or until the timeout expires.
+// waitHTTPCalls blocks until a mock — the local one with that id, or with
+// "?pack=" that pack's — has been called at least N times, or until the
+// timeout expires.
 //
-//	POST /api/calls/http/{mockId}/wait
+//	POST /api/calls/http/{mockId}/wait[?pack=<host/namespace/name>]
 //	Body: {"count": 3, "timeout": "5s"}
 func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	if s.http == nil {
 		writeError(w, http.StatusServiceUnavailable, "http protocol not enabled")
+		return
+	}
+	pack, ok := s.packParam(w, r)
+	if !ok {
 		return
 	}
 	mockID := chi.URLParam(r, "mockId")
@@ -2167,18 +1474,23 @@ func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	entries, err := s.log.WaitFor(ctx, mockID, req.Count)
+	entries, err := s.log.WaitFor(ctx, "http", pack, mockID, req.Count)
 	if err != nil {
-		writeJSON(w, http.StatusRequestTimeout, map[string]interface{}{
+		body := map[string]interface{}{
 			"error":   "timeout waiting for calls",
 			"mock_id": mockID,
 			"want":    req.Count,
 			"got":     len(entries),
-		})
+		}
+		if pack != "" {
+			body["pack"] = pack
+		}
+		writeJSON(w, http.StatusRequestTimeout, body)
 		return
 	}
 	writeJSON(w, http.StatusOK, callSummary{
 		MockID: mockID,
+		Pack:   pack,
 		Count:  int64(len(entries)),
 		Calls:  entries,
 	})

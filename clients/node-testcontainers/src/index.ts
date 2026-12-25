@@ -16,6 +16,7 @@ export type {
   MockResponse,
   MockResponsePatch,
   MocklyServerOptions,
+  PackOptions,
   Scenario,
   ScenarioPatch,
 } from './types.js'

@@ -36,6 +36,13 @@ func measureMemory(t *testing.T, what string, fn func()) {
 // measureMemoryWithin is measureMemory with the budget given.
 func measureMemoryWithin(t *testing.T, what string, memoryBudget uint64, fn func()) {
 	t.Helper()
+	measureMemoryWithinTotal(t, what, memoryBudget, memoryBudget, fn)
+}
+
+// measureMemoryWithinTotal is measureMemoryWithin with separate budgets for
+// peak heap growth and for total allocation.
+func measureMemoryWithinTotal(t *testing.T, what string, memoryBudget, totalBudget uint64, fn func()) {
+	t.Helper()
 	runtime.GC()
 	var before, after, sample runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -74,8 +81,8 @@ func measureMemoryWithin(t *testing.T, what string, memoryBudget uint64, fn func
 	// many-long-names shape goes from 56 MiB to 277 MiB in total while its
 	// peak heap stays at 38 MiB), so total allocation is only judged without
 	// it; peak heap growth, the bound that matters, is judged in every build.
-	if !raceEnabled && total > memoryBudget {
-		t.Errorf("%s allocated %d bytes in total, over the %d-byte budget: something is holding pack content in memory", what, total, memoryBudget)
+	if !raceEnabled && total > totalBudget {
+		t.Errorf("%s allocated %d bytes in total, over the %d-byte budget: something is holding pack content in memory", what, total, totalBudget)
 	}
 	if growth > memoryBudget {
 		t.Errorf("%s grew the heap by %d bytes at its peak, over the %d-byte budget", what, growth, memoryBudget)
@@ -170,7 +177,7 @@ func TestPackOperationsUseBoundedMemory(t *testing.T) {
 	var installed []pack.Installed
 	var lock *pack.LockFile
 	measureMemory(t, "client install", func() {
-		if installed, lock, err = installer().Install(context.Background(), specs(ref), nil, pack.InstallOptions{}); err != nil {
+		if installed, lock, err = installer(t).Install(context.Background(), specs(ref), nil, pack.InstallOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -180,7 +187,7 @@ func TestPackOperationsUseBoundedMemory(t *testing.T) {
 
 	// --frozen-lockfile on a warm cache: the entry is re-verified in full.
 	measureMemory(t, "frozen verify of the cache", func() {
-		if _, _, err := installer().Install(context.Background(), specs(ref), lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
+		if _, _, err := installer(t).Install(context.Background(), specs(ref), lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
 			t.Fatal(err)
 		}
 	})

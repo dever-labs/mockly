@@ -4,6 +4,7 @@ import { getWSMocks, createWSMock, updateWSMock, deleteWSMock } from '../api/cli
 import type { WebSocketMock } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { PackBadge } from '../components/PackBadge'
 
 const emptyMock = (): Omit<WebSocketMock, 'id'> => ({
   path: '/ws/example',
@@ -52,13 +53,19 @@ export function WebSocketPage() {
 
       <div className="space-y-2 mt-4">
         {mocks.map((m) => (
-          <div key={m.id} className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
+          <div key={`${m.source ?? ''}|${m.id}`} className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
             <div className="flex items-center gap-3 mb-2">
               <span className="text-xs font-bold text-green-400 font-mono">WS</span>
               <span className="font-mono text-sm text-zinc-300 flex-1">{m.path}</span>
               <span className="text-xs text-zinc-600 font-mono">{m.id}</span>
-              <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>Edit</Button>
-              <Button size="sm" variant="danger" onClick={() => remove.mutate(m.id)}>✕</Button>
+              {m.source ? (
+                <PackBadge source={m.source} />
+              ) : (
+                <>
+                  <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>Edit</Button>
+                  <Button size="sm" variant="danger" onClick={() => remove.mutate(m.id)}>✕</Button>
+                </>
+              )}
             </div>
             {m.on_connect?.send && (
               <div className="text-xs text-zinc-500 ml-10">

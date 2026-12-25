@@ -167,6 +167,8 @@ await server.clearCalls('get-orders')
 await server.clearAllCalls()
 ```
 
+These address the local config's mock with that id; see [Mocks from a pack](#mocks-from-a-pack) for a pack's mock.
+
 > `clearCalls`/`clearAllCalls` are for clearing call history mid-test without
 > touching mocks, scenarios, or state. If you want a full reset between tests,
 > `server.reset()` already clears recorded calls too — see [Reset and
@@ -186,6 +188,20 @@ console.log(updatedState['retry-count'])
 
 await server.deleteState('retry-count')
 ```
+
+#### Mocks from a pack
+
+A mock from a [mock pack](../packs/using-packs.md) is addressed by its id together with the pack's `host/namespace/name` (without a version), which the client sends as the [management API](../reference/management-api.md#call-verification-http)'s `?pack=`. Leave the pack out and the call addresses the local config's mock, as before; log entries carry `matched_source`, the pack the matched mock came from.
+
+```ts
+const pack = 'registry.example.com/acme/payments'
+const summary = await server.getCalls('get-orders', { pack })
+await server.waitForCalls('get-orders', 1, '5s', { pack })
+await server.clearCalls('get-orders', { pack })
+const logs = await server.getLogs('get-orders', { pack }) // logs[0].matched_source === pack
+```
+
+`@dever-labs/mockly-testcontainers` takes the same `{ pack }` option on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs` and `getLogsCount`.
 
 ### Logs
 

@@ -4,6 +4,7 @@ import { getGRPCMocks, createGRPCMock, updateGRPCMock, deleteGRPCMock } from '..
 import type { GRPCMock } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { PackBadge } from '../components/PackBadge'
 
 const emptyMock = (): Omit<GRPCMock, 'id'> => ({
   method: 'GetUser',
@@ -51,7 +52,7 @@ export function GRPCPage() {
 
       <div className="space-y-2 mt-4">
         {mocks.map((m) => (
-          <div key={m.id} className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
+          <div key={`${m.source ?? ''}|${m.id}`} className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3">
             <span className="text-xs font-bold text-orange-400 font-mono">gRPC</span>
             <span className="font-mono text-sm text-zinc-300 flex-1">{m.method}</span>
             {m.error && (
@@ -61,8 +62,14 @@ export function GRPCPage() {
             )}
             {m.delay && <span className="text-xs text-zinc-500">{m.delay}</span>}
             <span className="text-xs text-zinc-600 font-mono">{m.id}</span>
-            <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>Edit</Button>
-            <Button size="sm" variant="danger" onClick={() => remove.mutate(m.id)}>✕</Button>
+            {m.source ? (
+              <PackBadge source={m.source} />
+            ) : (
+              <>
+                <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>Edit</Button>
+                <Button size="sm" variant="danger" onClick={() => remove.mutate(m.id)}>✕</Button>
+              </>
+            )}
           </div>
         ))}
         {mocks.length === 0 && !isLoading && (

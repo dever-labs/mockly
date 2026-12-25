@@ -68,6 +68,7 @@ mockly:
 | **Spec-driven generation** | `mockly generate <spec>` turns an OpenAPI, AsyncAPI, or Protobuf spec into a ready-to-run config |
 | **Web UI + Management API** | Served from the binary itself — 60+ REST endpoints covering every protocol, scenario, fault, state, log, and webhook |
 | **Preset configs** | Drop-in YAML for Keycloak, Authelia, OAuth2, GitHub, Stripe, OpenAI, Slack, Twilio, SendGrid, Anthropic, Resend, PagerDuty, AWS S3, NTLM, Nets/Nexi |
+| **Mock packs** | Versioned, shareable bundles of mocks, pulled in by reference (`packs:` in `mockly.yaml`), pinned by digest in `mockly.lock`, served from a self-hostable registry |
 | **CI-friendly** | Zero dependencies, single binary, YAML config, Docker image |
 
 See the [full feature reference](getting-started/configuration.md) for details on every matcher and response option.
@@ -78,5 +79,6 @@ See the [full feature reference](getting-started/configuration.md) for details o
 - **Configuring mocks?** See [Configuration](getting-started/configuration.md) and pick your [protocol](protocols/index.md).
 - **Writing component tests?** See [Component Testing](testing/component-testing.md) and the [client libraries](clients/index.md).
 - **Need a ready-made mock set?** Browse the [preset configs](presets.md).
+- **Sharing mocks between teams?** See [Mock Packs](packs/index.md) and the [Pack Registry](registry/index.md).
 - **Driving failures on purpose?** See [Scenarios](testing/scenarios.md) and [Fault Injection](testing/fault-injection.md).
 - **Automating in CI?** See [CI Integration](ci-integration.md).

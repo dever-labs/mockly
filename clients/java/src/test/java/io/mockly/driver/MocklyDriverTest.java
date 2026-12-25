@@ -1,6 +1,7 @@
 package io.mockly.driver;
 
 import com.sun.net.httpserver.HttpServer;
+import io.mockly.driver.model.CallEntry;
 import io.mockly.driver.model.FaultConfig;
 import io.mockly.driver.model.Mock;
 import io.mockly.driver.model.MockRequest;
@@ -382,6 +383,107 @@ class MocklyDriverTest {
         ctor.setAccessible(true);
         // httpPort=8080 is unused by the HTTP-method tests; apiPort controls apiBase.
         return ctor.newInstance(dummyProcess, null, 8080, apiPort);
+    }
+
+    // ---------------------------------------------------------------------
+    // ?pack= on the helpers that address a mock by id
+    // ---------------------------------------------------------------------
+
+    private static final String PACK = "reg.example.com/acme/pay";
+    private static final String PACK_Q = "pack=reg.example.com%2Facme%2Fpay";
+
+    @Test
+    void packOverloadsSendPackQueryOnlyWhenGiven() throws Exception {
+        List<Map<String, String>> captured = new ArrayList<>();
+        String summary = obj(js("mock_id", "m1"), jn("count", 1), jo("calls", arr()));
+        HttpServer fakeServer = startFakeJsonServer(new FakeServerResponse(200, summary), captured);
+        try {
+            MocklyServer server = createTestServer(fakeServer.getAddress().getPort());
+            server.getCalls("m1", PACK);
+            server.getCalls("m1");
+            server.getCalls("m1", null);
+            server.clearCalls("m1", PACK);
+            server.clearCalls("m1");
+            server.waitForCalls("m1", 1, Duration.ofSeconds(1), PACK);
+            server.waitForCalls("m1", 1, Duration.ofSeconds(1));
+            List<String> got = new ArrayList<>();
+            for (Map<String, String> r : captured) {
+                got.add(r.get("method") + " " + r.get("pathAndQuery"));
+            }
+            assertEquals(List.of(
+                    "GET /api/calls/http/m1?" + PACK_Q,
+                    "GET /api/calls/http/m1",
+                    "GET /api/calls/http/m1",
+                    "DELETE /api/calls/http/m1?" + PACK_Q,
+                    "DELETE /api/calls/http/m1",
+                    "POST /api/calls/http/m1/wait?" + PACK_Q,
+                    "POST /api/calls/http/m1/wait"), got);
+        } finally {
+            fakeServer.stop(0);
+        }
+    }
+
+    @Test
+    void logOverloadsSendPackAndParseMatchedSource() throws Exception {
+        List<Map<String, String>> captured = new ArrayList<>();
+        String entry = obj(js("id", "c1"), js("timestamp", "t"), js("protocol", "http"), js("path", "/x"),
+                jn("duration_ms", 1), js("matched_id", "m1"), js("matched_source", PACK));
+        HttpServer fakeServer = startFakeJsonServer(new FakeServerResponse(200, arr(entry)), captured);
+        try {
+            MocklyServer server = createTestServer(fakeServer.getAddress().getPort());
+            List<CallEntry> logs = server.getLogs("m1", PACK);
+            server.getLogs("m1");
+            assertEquals(PACK, logs.get(0).getMatchedSource());
+            assertEquals("m1", logs.get(0).getMatchedId());
+            assertEquals("/api/logs?matched_id=m1&" + PACK_Q, captured.get(0).get("pathAndQuery"));
+            assertEquals("/api/logs?matched_id=m1", captured.get(1).get("pathAndQuery"));
+        } finally {
+            fakeServer.stop(0);
+        }
+        captured.clear();
+        fakeServer = startFakeJsonServer(new FakeServerResponse(200, obj(jn("count", 2))), captured);
+        try {
+            MocklyServer server = createTestServer(fakeServer.getAddress().getPort());
+            assertEquals(2, server.getLogsCount("m1", PACK));
+            assertEquals("/api/logs/count?matched_id=m1&" + PACK_Q, captured.get(0).get("pathAndQuery"));
+        } finally {
+            fakeServer.stop(0);
+        }
+    }
+
+    @Test
+    void responsesWithFieldsThisClientDoesNotModelStillParse() throws Exception {
+        // effective_path/source (GET /api/mocks/http) and near_misses (logs),
+        // put first so that a lookup by key cannot stop at them.
+        String mock = obj(
+                js("effective_path", "/svc/ping"),
+                js("source", "reg.example.com/acme/pay"),
+                jo("future", obj(js("id", "nested"), js("path", "/nested"), jn("status", 999))),
+                js("id", "m1"),
+                jo("request", obj(js("method", "GET"), js("path", "/ping"))),
+                jo("response", obj(jn("status", 201), js("body", "ok"))));
+        List<Map<String, String>> captured = new ArrayList<>();
+        HttpServer fakeServer = startFakeJsonServer(new FakeServerResponse(200, arr(mock)), captured);
+        try {
+            List<Mock> mocks = createTestServer(fakeServer.getAddress().getPort()).listMocks();
+            assertEquals("m1", mocks.get(0).getId());
+            assertEquals("/ping", mocks.get(0).getRequest().getPath());
+            assertEquals(201, mocks.get(0).getResponse().getStatus());
+        } finally {
+            fakeServer.stop(0);
+        }
+        String entry = obj(jo("near_misses", arr(obj(js("mock_id", "m2"), js("reason", "path")))),
+                js("id", "c1"), js("timestamp", "t"), js("protocol", "http"), js("path", "/x"),
+                jn("duration_ms", 1), js("matched_id", "m1"));
+        captured.clear();
+        fakeServer = startFakeJsonServer(new FakeServerResponse(200, arr(entry)), captured);
+        try {
+            List<CallEntry> logs = createTestServer(fakeServer.getAddress().getPort()).getLogs();
+            assertEquals("c1", logs.get(0).getId());
+            assertEquals("m1", logs.get(0).getMatchedId());
+        } finally {
+            fakeServer.stop(0);
+        }
     }
 
     /** Starts a single-handler HttpServer that always responds with the given status. */
@@ -799,7 +901,7 @@ class MocklyDriverTest {
         HttpServer fakeServer = startFakeJsonServer(new FakeServerResponse(200, arr(sampleCallEntryJson())), captured);
         try {
             MocklyServer server = createTestServer(fakeServer.getAddress().getPort());
-            List<io.mockly.driver.model.CallEntry> logs = server.getLogs("m1");
+            List<CallEntry> logs = server.getLogs("m1");
             assertEquals("GET", captured.get(0).get("method"));
             assertEquals("/api/logs?matched_id=m1", captured.get(0).get("pathAndQuery"));
             assertEquals("m1", logs.get(0).getMatchedId());

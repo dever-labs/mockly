@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
@@ -130,7 +131,7 @@ func (s *Server) handleConn(conn net.Conn) {
 					time.Sleep(mock.Delay.Duration)
 				}
 				_, _ = conn.Write(buildLDAPMessage(msgID, 0x64, searchEntryContent(baseDN, mock.Attributes)))
-				s.log.Log(logger.Entry{Protocol: "ldap", Method: "SEARCH", Path: baseDN, Status: 0, Body: filterRaw, MatchedID: mock.ID})
+				s.log.Log(logger.Entry{Protocol: "ldap", Method: "SEARCH", Path: baseDN, Status: 0, Body: filterRaw, MatchedID: mock.ID, MatchedSource: mock.Source})
 			}
 			_, _ = conn.Write(buildLDAPMessage(msgID, 0x65, searchDoneContent(0x00, "")))
 		case 0x70:
@@ -250,7 +251,7 @@ func (s *Server) matchMocks(baseDN, filterRaw string, allowedMockIDs []string) [
 	matched := make([]config.LDAPMock, 0)
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

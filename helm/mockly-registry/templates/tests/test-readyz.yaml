@@ -1,0 +1,51 @@
+{{- if .Values.tests.enabled }}
+# `helm test`: the registry answers /readyz with a 200 through its Service, so
+# it is reachable and can serve reads (its storage directory can be read). A 200
+# does not mean publishes are accepted: the JSON body's "status" is "degraded"
+# while the volume is full or read-only.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "mockly-registry.fullname" . }}-test-readyz
+  labels:
+    {{- include "mockly-registry.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: curl
+      image: {{ include "mockly-registry.helperImage" .Values.tests.image | quote }}
+      imagePullPolicy: IfNotPresent
+      command:
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - --retry
+        - "5"
+        - --retry-connrefused
+        - --max-time
+        - "10"
+        - http://{{ include "mockly-registry.fullname" . }}:{{ .Values.service.port }}{{ .Values.probes.readiness.path }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        {{- toYaml .Values.tests.resources | nindent 8 }}
+{{- end }}

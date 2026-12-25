@@ -82,4 +82,36 @@ public interface IMocklyServer
 
     /// <summary>Blocks until the mock with <paramref name="mockId"/> has been called at least <paramref name="count"/> times, or until <paramref name="timeout"/> expires.</summary>
     Task<CallSummary> WaitForCallsAsync(string mockId, int count = 1, TimeSpan? timeout = null);
+
+    // -----------------------------------------------------------------------
+    // Mock packs: the overloads below take the pack (host/namespace/name,
+    // without a version) whose mock the id names, sent as ?pack=. A null or
+    // empty pack addresses the local mock. Their default implementations
+    // serve only the local mock, so that an existing implementation of this
+    // interface keeps compiling; MocklyServer and MocklyContainer override
+    // them.
+    // -----------------------------------------------------------------------
+
+    /// <summary>Returns recent request log entries that matched the mock with <paramref name="matchedId"/> in <paramref name="pack"/>.</summary>
+    Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, string? pack)
+        => string.IsNullOrEmpty(pack) ? GetLogsAsync(matchedId) : throw PackNotSupported();
+
+    /// <summary>Returns the number of logged requests that matched the mock with <paramref name="matchedId"/> in <paramref name="pack"/>.</summary>
+    Task<int> GetLogsCountAsync(string? matchedId, string? pack)
+        => string.IsNullOrEmpty(pack) ? GetLogsCountAsync(matchedId) : throw PackNotSupported();
+
+    /// <summary>Returns the call history for the mock with <paramref name="mockId"/> in <paramref name="pack"/>.</summary>
+    Task<CallSummary> GetCallsAsync(string mockId, string? pack)
+        => string.IsNullOrEmpty(pack) ? GetCallsAsync(mockId) : throw PackNotSupported();
+
+    /// <summary>Clears the call history for the mock with <paramref name="mockId"/> in <paramref name="pack"/>.</summary>
+    Task ClearCallsAsync(string mockId, string? pack)
+        => string.IsNullOrEmpty(pack) ? ClearCallsAsync(mockId) : throw PackNotSupported();
+
+    /// <summary>Blocks until the mock with <paramref name="mockId"/> in <paramref name="pack"/> has been called at least <paramref name="count"/> times, or until <paramref name="timeout"/> expires.</summary>
+    Task<CallSummary> WaitForCallsAsync(string mockId, int count, TimeSpan? timeout, string? pack)
+        => string.IsNullOrEmpty(pack) ? WaitForCallsAsync(mockId, count, timeout) : throw PackNotSupported();
+
+    private static NotSupportedException PackNotSupported()
+        => new("this IMocklyServer implementation does not address a mock pack's mocks (?pack=)");
 }

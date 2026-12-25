@@ -85,21 +85,76 @@ defmodule Mockly.Testcontainers.Client do
 
   # --- Logs & calls --------------------------------------------------------
 
-  @spec get_logs(base_url(), String.t() | nil) :: {:ok, [map()]} | {:error, term()}
-  def get_logs(base_url, matched_id \\ nil),
-    do: get(base_url, with_optional_matched_id("/api/logs", matched_id))
+  @typedoc """
+  Options for a function that addresses a mock by id. `:pack` names the mock
+  pack (`"host/namespace/name"`, without a version) whose mock the id is,
+  sent as the management API's `?pack=`; left out (or `nil`), the local
+  config's mock.
+  """
+  @type pack_opts :: [pack: String.t() | nil]
+
+  @doc """
+  Returns the request log, optionally only the entries that matched the mock
+  `matched_id` (with `pack: "host/namespace/name"`, that mock pack's mock).
+  Each entry is a map of the wire format; `"matched_source"` is the pack the
+  matched mock came from, absent for a local mock.
+
+  The options may come second, without a `matched_id`:
+  `get_logs(base_url, pack: pack)` is `get_logs(base_url, nil, pack: pack)`.
+  """
+  @spec get_logs(base_url(), String.t() | pack_opts() | nil, pack_opts()) ::
+          {:ok, [map()]} | {:error, term()}
+  def get_logs(base_url, matched_id \\ nil, opts \\ [])
+
+  def get_logs(base_url, opts, []) when is_list(opts), do: get_logs(base_url, nil, opts)
+
+  def get_logs(base_url, matched_id, opts),
+    do: get(base_url, with_query("/api/logs", matched_id: matched_id, pack: opts[:pack]))
+
+  @doc """
+  Returns how many request-log entries there are, optionally only those that
+  matched the mock `matched_id` (with `pack:`, that mock pack's mock). Takes
+  its arguments as `get_logs/3` does.
+  """
+  @spec get_logs_count(base_url(), String.t() | pack_opts() | nil, pack_opts()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def get_logs_count(base_url, matched_id \\ nil, opts \\ [])
+
+  def get_logs_count(base_url, opts, []) when is_list(opts),
+    do: get_logs_count(base_url, nil, opts)
+
+  def get_logs_count(base_url, matched_id, opts) do
+    case get(base_url, with_query("/api/logs/count", matched_id: matched_id, pack: opts[:pack])) do
+      {:ok, %{"count" => count}} -> {:ok, count}
+      {:ok, other} -> {:error, {:unexpected_body, other}}
+      error -> error
+    end
+  end
 
   @spec clear_logs(base_url()) :: :ok | {:error, term()}
   def clear_logs(base_url), do: delete(base_url, "/api/logs") |> as_ok()
 
-  @spec get_calls(base_url(), String.t()) :: {:ok, map()} | {:error, term()}
-  def get_calls(base_url, mock_id), do: get(base_url, "/api/calls/http/#{URI.encode(mock_id)}")
+  @doc "Returns the recorded calls of the mock `mock_id` (with `pack:`, that mock pack's mock)."
+  @spec get_calls(base_url(), String.t(), pack_opts()) :: {:ok, map()} | {:error, term()}
+  def get_calls(base_url, mock_id, opts \\ []),
+    do: get(base_url, with_query("/api/calls/http/#{URI.encode(mock_id)}", pack: opts[:pack]))
 
-  @spec clear_calls(base_url(), String.t()) :: :ok | {:error, term()}
-  def clear_calls(base_url, mock_id),
-    do: delete(base_url, "/api/calls/http/#{URI.encode(mock_id)}") |> as_ok()
+  @doc "Clears the recorded calls of the mock `mock_id` (with `pack:`, that mock pack's mock)."
+  @spec clear_calls(base_url(), String.t(), pack_opts()) :: :ok | {:error, term()}
+  def clear_calls(base_url, mock_id, opts \\ []),
+    do:
+      delete(base_url, with_query("/api/calls/http/#{URI.encode(mock_id)}", pack: opts[:pack]))
+      |> as_ok()
 
-  @spec wait_for_calls(base_url(), String.t(), count: integer(), timeout_seconds: integer()) ::
+  @doc """
+  Waits until the mock `mock_id` (with `pack:`, that mock pack's mock) has
+  been called at least `count:` times, or `timeout_seconds:` pass.
+  """
+  @spec wait_for_calls(base_url(), String.t(),
+          count: integer(),
+          timeout_seconds: integer(),
+          pack: String.t() | nil
+        ) ::
           {:ok, map()} | {:error, term()}
   def wait_for_calls(base_url, mock_id, opts \\ []) do
     body = %{
@@ -107,7 +162,11 @@ defmodule Mockly.Testcontainers.Client do
       "timeout" => "#{Keyword.get(opts, :timeout_seconds, 10)}s"
     }
 
-    post(base_url, "/api/calls/http/#{URI.encode(mock_id)}/wait", body)
+    post(
+      base_url,
+      with_query("/api/calls/http/#{URI.encode(mock_id)}/wait", pack: opts[:pack]),
+      body
+    )
   end
 
   # --- Internal request helpers --------------------------------------------
@@ -163,8 +222,11 @@ defmodule Mockly.Testcontainers.Client do
   defp as_ok({:ok, _body}), do: :ok
   defp as_ok({:error, _} = error), do: error
 
-  defp with_optional_matched_id(path, nil), do: path
-
-  defp with_optional_matched_id(path, matched_id),
-    do: "#{path}?matched_id=#{URI.encode(matched_id)}"
+  # Appends the set (non-nil, non-empty) params to path, URL-encoded.
+  defp with_query(path, params) do
+    case Enum.reject(params, fn {_name, value} -> value in [nil, ""] end) do
+      [] -> path
+      set -> path <> "?" <> URI.encode_query(set, :rfc3986)
+    end
+  end
 end

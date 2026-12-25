@@ -169,6 +169,20 @@ echo $updatedState['retry-count'];
 $server->deleteState('retry-count');
 ```
 
+#### Mocks from a pack
+
+A mock from a [mock pack](../packs/using-packs.md) is addressed by its id together with the pack's `host/namespace/name` (without a version), which the client sends as the [management API](../reference/management-api.md#call-verification-http)'s `?pack=`. Leave the pack out and the call addresses the local config's mock, as before; log entries carry `matched_source`, the pack the matched mock came from.
+
+```php
+$pack = 'registry.example.com/acme/payments';
+$summary = $server->getCalls('get-orders', $pack);
+$server->waitForCalls('get-orders', pack: $pack);
+$server->clearCalls('get-orders', $pack);
+$logs = $server->getLogs('get-orders', $pack); // $logs[0]->matchedSource
+```
+
+The trailing `?string $pack = null` is on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs` and `getLogsCount`, in both `mockly-driver` and `mockly-testcontainers`.
+
 ### Logs
 
 ```php

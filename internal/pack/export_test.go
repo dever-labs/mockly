@@ -3,10 +3,15 @@ package pack
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 )
+
+// Unexported helpers the external tests exercise directly.
+var ProtocolShapeError = protocolShapeError
 
 // ReadArchiveWithLimits is ReadArchive with test-sized limits, so the size and
 // entry-count bounds can be exercised without building a 256 MiB archive.
@@ -42,6 +47,15 @@ func StubInPlaceWrite(write func(f *os.File, data []byte) (int, error)) (restore
 	w := inPlaceWrite
 	inPlaceWrite = write
 	return func() { inPlaceWrite = w }
+}
+
+// StubTempWrite replaces the write of the atomic route's temp file and
+// returns a function restoring it, so a test can make it fail with any
+// errno.
+func StubTempWrite(write func(f *os.File, data []byte) (int, error)) (restore func()) {
+	w := tempWrite
+	tempWrite = write
+	return func() { tempWrite = w }
 }
 
 // StubOwnership replaces how file owners are read, who the current user is
@@ -122,6 +136,33 @@ func readArchive(tarball []byte, limits archiveLimits) (*Archive, error) {
 	return &Archive{Manifest: info.Manifest, Info: info.Info, Files: files, Checksums: info.Checksums}, nil
 }
 
+// PathsOverlap reports whether the merge treats two HTTP mock paths — each a
+// path prefix, a path pattern and a path_regex, as on config.HTTPRequest — as
+// able to answer the same request, with the example it would name.
+func PathsOverlap(aPrefix, aPattern, aRegex, bPrefix, bPattern, bRegex string) (bool, string) {
+	return pathClaim("http", 1, "a", aPrefix, aPattern, aRegex).overlap(pathClaim("http", 1, "b", bPrefix, bPattern, bRegex))
+}
+
+// SetMaxBuiltTarballBytes lowers the tarball size limit Build enforces and
+// returns a function restoring it, so the limit can be hit without building
+// a 64 MiB pack.
+func SetMaxBuiltTarballBytes(n int64) (restore func()) {
+	old := maxBuiltTarballBytes
+	maxBuiltTarballBytes = n
+	return func() { maxBuiltTarballBytes = old }
+}
+
+// SetCredentialHelperTimeout changes the cap on one credential-helper run
+// and returns a function restoring it.
+func SetCredentialHelperTimeout(d time.Duration) (restore func()) {
+	old := credentialHelperTimeout
+	credentialHelperTimeout = d
+	return func() { credentialHelperTimeout = old }
+}
+
+// CredentialHelperTimeout is the cap on one credential-helper run.
+func CredentialHelperTimeout() time.Duration { return credentialHelperTimeout }
+
 // The strict readers of the three JSON documents, and the limits they apply.
 var (
 	ParseManifest = parseManifest
@@ -174,6 +215,30 @@ func SetChecksumsHook(hook func()) (restore func()) {
 	return func() { checksumsHook = nil }
 }
 
+// SetOpenSourceHook installs a function Build calls with each source file's
+// bundled name just before it opens the file to stage it, and returns a
+// function removing it.
+func SetOpenSourceHook(hook func(name string)) (restore func()) {
+	openSourceHook = hook
+	return func() { openSourceHook = nil }
+}
+
+// SetOpenedSourceHook installs a function Build calls with each source
+// file's bundled name once it has opened the file, before it checks the
+// file is still the one it resolved, and returns a function removing it.
+func SetOpenedSourceHook(hook func(name string)) (restore func()) {
+	openedSourceHook = hook
+	return func() { openedSourceHook = nil }
+}
+
+// SetStagedHook installs a function Build calls once its staged copies of
+// the source files are checked and loaded, and returns a function removing
+// it.
+func SetStagedHook(hook func()) (restore func()) {
+	stagedHook = hook
+	return func() { stagedHook = nil }
+}
+
 // SetLayoutHook installs a function a Layout store calls at named points
 // (see layoutHook) and returns a function removing it.
 func SetLayoutHook(hook func(point, path string)) (restore func()) {
@@ -197,6 +262,23 @@ const PackLockName = packLockName
 func SetSnapshotHook(hook func(tarballPath string)) (restore func()) {
 	snapshotHook = hook
 	return func() { snapshotHook = nil }
+}
+
+// StubSnapshotLockRemoval makes deleting a snapshot lock file fail, as it
+// does on Windows, while this process still has that file open (holds its
+// lock), and returns a function restoring the real removal.
+func StubSnapshotLockRemoval() (restore func()) {
+	removeLockFile = func(path string) error {
+		key := filepath.Clean(path)
+		if abs, err := filepath.Abs(path); err == nil {
+			key = abs
+		}
+		if _, open := heldLocks.Load(key); open {
+			return &os.PathError{Op: "remove", Path: path, Err: errors.New("the process cannot access the file because it is being used by another process")}
+		}
+		return os.Remove(path)
+	}
+	return func() { removeLockFile = os.Remove }
 }
 
 // PackLockPath is the lock file serialising the stores of one digest.

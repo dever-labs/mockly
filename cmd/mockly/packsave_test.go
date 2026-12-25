@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -46,7 +47,7 @@ func TestSavePackRefLeavesNoTempFiles(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("directory holds %d entries after an atomic save, want 1", len(entries))
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o, want the original 600", fi.Mode().Perm())
 	}
 }

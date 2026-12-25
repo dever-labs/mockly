@@ -305,3 +305,28 @@ fn wait_for_calls() {
         .expect("wait_for_calls failed");
     assert!(calls.count >= 1, "expected at least one recorded call");
 }
+
+#[test]
+#[ignore = "requires Docker"]
+fn in_pack_helpers_reach_the_server() {
+    // No pack is loaded, so every helper given a pack is refused naming it:
+    // proof that ?pack= arrives decoded as the pack's host/namespace/name.
+    let c = start_container();
+    let pack = Some("reg.example.com/acme/pay");
+    let want = r#"no pack \"reg.example.com/acme/pay\" is loaded"#;
+    let errors = [
+        c.get_calls_in_pack(pack, "m1").unwrap_err().to_string(),
+        c.clear_calls_in_pack(pack, "m1").unwrap_err().to_string(),
+        c.wait_for_calls_in_pack(pack, "m1", 0, Duration::from_secs(1))
+            .unwrap_err()
+            .to_string(),
+        c.get_logs_in_pack(pack, Some("m1")).unwrap_err().to_string(),
+        c.get_logs_count_in_pack(pack, Some("m1"))
+            .unwrap_err()
+            .to_string(),
+    ];
+    for err in errors {
+        assert!(err.contains(want), "{err}");
+    }
+    assert!(c.get_logs_in_pack(None, Some("m1")).is_ok());
+}

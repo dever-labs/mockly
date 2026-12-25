@@ -2,6 +2,8 @@ from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from mockly_testcontainers import MocklyContainer
 from mockly_testcontainers._types import (
     ActiveScenariosResponse,
@@ -453,3 +455,55 @@ def test_patch_mock_serializes_patch_body():
         {"status": 201},
         expected=(200,),
     )
+
+
+_PACK = "reg.example.com/acme/pay"
+_PACK_Q = "pack=reg.example.com%2Facme%2Fpay"
+
+
+@pytest.mark.parametrize(
+    "call, body, method, with_pack, bare",
+    [
+        (lambda c, **kw: c.get_calls("m1", **kw), b'{"mock_id":"m1","count":0,"calls":[]}',
+         "GET", f"/api/calls/http/m1?{_PACK_Q}", "/api/calls/http/m1"),
+        (lambda c, **kw: c.clear_calls("m1", **kw), b"",
+         "DELETE", f"/api/calls/http/m1?{_PACK_Q}", "/api/calls/http/m1"),
+        (lambda c, **kw: c.wait_for_calls("m1", 1, 1, **kw), b'{"mock_id":"m1","count":1,"calls":[]}',
+         "POST", f"/api/calls/http/m1/wait?{_PACK_Q}", "/api/calls/http/m1/wait"),
+        (lambda c, **kw: c.get_logs("m1", **kw), b"[]",
+         "GET", f"/api/logs?matched_id=m1&{_PACK_Q}", "/api/logs?matched_id=m1"),
+        (lambda c, **kw: c.get_logs_count("m1", **kw), b'{"count":0}',
+         "GET", f"/api/logs/count?matched_id=m1&{_PACK_Q}", "/api/logs/count?matched_id=m1"),
+    ],
+    ids=["get_calls", "clear_calls", "wait_for_calls", "get_logs", "get_logs_count"],
+)
+def test_pack_is_sent_only_when_given(call, body, method, with_pack, bare):
+    container = MocklyContainer()
+    container._request = MagicMock(return_value=body)
+
+    call(container, pack=_PACK)
+    call(container)
+
+    paths = [(c.args[0], c.args[1]) for c in container._request.call_args_list]
+    assert paths == [(method, with_pack), (method, bare)]
+
+
+def test_get_logs_parses_matched_source():
+    container = MocklyContainer()
+    container._request = MagicMock(return_value=b'[{"matched_id":"m1","matched_source":"reg.example.com/acme/pay"}]')
+
+    logs = container.get_logs("m1", pack=_PACK)
+
+    assert logs[0].matched_source == _PACK
+
+
+# A newer server adds fields (effective_path and source on a mock,
+# near_misses on a log entry, and more later): parsing must ignore them.
+def test_responses_with_unknown_fields_parse():
+    container = MocklyContainer()
+    container._request = MagicMock(return_value=b'[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]')
+    [mock] = container.list_mocks()
+    assert (mock.id, mock.request.path, mock.response.status) == ("m1", "/ping", 201)
+    container._request = MagicMock(return_value=b'[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]')
+    [entry] = container.get_logs()
+    assert (entry.id, entry.matched_id) == ("c1", "m1")

@@ -17,4 +17,10 @@ public record CallEntry(
     [JsonPropertyName("body")]        public string?                     Body       { get; init; }
     [JsonPropertyName("matched_id")]  public string?                     MatchedId  { get; init; }
     [JsonPropertyName("path_params")] public Dictionary<string, string>? PathParams { get; init; }
+
+    /// <summary>
+    /// The mock pack (<c>host/namespace/name</c>) the matched mock came from;
+    /// <see langword="null"/> for a local mock or an unmatched request.
+    /// </summary>
+    [JsonPropertyName("matched_source")] public string? MatchedSource { get; init; }
 }

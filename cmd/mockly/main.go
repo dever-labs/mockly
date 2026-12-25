@@ -53,8 +53,22 @@ func run(args []string, stderr io.Writer) int {
 	if errors.As(err, &usage) {
 		fmt.Fprintf(stderr, "\n%s", usage.cmd.UsageString())
 	}
+	var coded *exitCodeError
+	if errors.As(err, &coded) {
+		return coded.code
+	}
 	return 1
 }
+
+// exitCodeError is a failure that exits with a particular code instead of 1,
+// for commands whose callers tell kinds of failure apart by it.
+type exitCodeError struct {
+	code int
+	err  error
+}
+
+func (e *exitCodeError) Error() string { return e.err.Error() }
+func (e *exitCodeError) Unwrap() error { return e.err }
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{

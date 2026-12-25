@@ -5,7 +5,7 @@
 # go:embed at build time) rather than building from source. For a
 # from-source build (local dev, the testcontainers CI job), use the
 # repo-root Dockerfile instead.
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates \
     && addgroup -S mockly && adduser -S -G mockly -h /config mockly
 

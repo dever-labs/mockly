@@ -450,12 +450,14 @@ func (s *Server) remoteAddr(r *http.Request) string {
 			parts := strings.Split(values[len(values)-1], ",")
 			// Only an address is taken from the header: anything else in
 			// it (a token pasted into the wrong header, log-forging text)
-			// never reaches the log, and the peer is logged instead.
+			// never reaches the log, and the peer is logged instead. An IPv6
+			// zone ("fe80::1%eth0") is free text that parses as part of an
+			// address, so an address with one is refused the same way.
 			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-				if addr, err := netip.ParseAddr(strings.Trim(last, "[]")); err == nil {
+				if addr, err := netip.ParseAddr(strings.Trim(last, "[]")); err == nil && addr.Zone() == "" {
 					return addr.String()
 				}
-				if ap, err := netip.ParseAddrPort(last); err == nil {
+				if ap, err := netip.ParseAddrPort(last); err == nil && ap.Addr().Zone() == "" {
 					return ap.Addr().String()
 				}
 			}

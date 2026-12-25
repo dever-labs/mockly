@@ -359,7 +359,12 @@ func TestAccessLogTakesOnlyAnAddressFromXForwardedFor(t *testing.T) {
 	const secret = "mkr-secret-in-the-wrong-header"
 	s.do(http.MethodGet, "/v1/search", nil, map[string]string{"X-Forwarded-For": "Bearer " + secret, "Authorization": "Bearer " + adminToken})
 	s.do(http.MethodGet, "/v1/packs/a/b/index.json", nil, map[string]string{"X-Forwarded-For": "[2001:db8::1]:443"})
-	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), adminToken) {
+	// An IPv6 zone is free text that parses as part of an address, bare or
+	// with a port: the address is refused, and the peer is logged.
+	const zoneSecret = "mkr-secret-in-a-zone"
+	s.do(http.MethodGet, "/v1/search?zone=bare", nil, map[string]string{"X-Forwarded-For": "fe80::1%Bearer " + zoneSecret})
+	s.do(http.MethodGet, "/v1/search?zone=port", nil, map[string]string{"X-Forwarded-For": "[fe80::1%" + zoneSecret + "]:443"})
+	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), adminToken) || strings.Contains(logs.String(), zoneSecret) {
 		t.Fatalf("a header value reached the log:\n%s", logs.String())
 	}
 	seen := 0
@@ -368,7 +373,7 @@ func TestAccessLogTakesOnlyAnAddressFromXForwardedFor(t *testing.T) {
 		case "/v1/search":
 			seen++
 			if e["remote"] != "127.0.0.1" {
-				t.Errorf("remote = %v, want the peer for a non-address X-Forwarded-For", e["remote"])
+				t.Errorf("remote = %v (query %v), want the peer for a non-address X-Forwarded-For", e["remote"], e["query"])
 			}
 		case "/v1/packs/a/b/index.json":
 			seen++
@@ -377,8 +382,8 @@ func TestAccessLogTakesOnlyAnAddressFromXForwardedFor(t *testing.T) {
 			}
 		}
 	}
-	if seen != 2 {
-		t.Fatalf("saw %d of 2 request lines:\n%s", seen, logs.String())
+	if seen != 4 {
+		t.Fatalf("saw %d of 4 request lines:\n%s", seen, logs.String())
 	}
 }
 

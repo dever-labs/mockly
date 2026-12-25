@@ -223,6 +223,14 @@ func SetOpenSourceHook(hook func(name string)) (restore func()) {
 	return func() { openSourceHook = nil }
 }
 
+// SetOpenedSourceHook installs a function Build calls with each source
+// file's bundled name once it has opened the file, before it checks the
+// file is still the one it resolved, and returns a function removing it.
+func SetOpenedSourceHook(hook func(name string)) (restore func()) {
+	openedSourceHook = hook
+	return func() { openedSourceHook = nil }
+}
+
 // SetStagedHook installs a function Build calls once its staged copies of
 // the source files are checked and loaded, and returns a function removing
 // it.

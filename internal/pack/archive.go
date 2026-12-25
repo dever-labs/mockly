@@ -377,6 +377,9 @@ func copyHashed(src *sourceTree, file sourceFile, dst string) (fileSum, error) {
 		return fileSum{}, err
 	}
 	defer in.Close() //nolint:errcheck // read-only
+	if openedSourceHook != nil {
+		openedSourceHook(file.name)
+	}
 	if err := stillTheResolvedFile(src, file, in); err != nil {
 		return fileSum{}, err
 	}
@@ -458,6 +461,11 @@ var checksumsHook func()
 // file just before Build opens it to stage it (after it was resolved). Tests
 // use it to swap a directory for a symbolic link in that window.
 var openSourceHook func(name string)
+
+// openedSourceHook, if set, is called with the bundled name of each source
+// file once Build has opened it, before it checks that what it opened is
+// still the resolved file. Tests use it to replace the file in that window.
+var openedSourceHook func(name string)
 
 // stagedHook, if set, is called once the staged copies have been checked
 // and loaded, before anything is written from them. Tests use it to change

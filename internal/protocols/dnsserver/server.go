@@ -101,7 +101,7 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 			time.Sleep(mock.Delay.Duration)
 		}
 		resp.Answer = append(resp.Answer, buildRRs(q.Name, q.Qtype, mock)...)
-		s.log.Log(logger.Entry{Protocol: "dns", Method: "QUERY", Path: normalizeDNSName(q.Name), Status: 0, Body: dns.TypeToString[q.Qtype], MatchedID: mock.ID})
+		s.log.Log(logger.Entry{Protocol: "dns", Method: "QUERY", Path: normalizeDNSName(q.Name), Status: 0, Body: dns.TypeToString[q.Qtype], MatchedID: mock.ID, MatchedSource: mock.Source})
 	}
 
 	if fault != nil && s.scenarios.RollFault(fault.ErrorRate) {

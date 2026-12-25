@@ -129,12 +129,13 @@ func (s *Server) handleConn(conn net.Conn) {
 		_, _ = conn.Write(resp)
 
 		s.log.Log(logger.Entry{
-			Protocol:  "tcp",
-			Method:    "RECV",
-			Path:      fmt.Sprintf(":%d", s.cfg.Port),
-			Status:    0,
-			Body:      string(data),
-			MatchedID: mock.ID,
+			Protocol:      "tcp",
+			Method:        "RECV",
+			Path:          fmt.Sprintf(":%d", s.cfg.Port),
+			Status:        0,
+			Body:          string(data),
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
 		})
 
 		if mock.Close {

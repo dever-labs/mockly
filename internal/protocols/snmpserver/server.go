@@ -32,8 +32,8 @@ type Server struct {
 	traps  []config.SNMPTrap
 	values sync.Map // OID → current value (for SET support)
 
-	engineID  string    // stable SNMPv3 engine ID for this Server instance
-	startedAt time.Time // used to derive the SNMPv3 engineTime counter
+	engineID  string        // stable SNMPv3 engine ID for this Server instance
+	startedAt time.Time     // used to derive the SNMPv3 engineTime counter
 	restart   chan struct{} // closed to signal a restart is needed
 
 	ready     chan struct{} // closed once the UDP port is bound and accepting packets
@@ -302,10 +302,11 @@ func (s *Server) buildOIDs(mocks []config.SNMPMock) []*pduItem {
 				raw, _ := s.values.Load(mock.OID)
 				wrapped, err := wrapValue(asn1Type, raw)
 				s.log.Log(logger.Entry{
-					Protocol:  "snmp",
-					Method:    "GET",
-					Path:      mock.OID,
-					MatchedID: mock.ID,
+					Protocol:      "snmp",
+					Method:        "GET",
+					Path:          mock.OID,
+					MatchedID:     mock.ID,
+					MatchedSource: mock.Source,
 				})
 				return wrapped, err
 			},
@@ -323,10 +324,11 @@ func (s *Server) buildOIDs(mocks []config.SNMPMock) []*pduItem {
 				}
 				s.values.Store(mock.OID, value)
 				s.log.Log(logger.Entry{
-					Protocol:  "snmp",
-					Method:    "SET",
-					Path:      mock.OID,
-					MatchedID: mock.ID,
+					Protocol:      "snmp",
+					Method:        "SET",
+					Path:          mock.OID,
+					MatchedID:     mock.ID,
+					MatchedSource: mock.Source,
 				})
 				return nil
 			},
@@ -454,10 +456,11 @@ func (s *Server) sendTrap(trap *config.SNMPTrap) error {
 	}
 
 	s.log.Log(logger.Entry{
-		Protocol:  "snmp",
-		Method:    "TRAP",
-		Path:      trap.OID,
-		MatchedID: trap.ID,
+		Protocol:      "snmp",
+		Method:        "TRAP",
+		Path:          trap.OID,
+		MatchedID:     trap.ID,
+		MatchedSource: trap.Source,
 	})
 	return nil
 }

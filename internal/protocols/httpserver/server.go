@@ -206,7 +206,6 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 }
 
-
 // listenerLabel renders a listener name for error messages: the default
 // listener (name "") is labeled "default" instead of an empty string.
 func listenerLabel(name string) string {
@@ -672,14 +671,15 @@ func (s *Server) recordAndServe(w http.ResponseWriter, r *http.Request, listener
 	_, _ = w.Write(respBody)
 
 	s.log.Log(logger.Entry{
-		Protocol:  "http",
-		Method:    r.Method,
-		Path:      r.URL.Path,
-		Status:    status,
-		Duration:  time.Since(start).Milliseconds(),
-		Headers:   hdrs,
-		Body:      string(body),
-		MatchedID: mock.ID,
+		Protocol:      "http",
+		Method:        r.Method,
+		Path:          r.URL.Path,
+		Status:        status,
+		Duration:      time.Since(start).Milliseconds(),
+		Headers:       hdrs,
+		Body:          string(body),
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
 	})
 	return true
 }
@@ -1083,7 +1083,6 @@ func (s *Server) writeStream(w http.ResponseWriter, r *http.Request, contentType
 		}
 	}
 }
-
 
 // ListStreams returns info about every currently active (open, KeepOpen)
 // HTTP streaming connection.

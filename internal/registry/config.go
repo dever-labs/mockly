@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,13 +52,60 @@ type Config struct {
 	// front of the registry) instead of the connection's peer address. Set it
 	// only when every request arrives through such a proxy.
 	TrustProxy bool `yaml:"trust_proxy,omitempty"`
-	// ShutdownGrace is how long in-flight requests (e.g. an upload) get to
-	// finish after SIGTERM/SIGINT before the server gives up (default 30s).
+	// ShutdownGrace is how long in-flight downloads get to finish after
+	// SIGTERM/SIGINT before their connections are closed (default 30s).
+	// Uploads in progress are cancelled at once (publishing is idempotent
+	// and the client retries). The server exits 0 either way.
 	ShutdownGrace time.Duration `yaml:"shutdown_grace,omitempty"`
-	// MetricsListen, when set, serves GET /metrics on this separate address
-	// instead of on Listen, so metrics needn't be reachable through whatever
-	// exposes the registry itself.
+	// MetricsListen says where GET /metrics (Prometheus, unauthenticated) is
+	// served:
+	//
+	//	""        nowhere (the default): metrics are not exposed
+	//	"main"    on Listen, next to the registry API
+	//	address   on a listener of its own (":9090"), which also serves
+	//	          /healthz and /readyz, so probes and scrapes needn't go
+	//	          through whatever exposes the registry itself and aren't
+	//	          subject to max_connections
 	MetricsListen string `yaml:"metrics_listen,omitempty"`
+	// MaxConnections caps the connections open on Listen at once; further
+	// ones are closed as soon as they are accepted. 0 means the default
+	// (1024), negative means no limit.
+	MaxConnections int `yaml:"max_connections,omitempty"`
+	// MaxConcurrentUploads caps the publishes in progress at once, across
+	// all tokens; further ones get 429 with Retry-After before any of the
+	// upload is read. 0 means the default (8), negative means no limit.
+	MaxConcurrentUploads int `yaml:"max_concurrent_uploads,omitempty"`
+	// MaxConcurrentUploadsPerToken is the same cap for one token, so one
+	// publisher can't use every slot. 0 means the default (2), negative
+	// means no limit.
+	MaxConcurrentUploadsPerToken int `yaml:"max_concurrent_uploads_per_token,omitempty"`
+	// MaxUploadDuration is the longest one upload may take from its first
+	// byte to its last, however steadily it moves (default 10m; negative
+	// means no limit). Uploads are also cut off after 60s without a byte
+	// and when slower than MinTransferRate.
+	MaxUploadDuration time.Duration `yaml:"max_upload_duration,omitempty"`
+	// MinTransferRate is the slowest an upload or a download may run, in
+	// bytes per second, averaged over 30s spent waiting for the peer: a
+	// client that keeps a transfer alive by trickling bytes is cut off.
+	// 0 means the default (16KiB/s), negative disables the rule.
+	MinTransferRate ByteSize `yaml:"min_transfer_rate,omitempty"`
+	// MinFreeBytes is the free space the storage volume must keep: a publish
+	// (or a mirror pull) that finds less is refused with 507, so the volume
+	// never fills up completely. 0 means the default (256MiB), negative
+	// disables the check.
+	MinFreeBytes ByteSize `yaml:"min_free_bytes,omitempty"`
+	// MaxStorageBytes caps the total size of the stored pack tarballs; a
+	// publish that would exceed it is refused with 507. 0 means no cap.
+	MaxStorageBytes ByteSize `yaml:"max_storage_bytes,omitempty"`
+	// MaxNamespaceBytes caps the total size of the tarballs stored under any
+	// one namespace, so a token limited to a namespace can only fill that
+	// much; a publish that would exceed it is refused with 507. 0 means no
+	// cap.
+	MaxNamespaceBytes ByteSize `yaml:"max_namespace_bytes,omitempty"`
+	// MaxVersionsPerPack caps the versions one pack may have; publishing
+	// another is refused with 400. 0 means no cap other than the 4MiB an
+	// index.json may be.
+	MaxVersionsPerPack int `yaml:"max_versions_per_pack,omitempty"`
 	// Upstream turns the registry into a pull-through mirror of another one.
 	Upstream *UpstreamConfig `yaml:"upstream,omitempty"`
 	// Tokens are the bearer tokens accepted for publishing (and for reading,
@@ -98,6 +147,15 @@ type UpstreamConfig struct {
 	// IndexTTL is how long an upstream index.json lookup (including "no such
 	// pack") is reused before the upstream is asked again (default 1m).
 	IndexTTL time.Duration `yaml:"index_ttl,omitempty"`
+	// MaxLookupsPerSecond limits how often the upstream is asked about pack
+	// names this mirror knows nothing about — which is what an anonymous
+	// client asking for made-up names causes. Requests over the limit get
+	// 429. Packs already mirrored are not subject to it. 0 means the default
+	// (20), negative means no limit.
+	MaxLookupsPerSecond float64 `yaml:"max_lookups_per_second,omitempty"`
+	// MaxConcurrentLookups caps the upstream index requests in progress at
+	// once. 0 means the default (8), negative means no limit.
+	MaxConcurrentLookups int `yaml:"max_concurrent_lookups,omitempty"`
 }
 
 // TokenConfig is one accepted bearer token. The token itself is never
@@ -118,10 +176,123 @@ type TokenConfig struct {
 
 // Defaults for the optional Config fields.
 const (
-	DefaultListen        = ":5000"
-	DefaultShutdownGrace = 30 * time.Second
-	DefaultIndexTTL      = time.Minute
+	DefaultListen                       = ":5000"
+	DefaultShutdownGrace                = 30 * time.Second
+	DefaultIndexTTL                     = time.Minute
+	DefaultMaxConnections               = 1024
+	DefaultMaxConcurrentUploads         = 8
+	DefaultMaxConcurrentUploadsPerToken = 2
+	DefaultMaxUploadDuration            = 10 * time.Minute
+	DefaultMinTransferRate              = 16 << 10
+	DefaultMinFreeBytes                 = 256 << 20
+	DefaultMaxLookupsPerSecond          = 20
+	DefaultMaxConcurrentLookups         = 8
+
+	// MetricsOnMain is the metrics_listen value that serves /metrics on the
+	// main listener.
+	MetricsOnMain = "main"
 )
+
+// ByteSize is a number of bytes in registry.yaml: a plain integer, or a
+// number with a unit — K, M, G (or KB, MB, GB) for powers of 1000 and Ki, Mi,
+// Gi (or KiB, MiB, GiB) for powers of 1024, e.g. "256Mi".
+type ByteSize int64
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (b *ByteSize) UnmarshalYAML(node *yaml.Node) error {
+	n, err := ParseByteSize(node.Value)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", node.Line, err)
+	}
+	*b = n
+	return nil
+}
+
+// ParseByteSize parses a ByteSize as it is written in registry.yaml.
+func ParseByteSize(s string) (ByteSize, error) {
+	s = strings.TrimSpace(s)
+	units := []struct {
+		suffix string
+		factor int64
+	}{
+		{"KiB", 1 << 10}, {"MiB", 1 << 20}, {"GiB", 1 << 30}, {"TiB", 1 << 40},
+		{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40},
+		{"KB", 1e3}, {"MB", 1e6}, {"GB", 1e9}, {"TB", 1e12},
+		{"K", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12},
+		{"B", 1},
+	}
+	num, factor := s, int64(1)
+	for _, u := range units {
+		if strings.HasSuffix(s, u.suffix) {
+			num, factor = strings.TrimSpace(strings.TrimSuffix(s, u.suffix)), u.factor
+			break
+		}
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if err != nil || (n > 0 && n > (1<<62)/factor) || (n < 0 && factor != 1) {
+		return 0, fmt.Errorf("%q is not a size in bytes (use an integer, optionally with a unit such as 256Mi or 10G)", s)
+	}
+	return ByteSize(n * factor), nil
+}
+
+// orDefault resolves the "0 means the default, negative means off"
+// convention of the limit settings: it returns the effective limit, where 0
+// now means there is none.
+func orDefault[T int | int64 | float64 | ByteSize | time.Duration](v, def T) T {
+	switch {
+	case v == 0:
+		return def
+	case v < 0:
+		return 0
+	}
+	return v
+}
+
+func (c *Config) maxConnections() int { return orDefault(c.MaxConnections, DefaultMaxConnections) }
+func (c *Config) maxUploads() int {
+	return orDefault(c.MaxConcurrentUploads, DefaultMaxConcurrentUploads)
+}
+func (c *Config) maxUploadsPerToken() int {
+	return orDefault(c.MaxConcurrentUploadsPerToken, DefaultMaxConcurrentUploadsPerToken)
+}
+func (c *Config) maxUploadDuration() time.Duration {
+	return orDefault(c.MaxUploadDuration, DefaultMaxUploadDuration)
+}
+func (c *Config) minTransferRate() int64 {
+	return int64(orDefault(c.MinTransferRate, DefaultMinTransferRate))
+}
+func (c *Config) minFreeBytes() uint64 {
+	return uint64(orDefault(c.MinFreeBytes, DefaultMinFreeBytes)) //nolint:gosec // never negative
+}
+func (c *Config) shutdownGrace() time.Duration {
+	if c.ShutdownGrace == 0 {
+		return DefaultShutdownGrace
+	}
+	return c.ShutdownGrace
+}
+func (c *Config) listenAddr() string {
+	if c.Listen == "" {
+		return DefaultListen
+	}
+	return c.Listen
+}
+
+// metricsOnMain and metricsAddr say where /metrics is served: on the main
+// listener, on an address of its own, or (neither) nowhere.
+func (c *Config) metricsOnMain() bool { return c.MetricsListen == MetricsOnMain }
+func (c *Config) metricsAddr() string {
+	if c.MetricsListen == MetricsOnMain {
+		return ""
+	}
+	return c.MetricsListen
+}
+
+// Validate reports whether the configuration is usable, without starting
+// anything.
+func (c *Config) Validate() error {
+	_, err := c.validate()
+	return err
+}
 
 // LoadConfig reads a registry.yaml, rejecting unknown keys.
 func LoadConfig(file string) (*Config, error) {
@@ -167,8 +338,17 @@ func (c *Config) validate() ([]token, error) {
 	if c.ShutdownGrace < 0 {
 		return nil, fmt.Errorf("registry: shutdown_grace %s must not be negative", c.ShutdownGrace)
 	}
-	if c.MetricsListen != "" && c.MetricsListen == c.Listen {
-		return nil, errors.New("registry: metrics_listen must differ from listen (omit it to serve /metrics on listen)")
+	if addr := c.metricsAddr(); addr != "" {
+		same, err := sameListenAddr(addr, c.listenAddr())
+		if err != nil {
+			return nil, fmt.Errorf("registry: metrics_listen: %w", err)
+		}
+		if same {
+			return nil, fmt.Errorf("registry: metrics_listen %q is the same address as listen %q (set metrics_listen: %s to serve /metrics on listen)", addr, c.listenAddr(), MetricsOnMain)
+		}
+	}
+	if c.MaxStorageBytes < 0 || c.MaxNamespaceBytes < 0 || c.MaxVersionsPerPack < 0 {
+		return nil, errors.New("registry: max_storage_bytes, max_namespace_bytes and max_versions_per_pack must not be negative (0 means no cap)")
 	}
 	if err := c.Upstream.validate(c.Private); err != nil {
 		return nil, err
@@ -243,6 +423,9 @@ func (u *UpstreamConfig) validate(private bool) error {
 	if u.TokenEnv == "" {
 		return nil
 	}
+	if !envNameRe.MatchString(u.TokenEnv) {
+		return fmt.Errorf("registry: upstream.token_env %q is not an environment variable name", u.TokenEnv)
+	}
 	if parsed.Scheme != "https" && !isLoopback(parsed.Hostname()) {
 		return fmt.Errorf("registry: upstream.token_env is set but upstream.url %q is plain http, which would send the token unencrypted; use https", u.URL)
 	}
@@ -254,6 +437,28 @@ func (u *UpstreamConfig) validate(private bool) error {
 			"set private: true, or upstream.allow_anonymous_proxy: true if that is intended")
 	}
 	return nil
+}
+
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// sameListenAddr reports whether two listen addresses would bind the same
+// socket: the same port on the same address, where an address that is
+// missing or unspecified (":5000", "0.0.0.0:5000", "[::]:5000") is every
+// address. Port 0 (pick one) never collides.
+func sameListenAddr(a, b string) (bool, error) {
+	ta, err := net.ResolveTCPAddr("tcp", a)
+	if err != nil {
+		return false, err
+	}
+	tb, err := net.ResolveTCPAddr("tcp", b)
+	if err != nil {
+		return false, nil //nolint:nilerr // listen's own problem; binding reports it
+	}
+	if ta.Port != tb.Port || ta.Port == 0 {
+		return false, nil
+	}
+	wild := func(ip net.IP) bool { return len(ip) == 0 || ip.IsUnspecified() }
+	return wild(ta.IP) || wild(tb.IP) || ta.IP.Equal(tb.IP), nil
 }
 
 // validPatterns checks every pattern is a well-formed path.Match pattern.

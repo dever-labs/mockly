@@ -33,6 +33,10 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if storage := os.Getenv(lockHelperEnv); storage != "" {
+		lockHelperMain(storage)
+		return
+	}
 	// Never read the developer's real session store.
 	dir, err := os.MkdirTemp("", "mockly-registry-test-")
 	if err != nil {
@@ -65,7 +69,8 @@ func newServerLogging(t *testing.T, mutate func(*registry.Config), logw io.Write
 	t.Setenv("TEST_TEAM_TOKEN", teamToken)
 	t.Setenv("TEST_READ_TOKEN", readToken)
 	cfg := registry.Config{
-		Storage: t.TempDir(),
+		Storage:       t.TempDir(),
+		MetricsListen: registry.MetricsOnMain,
 		Tokens: []registry.TokenConfig{
 			{Name: "admin", Env: "TEST_ADMIN_TOKEN", Publish: []string{"*"}},
 			{Name: "team", Env: "TEST_TEAM_TOKEN", Publish: []string{"team", "team-*"}},

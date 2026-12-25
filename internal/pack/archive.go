@@ -277,10 +277,18 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, fmt.Errorf("pack: creating output dir: %w", err)
 	}
 
-	// Built from the staged copies: the bytes that were just checked.
-	tb, unpacked, err := writeTarball(outPath, staged, sums, manifest, info)
+	// Built from the staged copies: the bytes that were just checked. It is
+	// written next to outPath and only renamed into place once it has passed
+	// every check, so a failed rebuild leaves the previous tarball as it was.
+	tmp, err := createTempUmask(filepath.Dir(outPath), "."+filepath.Base(outPath)+tempMarker+"*")
+	if err != nil {
+		return nil, fmt.Errorf("pack: creating tarball: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath) //nolint:errcheck // gone after a successful rename
+	tb, unpacked, err := writeTarball(tmp, staged, sums, manifest, info)
 	if err == nil && buildOutputHook != nil {
-		buildOutputHook(outPath)
+		buildOutputHook(tmpPath)
 	}
 	if err == nil && tb.SizeBytes > maxBuiltTarballBytes {
 		err = fmt.Errorf("pack: the tarball is %d bytes, over the limit of %d bytes (%d MiB) for a pack; registries and clients refuse anything larger, so bundle less under include: in %s",
@@ -293,17 +301,22 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		// client will accept, and a consumer can load: read it back through
 		// the same validation and the same loader.
 		var built *ArchiveInfo
-		if built, err = InspectArchiveFile(outPath); err == nil && built.Tarball.SHA256 != tb.SHA256 {
+		if built, err = InspectArchiveFile(tmpPath); err == nil && built.Tarball.SHA256 != tb.SHA256 {
 			err = fmt.Errorf("pack: %s changed while it was being checked", outPath)
 		}
 		if err != nil {
 			err = fmt.Errorf("pack: the built tarball is not a valid pack: %w", err)
 		} else {
-			_, err = CheckLoadable(outPath)
+			_, err = CheckLoadable(tmpPath)
+		}
+	}
+	if err == nil {
+		// (Closed by writeTarball: Windows can't rename an open file.)
+		if rerr := os.Rename(tmpPath, outPath); rerr != nil {
+			err = fmt.Errorf("pack: writing %s: %w", outPath, rerr)
 		}
 	}
 	if err != nil {
-		os.Remove(outPath) //nolint:errcheck,gosec // don't leave an unusable tarball behind
 		return nil, err
 	}
 	if opts.DryRun {
@@ -518,17 +531,13 @@ func resolveIncludes(src *sourceTree, patterns []string, entrypoint string) ([]s
 	return filtered, nil
 }
 
-// writeTarball streams a reproducible gzip-compressed tar to outPath while
-// hashing the exact bytes written, returning the tarball's sha256 and size
-// and the total size of the source files as they were read. sums is the
+// writeTarball streams a reproducible gzip-compressed tar into f (and closes
+// it) while hashing the exact bytes written, returning the tarball's sha256
+// and size and the total size of the source files as they were read. sums is the
 // digest and size of each file (by name) as staged; the CHECKSUMS.sha256
 // lines are made from it, and each file read into the tarball must
 // reproduce it.
-func writeTarball(outPath string, files []sourceFile, sums map[string]fileSum, manifest *Manifest, info *Info) (*TarballInfo, int64, error) {
-	f, err := os.Create(outPath)
-	if err != nil {
-		return nil, 0, fmt.Errorf("pack: creating tarball: %w", err)
-	}
+func writeTarball(f *os.File, files []sourceFile, sums map[string]fileSum, manifest *Manifest, info *Info) (*TarballInfo, int64, error) {
 	// Only reached on error paths; the success path closes and checks below.
 	defer f.Close() //nolint:errcheck
 

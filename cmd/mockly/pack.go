@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
+	yaml "gopkg.in/yaml.v3"
 
 	"github.com/dever-labs/mockly/internal/pack"
 	"github.com/dever-labs/mockly/internal/presets"
@@ -151,6 +154,19 @@ Examples:
 	return cmd
 }
 
+// yamlScalar renders s as a single-line YAML string, quoted whenever a plain
+// scalar would not read back as the same string ("TODO: describe me" is a
+// mapping, "1.0" a number, "yes" a bool). Free text — the placeholder, or a
+// preset's description — must never make the scaffolded pack.yaml unparseable.
+func yamlScalar(s string) string {
+	n := yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
+	if out, err := yaml.Marshal(&n); err == nil && !strings.Contains(strings.TrimSpace(string(out)), "\n") {
+		return strings.TrimSpace(string(out))
+	}
+	// Multi-line or unencodable: a double-quoted scalar takes anything.
+	return strconv.Quote(s)
+}
+
 // scaffoldPackYAML renders a pack.yaml with the given metadata, leaving helpful
 // placeholders/comments where fields are empty.
 func scaffoldPackYAML(description, license string, tags []string) string {
@@ -161,12 +177,12 @@ func scaffoldPackYAML(description, license string, tags []string) string {
 		license = "MIT"
 	}
 	out := "# pack.yaml — mock pack metadata and the explicit file allow-list.\n"
-	out += fmt.Sprintf("description: %s\n", description)
-	out += fmt.Sprintf("license: %s\n", license)
+	out += fmt.Sprintf("description: %s\n", yamlScalar(description))
+	out += fmt.Sprintf("license: %s\n", yamlScalar(license))
 	if len(tags) > 0 {
 		out += "tags:\n"
 		for _, t := range tags {
-			out += fmt.Sprintf("  - %s\n", t)
+			out += fmt.Sprintf("  - %s\n", yamlScalar(t))
 		}
 	} else {
 		out += "tags: []\n"

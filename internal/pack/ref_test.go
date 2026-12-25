@@ -15,12 +15,12 @@ func TestParseReference(t *testing.T) {
 		{
 			name: "host-less defaults to public registry, latest",
 			in:   "payments-team/payments-api",
-			want: pack.Reference{Host: "registry.mockly.dev", Namespace: "payments-team", Name: "payments-api"},
+			want: pack.Reference{Host: "mockly-packs.dever.dk", Namespace: "payments-team", Name: "payments-api"},
 		},
 		{
 			name: "host-less with exact tag",
 			in:   "payments-team/payments-api:2.3.0",
-			want: pack.Reference{Host: "registry.mockly.dev", Namespace: "payments-team", Name: "payments-api", Tag: "2.3.0"},
+			want: pack.Reference{Host: "mockly-packs.dever.dk", Namespace: "payments-team", Name: "payments-api", Tag: "2.3.0"},
 		},
 		{
 			name: "explicit host via dot",
@@ -49,8 +49,8 @@ func TestParseReference(t *testing.T) {
 		},
 		{
 			name: "inline single-mock fragment",
-			in:   "registry.mockly.dev/acme/legacy-orders:1.0.2#get-order",
-			want: pack.Reference{Host: "registry.mockly.dev", Namespace: "acme", Name: "legacy-orders", Tag: "1.0.2", MockID: "get-order"},
+			in:   "mockly-packs.dever.dk/acme/legacy-orders:1.0.2#get-order",
+			want: pack.Reference{Host: "mockly-packs.dever.dk", Namespace: "acme", Name: "legacy-orders", Tag: "1.0.2", MockID: "get-order"},
 		},
 		{
 			name: "prerelease semver tag",
@@ -186,8 +186,8 @@ func TestReferenceClassifiers(t *testing.T) {
 
 func TestReferenceStringAndRepository(t *testing.T) {
 	tests := []struct{ in, wantString, wantRepo string }{
-		{"team/api", "registry.mockly.dev/team/api", "team/api"},
-		{"team/api:2.3.0", "registry.mockly.dev/team/api:2.3.0", "team/api"},
+		{"team/api", "mockly-packs.dever.dk/team/api", "team/api"},
+		{"team/api:2.3.0", "mockly-packs.dever.dk/team/api:2.3.0", "team/api"},
 		{"h.io/ns/n:^1.0.0", "h.io/ns/n:^1.0.0", "ns/n"},
 		{"h.io/ns/n:1.0.0#m1", "h.io/ns/n:1.0.0#m1", "ns/n"},
 	}
@@ -208,7 +208,7 @@ func TestReferenceStringAndRepository(t *testing.T) {
 // Round-trip: a canonical String() must re-parse to the same Reference.
 func TestReferenceRoundTrip(t *testing.T) {
 	for _, in := range []string{
-		"registry.mockly.dev/team/api",
+		"mockly-packs.dever.dk/team/api",
 		"h.io/ns/n:2.3.0",
 		"h.io/ns/n:^2.3.0",
 		"localhost:5000/ns/n:1.0.0",

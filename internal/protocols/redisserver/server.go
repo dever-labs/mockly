@@ -203,12 +203,13 @@ func (s *Server) handleCommand(conn redcon.Conn, cmd redcon.Command) {
 	writeRedisResponse(conn, mock.Response)
 
 	s.log.Log(logger.Entry{
-		Protocol:  "redis",
-		Method:    command,
-		Path:      key,
-		Status:    0,
-		Duration:  time.Since(start).Milliseconds(),
-		MatchedID: mock.ID,
+		Protocol:      "redis",
+		Method:        command,
+		Path:          key,
+		Status:        0,
+		Duration:      time.Since(start).Milliseconds(),
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
 	})
 }
 

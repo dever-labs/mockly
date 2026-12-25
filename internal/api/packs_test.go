@@ -36,6 +36,7 @@ const (
 // packAPI is an API server with a stub for every protocol.
 type packAPI struct {
 	base      string
+	srv       *api.Server
 	cfg       *config.Config
 	store     *state.Store
 	scenarios *scenarios.Store
@@ -109,6 +110,8 @@ func startPackAPI(t *testing.T, cfg *config.Config, initial []config.Scenario) *
 	srv := api.New(cfg, a.store, a.scenarios, a.log, nil,
 		a.http, a.ws, a.grpc, a.graphql, a.tcp, a.redis, a.smtp, a.mqtt, a.nats, a.snmp,
 		a.dns, a.amqp, a.kafka, a.ldap, a.imap, a.ftp, a.memcached, a.stomp, a.coap, a.sip)
+
+	a.srv = srv
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -837,4 +840,23 @@ func TestAPI_RequestLogIsAddressedPerSource(t *testing.T) {
 		t.Errorf("closes = %+v, want the pack's", c)
 	}
 	a.want(t, "POST", "/api/streams/push?pack=reg.example%2Fno%2Fsuch", `{"protocol":"http","mock_id":"x","data":"d"}`, 404, "no pack")
+}
+
+// TestAPI_KnownPacksFollowAReload: a pack whose servers all run on ports of
+// its own is known from the config the servers serve now — after a reload
+// that added it, ?pack= addresses it; after one that removed it, it is a
+// 404 — not from the config the API was started with.
+func TestAPI_KnownPacksFollowAReload(t *testing.T) {
+	a := startPackAPI(t, nil, nil)
+	path := "/api/logs/count" + testPackQ
+	a.want(t, "GET", path, "", 404, "no pack")
+
+	added := *a.cfg
+	added.PackServers = []config.PackServer{{Source: testPack}}
+	a.srv.Reload(&added, nil)
+	a.want(t, "GET", path, "", 200, `"count":0`)
+
+	started := *a.cfg
+	a.srv.Reload(&started, nil)
+	a.want(t, "GET", path, "", 404, "no pack")
 }

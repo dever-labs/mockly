@@ -21,6 +21,8 @@ final class CallEntry
         public readonly ?string $body = null,
         public readonly ?string $matchedId = null,
         public readonly array $pathParams = [],
+        /** The mock pack (host/namespace/name) the matched mock came from; null for a local mock or an unmatched request. */
+        public readonly ?string $matchedSource = null,
     ) {
     }
 }

@@ -62,16 +62,30 @@ func run(args []string, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(stderr, "Error:", err)
+	_, _ = fmt.Fprintln(stderr, "Error:", err)
 	var usage *usageError
 	if errors.As(err, &usage) {
-		fmt.Fprintf(stderr, "\n%s", usage.cmd.UsageString())
+		_, _ = fmt.Fprintf(stderr, "\n%s", usage.cmd.UsageString())
 	} else if _, _, findErr := root.Find(args); findErr != nil {
 		// No command was run: args name one that does not exist.
-		fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", root.CommandPath())
+		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", root.CommandPath())
+	}
+	var coded *exitCodeError
+	if errors.As(err, &coded) {
+		return coded.code
 	}
 	return 1
 }
+
+// exitCodeError is a failure that exits with a particular code instead of 1,
+// for commands whose callers tell kinds of failure apart by it.
+type exitCodeError struct {
+	code int
+	err  error
+}
+
+func (e *exitCodeError) Error() string { return e.err.Error() }
+func (e *exitCodeError) Unwrap() error { return e.err }
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
@@ -106,6 +120,9 @@ binary with a built-in web UI and REST management API.`,
 		fetchCmd(),
 		updateCmd(),
 		cacheCmd(),
+		publishCmd(),
+		authCmd(),
+		registryCmd(),
 	)
 
 	// Flag and argument mistakes become usageErrors, for every command.

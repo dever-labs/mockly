@@ -256,3 +256,46 @@ func TestTokenAndHostAreTrimmed(t *testing.T) {
 		}
 	}
 }
+
+// A name whose decoding ends in a numeric label — a port written with one
+// "_" — names no host: no hostname ends in a numeric label. It is refused,
+// and the host that was meant is guessed.
+func TestHostFromTokenEnvVarRejectsNumericLastLabel(t *testing.T) {
+	for name, want := range map[string]string{
+		"MOCKLY_REGISTRY_TOKEN_127_0_0_1_5077":         "127.0.0.1:5077",
+		"MOCKLY_REGISTRY_TOKEN_LOCALHOST_5000":         "localhost:5000",
+		"MOCKLY_REGISTRY_TOKEN_PACKS_ACME_COM_0443":    "packs.acme.com:443",
+		"MOCKLY_REGISTRY_TOKEN_MY__REG_ACME_LAN_8080":  "my-reg.acme.lan:8080",
+		"MOCKLY_REGISTRY_TOKEN_1_2_3":                  "", // "1.2" is no host either
+		"MOCKLY_REGISTRY_TOKEN_PACKS_ACME_COM_99999":   "",
+		"MOCKLY_REGISTRY_TOKEN_PACKS_ACME_COM___443_1": "",
+	} {
+		if host, err := pack.HostFromTokenEnvVar(name); err == nil {
+			t.Errorf("HostFromTokenEnvVar(%s) = %q, want an error", name, host)
+		}
+		host, envVar, ok := pack.GuessTokenEnvHost(name)
+		if want == "" {
+			if ok {
+				t.Errorf("GuessTokenEnvHost(%s) = %q, %q, want no guess", name, host, envVar)
+			}
+			continue
+		}
+		if !ok || host != want || envVar != pack.TokenEnvVar(want) {
+			t.Errorf("GuessTokenEnvHost(%s) = %q, %q, %v; want %q, %q", name, host, envVar, ok, want, pack.TokenEnvVar(want))
+		}
+	}
+	// A well-formed name has nothing to guess.
+	if _, _, ok := pack.GuessTokenEnvHost("MOCKLY_REGISTRY_TOKEN_LOCALHOST___5000"); ok {
+		t.Error("GuessTokenEnvHost guessed for a valid name")
+	}
+	for _, host := range []string{"127.0.0.1.5077", "localhost.5000", "1.2.3", "a.b.0"} {
+		if err := pack.ValidateHost(host); err == nil {
+			t.Errorf("ValidateHost(%q) = nil, want an error", host)
+		}
+	}
+	for _, host := range []string{"127.0.0.1", "10.0.0.1:80", "packs.acme9.com", "9.example", "a1"} {
+		if err := pack.ValidateHost(host); err != nil {
+			t.Errorf("ValidateHost(%q) = %v", host, err)
+		}
+	}
+}

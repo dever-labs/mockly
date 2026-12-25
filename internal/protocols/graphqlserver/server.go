@@ -144,12 +144,13 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, `{"errors":[{"message":"this operation is a subscription; connect via WebSocket (graphql-transport-ws) on this same path to receive the stream"}]}`)
 		s.log.Log(logger.Entry{
-			Protocol:  "graphql",
-			Method:    opType,
-			Path:      req.OperationName,
-			Status:    http.StatusOK,
-			Duration:  time.Since(start).Milliseconds(),
-			MatchedID: mock.ID,
+			Protocol:      "graphql",
+			Method:        opType,
+			Path:          req.OperationName,
+			Status:        http.StatusOK,
+			Duration:      time.Since(start).Milliseconds(),
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
 		})
 		return
 	}
@@ -234,12 +235,13 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, string(respBytes))
 
 	s.log.Log(logger.Entry{
-		Protocol:  "graphql",
-		Method:    opType,
-		Path:      req.OperationName,
-		Status:    httpStatus,
-		Duration:  time.Since(start).Milliseconds(),
-		MatchedID: mock.ID,
+		Protocol:      "graphql",
+		Method:        opType,
+		Path:          req.OperationName,
+		Status:        httpStatus,
+		Duration:      time.Since(start).Milliseconds(),
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
 	})
 }
 
@@ -454,14 +456,14 @@ func (s *Server) runSubscription(ctx context.Context, conn *websocket.Conn, writ
 			} else {
 				writeWSMessage(conn, writeMu, graphqlWSMessage{ID: id, Type: "complete"})
 			}
-			s.logSubscription(opType, req.OperationName, mock.ID, start)
+			s.logSubscription(opType, req.OperationName, mock.Source, mock.ID, start)
 			return
 		case data := <-pushCh:
 			if timer != nil {
 				timer.Stop()
 			}
 			if !sendEvent(data) {
-				s.logSubscription(opType, req.OperationName, mock.ID, start)
+				s.logSubscription(opType, req.OperationName, mock.Source, mock.ID, start)
 				return
 			}
 			// An externally pushed event doesn't consume the configured
@@ -470,21 +472,22 @@ func (s *Server) runSubscription(ctx context.Context, conn *websocket.Conn, writ
 			ev := mock.Stream[idx]
 			idx++
 			if !sendEvent(engine.Render(ev.Data, reqCtx)) {
-				s.logSubscription(opType, req.OperationName, mock.ID, start)
+				s.logSubscription(opType, req.OperationName, mock.Source, mock.ID, start)
 				return
 			}
 		}
 	}
 }
 
-func (s *Server) logSubscription(opType, opName, mockID string, start time.Time) {
+func (s *Server) logSubscription(opType, opName, source, mockID string, start time.Time) {
 	s.log.Log(logger.Entry{
-		Protocol:  "graphql",
-		Method:    opType,
-		Path:      opName,
-		Status:    http.StatusOK,
-		Duration:  time.Since(start).Milliseconds(),
-		MatchedID: mockID,
+		Protocol:      "graphql",
+		Method:        opType,
+		Path:          opName,
+		Status:        http.StatusOK,
+		Duration:      time.Since(start).Milliseconds(),
+		MatchedID:     mockID,
+		MatchedSource: source,
 	})
 }
 

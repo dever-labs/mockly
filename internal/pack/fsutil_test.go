@@ -206,7 +206,7 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 	if got := mustRead(t, target); got != "one" {
 		t.Fatalf("target = %q, want the dangling link's target created", got)
 	}
-	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o644 {
+	if fi, _ := os.Stat(target); posixPerms && fi.Mode().Perm() != 0o644 {
 		t.Errorf("new file mode = %o, want 644", fi.Mode().Perm())
 	}
 	if err := pack.WriteFileAtomic(link, []byte("two")); err != nil {
@@ -225,6 +225,42 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 	}
 	if err := pack.WriteFileAtomic(loop, []byte("x")); err == nil {
 		t.Fatal("a symlink loop was written")
+	}
+}
+
+// TestWriteFileAtomicFollowsARelativeLinkFromItsRealDirectory: a relative
+// link in a directory reached through a linked directory is resolved from
+// the directory it really is in, as the OS resolves it: ".." in it climbs
+// from there, not from the linked directory's name.
+func TestWriteFileAtomicFollowsARelativeLinkFromItsRealDirectory(t *testing.T) {
+	dir := t.TempDir()
+	// real/sub/mockly.lock -> ../target.lock, i.e. real/target.lock;
+	// project/sub -> real/sub. Lexically, project/sub/../target.lock is
+	// project/target.lock: the wrong file.
+	realSub := filepath.Join(dir, "real", "sub")
+	project := filepath.Join(dir, "project")
+	for _, d := range []string{realSub, project} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("..", "target.lock"), filepath.Join(realSub, "mockly.lock")); err != nil {
+		t.Skipf("SKIPPED: this test needs symbolic links, which can't be created here (%v)", err)
+	}
+	if err := os.Symlink(realSub, filepath.Join(project, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pack.WriteFileAtomic(filepath.Join(project, "sub", "mockly.lock"), []byte("through")); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, filepath.Join(dir, "real", "target.lock")); got != "through" {
+		t.Fatalf("real/target.lock = %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(project, "target.lock")); !os.IsNotExist(err) {
+		t.Fatalf("project/target.lock was written (lstat: %v): the link was resolved from the linked directory's name", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(realSub, "mockly.lock")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced (err %v)", err)
 	}
 }
 
@@ -359,5 +395,41 @@ func TestWriteFileAtomicHardLinks(t *testing.T) {
 	if sameFile() || mustRead(t, other) != "same" || mustRead(t, path) != "changed" {
 		t.Fatalf("after a change: linked=%v, path=%q, other=%q; want the write to have replaced only this name",
 			sameFile(), mustRead(t, path), mustRead(t, other))
+	}
+}
+
+// TestWriteFileAtomicKeepsThePathAsGiven: errors and warnings name the file
+// the way the caller spelled it, not its real path — a directory reached
+// through a symlink here, an 8.3 short name (RUNNER~1) on Windows or
+// /var → /private/var on macOS.
+func TestWriteFileAtomicKeepsThePathAsGiven(t *testing.T) {
+	real := t.TempDir()
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(real, linked); err != nil {
+		t.Skipf("SKIPPED: can't create a symlink here: %v", err)
+	}
+	path := filepath.Join(linked, "mockly.lock")
+
+	var warnings []string
+	prev := pack.Warning
+	pack.Warning = func(msg string) { warnings = append(warnings, msg) }
+	defer func() { pack.Warning = prev }()
+	restore := pack.StubAtomicWrite(nil, nil, func(string) error { return syscall.EIO })
+	err := pack.WriteFileAtomic(path, []byte("new"))
+	restore()
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], path) {
+		t.Fatalf("err = %v, warnings = %q; want one warning naming %s", err, warnings, path)
+	}
+	if got := mustRead(t, filepath.Join(real, "mockly.lock")); got != "new" {
+		t.Fatalf("content = %q", got)
+	}
+
+	dir := filepath.Join(linked, "sub.lock")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var pathErr *os.PathError
+	if err := pack.WriteFileAtomic(dir, []byte("x")); !errors.As(err, &pathErr) || pathErr.Path != dir {
+		t.Fatalf("err = %#v, want a *PathError for %s", err, dir)
 	}
 }

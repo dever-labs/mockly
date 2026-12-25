@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -237,25 +238,62 @@ func (l Layout) PublishFile(ref Reference, tarballPath, wantSHA256 string, publi
 }
 
 func (l Layout) publish(ref Reference, src *tarballSource, publishedAt time.Time) (*Manifest, error) {
-	bundled, info := src.info.Manifest, src.info.Info
-	if bundled.Name != ref.Repository() || bundled.Tag != ref.Tag {
-		return nil, fmt.Errorf("%w: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
-			ErrInvalidPack, bundled.Name, bundled.Tag, ref.Repository(), ref.Tag, ref)
-	}
-	if info.Name != ref.Repository() || info.Tag != ref.Tag {
-		return nil, fmt.Errorf("%w: the tarball's %s names %s:%s, not %s:%s",
-			ErrInvalidPack, infoFileName, info.Name, info.Tag, ref.Repository(), ref.Tag)
-	}
-	manifest := *bundled
-	manifest.Tarball = &TarballInfo{SHA256: src.info.Tarball.SHA256, SizeBytes: src.info.Tarball.SizeBytes}
-	manifestJSON, infoJSON, err := marshalMetadata(&manifest, info)
+	manifest, manifestJSON, infoJSON, err := servedMetadata(ref, src.info)
 	if err != nil {
 		return nil, err
 	}
 	if err := l.store(ref, src, manifestJSON, infoJSON, publishedAt, false); err != nil {
 		return nil, err
 	}
-	return &manifest, nil
+	return manifest, nil
+}
+
+// servedMetadata checks that an inspected tarball is the pack ref names and
+// renders the manifest.json and info.json a registry serves for it. Every
+// failure wraps ErrInvalidPack.
+func servedMetadata(ref Reference, archive *ArchiveInfo) (manifest *Manifest, manifestJSON, infoJSON []byte, err error) {
+	bundled, info := archive.Manifest, archive.Info
+	if bundled.Name != ref.Repository() || bundled.Tag != ref.Tag {
+		return nil, nil, nil, fmt.Errorf("%w: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
+			ErrInvalidPack, bundled.Name, bundled.Tag, ref.Repository(), ref.Tag, ref)
+	}
+	if info.Name != ref.Repository() || info.Tag != ref.Tag {
+		return nil, nil, nil, fmt.Errorf("%w: the tarball's %s names %s:%s, not %s:%s",
+			ErrInvalidPack, infoFileName, info.Name, info.Tag, ref.Repository(), ref.Tag)
+	}
+	m := *bundled
+	m.Tarball = &TarballInfo{SHA256: archive.Tarball.SHA256, SizeBytes: archive.Tarball.SizeBytes}
+	manifestJSON, infoJSON, err = marshalMetadata(&m, info)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return &m, manifestJSON, infoJSON, nil
+}
+
+// CheckPublishable runs, on the tarball at tarballPath, every check a
+// registry makes of an upload before it stores it as ref: the reference is
+// an exact version, the tarball is a valid pack within the size limits (read
+// as a stream), the manifest and the info bundled in it both name ref, and
+// the manifest.json and info.json the registry would serve fit what clients
+// read. A client runs it before uploading, so that what the registry would
+// refuse is refused before 64 MiB have been sent. Failures wrap
+// ErrInvalidPack.
+func CheckPublishable(ref Reference, tarballPath string) (*ArchiveInfo, error) {
+	if err := validatePublishRef(ref); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	archive, err := InspectArchiveFile(tarballPath)
+	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	if _, _, _, err := servedMetadata(ref, archive); err != nil {
+		return nil, err
+	}
+	return archive, nil
 }
 
 // ImportFile stores a version fetched from another registry (a pull-through
@@ -377,12 +415,24 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 	// whatever a crash left unwritten (or damaged) around it needs
 	// completing.
 	repair := false
+	// restore: the stored tarball is damaged (it is not what the index
+	// records as published) and these bytes are the published ones, so
+	// they replace it.
+	restore := false
 	if stored != "" {
 		have, _, err := hashFile(filepath.Join(verDir, TarballName))
 		listed := ix.Find(ref.Tag)
 		switch {
 		case err == nil:
 			if have != digest {
+				if listed == nil || listed.SHA256 != digest {
+					return fmt.Errorf("%w: %s", ErrVersionExists, ref)
+				}
+				restore = true
+			} else if listed != nil && listed.SHA256 != digest && !storedMetadataOK(filepath.Join(verDir, manifestFileName), digest) {
+				// The stored tarball is these bytes, but neither the index
+				// nor the stored manifest says they were published: they
+				// are the damage, not the version.
 				return fmt.Errorf("%w: %s", ErrVersionExists, ref)
 			}
 			if exactMetadata {
@@ -434,6 +484,11 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 	if err != nil {
 		return err
 	}
+	if restore {
+		if err := replaceTarball(dir, ref.Tag, src); err != nil {
+			return err
+		}
+	}
 	if repair {
 		for name, data := range metadata {
 			// Metadata already stored for this very tarball is kept as it
@@ -449,6 +504,34 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 		return err
 	}
 	return WriteFileAtomic(filepath.Join(dir, IndexFileName), indexJSON)
+}
+
+// replaceTarball puts src's bytes in place of the stored tarball of tag in
+// the pack directory dir: staged next to the version directory, synced, and
+// renamed over the old file, so a reader sees the old file or the new one,
+// never part of either. The caller holds the pack lock.
+func replaceTarball(dir, tag string, src *tarballSource) error {
+	removeStaleTemps(dir)
+	tmpDir, err := os.MkdirTemp(dir, "."+tag+tempMarker+"*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir) //nolint:errcheck // empty after a successful rename
+	tmp := filepath.Join(tmpDir, TarballName)
+	if err := src.place(tmp); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil { //nolint:gosec // served publicly by design
+		return err
+	}
+	if err := syncFile(tmp); err != nil {
+		return err
+	}
+	verDir := filepath.Join(dir, tag)
+	if err := os.Rename(tmp, filepath.Join(verDir, TarballName)); err != nil {
+		return err
+	}
+	return syncDir(verDir)
 }
 
 // ensurePackDir creates the pack directory dir if need be, making the new
@@ -675,4 +758,83 @@ func (l Layout) ReadIndex(namespace, name string) (*Index, error) {
 		return nil, err
 	}
 	return parseIndex(data)
+}
+
+// VersionFile returns the on-disk path of one served file of a version
+// (manifest.json, info.json or pack.tar.gz), or of index.json when tag is
+// empty. ref's segments must already be validated (see NewReference).
+func (l Layout) VersionFile(ref Reference, tag, file string) string {
+	if tag == "" {
+		return filepath.Join(l.packDir(ref.Namespace, ref.Name), IndexFileName)
+	}
+	return filepath.Join(l.packDir(ref.Namespace, ref.Name), tag, file)
+}
+
+// IndexSummary is one pack's search/browse entry in a registry, taken from
+// its index and its latest version. (PackSummary is what a pack contributed
+// to a merged config; this is what a registry lists.)
+type IndexSummary struct {
+	Name        string    `json:"name"`
+	Latest      string    `json:"latest"`
+	PublishedAt time.Time `json:"published_at"`
+	Versions    int       `json:"versions"`
+	Description string    `json:"description,omitempty"`
+	License     string    `json:"license,omitempty"`
+	Owner       string    `json:"owner,omitempty"`
+	Tags        []string  `json:"tags,omitempty"`
+	Protocols   []string  `json:"protocols,omitempty"`
+}
+
+// Summaries lists every pack stored in the layout, sorted by name. Packs
+// whose files can't be read are skipped (a half-written or foreign
+// directory must not break browsing the rest).
+func (l Layout) Summaries() ([]IndexSummary, error) {
+	matches, err := filepath.Glob(filepath.Join(l.Root, "v1", "packs", "*", "*", IndexFileName))
+	if err != nil {
+		return nil, err
+	}
+	var out []IndexSummary
+	for _, indexPath := range matches {
+		if s, ok := summarize(filepath.Dir(indexPath)); ok {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// Summary is the Summaries entry of one pack, and false if the pack has no
+// readable index or no versions. It costs three small file reads, so a
+// registry can refresh one entry after a publish instead of listing
+// everything again.
+func (l Layout) Summary(namespace, name string) (IndexSummary, bool) {
+	return summarize(l.packDir(namespace, name))
+}
+
+func summarize(dir string) (IndexSummary, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, IndexFileName))
+	if err != nil {
+		return IndexSummary{}, false
+	}
+	ix, err := parseIndex(data)
+	if err != nil || ix.Latest == "" {
+		return IndexSummary{}, false
+	}
+	latest := ix.Find(ix.Latest)
+	if latest == nil {
+		return IndexSummary{}, false
+	}
+	verDir := filepath.Join(dir, ix.Latest)
+	s := IndexSummary{Name: ix.Name, Latest: ix.Latest, PublishedAt: latest.PublishedAt, Versions: len(ix.Versions)}
+	if raw, err := os.ReadFile(filepath.Join(verDir, infoFileName)); err == nil {
+		if info, err := parseInfo(raw); err == nil {
+			s.Description, s.License, s.Owner, s.Tags = info.Description, info.License, info.Owner, info.Tags
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(verDir, manifestFileName)); err == nil {
+		if m, err := parseManifest(raw); err == nil {
+			s.Protocols = sortedProtocols(m.Footprint)
+		}
+	}
+	return s, true
 }

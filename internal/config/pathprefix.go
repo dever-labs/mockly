@@ -21,10 +21,10 @@ func CheckPathPrefix(prefix string) error {
 		return fmt.Errorf("path_prefix %q must not end with \"/\": %s", prefix, rule)
 	}
 	for _, seg := range strings.Split(prefix[1:], "/") {
-		switch {
-		case seg == "":
+		switch seg {
+		case "":
 			return fmt.Errorf("path_prefix %q has an empty segment (\"//\"): %s", prefix, rule)
-		case seg == "." || seg == "..":
+		case ".", "..":
 			return fmt.Errorf("path_prefix %q must not contain a %q segment: %s", prefix, seg, rule)
 		}
 		for _, c := range seg {

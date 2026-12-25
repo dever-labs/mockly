@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -236,7 +237,7 @@ func (l *mockList[T]) decode(r *http.Request) (T, readOnlyInput, error) {
 // validate applies the rules on an entry received from a client.
 func (l *mockList[T]) validate(m *T, ro readOnlyInput) error {
 	if l.sourceOf(m) != "" {
-		return fmt.Errorf(sourceNotSettable)
+		return errors.New(sourceNotSettable)
 	}
 	if l.check != nil {
 		if err := l.check(m); err != nil {
@@ -461,8 +462,8 @@ func (s *Server) knownPacks() []string {
 	}
 	// A pack whose servers all run on ports of its own (port_offset): its
 	// calls are in the shared request log.
-	if s.cfg != nil {
-		for _, own := range s.cfg.PackServers {
+	if cfg := s.currentConfig(); cfg != nil {
+		for _, own := range cfg.PackServers {
 			set[own.Source] = true
 		}
 	}

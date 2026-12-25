@@ -1,0 +1,876 @@
+openapi: "3.1.0"
+info:
+  title: Mockly Pack Registry API
+  description: |
+    HTTP API of the Mockly pack registry server (`mockly registry serve`): the
+    read path that `mockly fetch`, `mockly update` and `mockly start` use,
+    authenticated publishing (`mockly publish`), search, and token
+    verification (`mockly auth login`).
+
+    The four files under `/v1/packs/...` are served byte for byte from the
+    registry's storage directory, so a static file host pointed at that
+    directory implements the read path too.
+
+    All error responses share one shape: `{"error": "<message>"}`.
+
+    Served on the registry's `listen` address (default: **5000**).
+    `/healthz` and `/readyz` are also served on `metrics_listen` when that is
+    an address of its own, which is also the only place `/metrics` is served
+    unless `metrics_listen` is `main`. See https://mockly.dever.dk/registry/
+    for the operator guide.
+
+    Every route can also answer `405` (wrong method, with `Allow`) and `414`
+    (a request target over 8 KiB).
+  version: "1.0.0"
+  license:
+    name: MIT
+    identifier: MIT
+
+servers:
+  - url: https://mockly-packs.dever.dk
+    description: The public registry run by dever-labs
+  - url: http://localhost:5000
+    description: Local registry (default port)
+
+tags:
+  - name: Packs
+    description: Read a pack's version list and the files of a version
+  - name: Publish
+    description: Publish an immutable version of a pack
+  - name: Search
+    description: Search the packs stored in this registry
+  - name: Auth
+    description: Token verification
+  - name: Operations
+    description: Health, readiness and metrics
+
+paths:
+  # ---------------------------------------------------------------------------
+  # Packs (read path)
+  # ---------------------------------------------------------------------------
+  /v1/packs/{namespace}/{name}/index.json:
+    get:
+      tags: [Packs]
+      operationId: getPackIndex
+      summary: List the published versions of a pack
+      description: |
+        Clients resolve `latest` and semver ranges against this list. Served
+        with `Cache-Control: no-cache`. On a mirror, the upstream's versions
+        are merged with the versions already stored locally.
+      security:
+        - {}
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+      responses:
+        "200":
+          description: The pack's version list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Index"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
+        "502":
+          $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
+
+  /v1/packs/{namespace}/{name}/{tag}/manifest.json:
+    get:
+      tags: [Packs]
+      operationId: getManifest
+      summary: Get a version's manifest
+      description: |
+        The small document clients fetch before the tarball: the pack's
+        protocol/port/path footprint and the tarball's digest. Immutable;
+        served with `Cache-Control: public, max-age=31536000, immutable`
+        (`private, ...` on a private registry). On a mirror, a version that is
+        not stored yet is pulled from the upstream first.
+      security:
+        - {}
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/tag"
+      responses:
+        "200":
+          description: The manifest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Manifest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
+        "502":
+          $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
+        "507":
+          $ref: "#/components/responses/MirrorNoRoom"
+
+  /v1/packs/{namespace}/{name}/{tag}/info.json:
+    get:
+      tags: [Packs]
+      operationId: getInfo
+      summary: Get a version's description and mock summary
+      security:
+        - {}
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/tag"
+      responses:
+        "200":
+          description: The pack info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Info"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
+        "502":
+          $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
+        "507":
+          $ref: "#/components/responses/MirrorNoRoom"
+
+  /v1/packs/{namespace}/{name}/{tag}/pack.tar.gz:
+    get:
+      tags: [Packs]
+      operationId: getTarball
+      summary: Download a version's tarball
+      description: |
+        At most 64 MiB. Its sha256 is the `tarball.sha256` of the version's
+        manifest and the `sha256` of its index entry. Range requests are
+        supported. Served with
+        `Content-Disposition: attachment; filename="<namespace>-<name>-<tag>.tar.gz"`.
+      security:
+        - {}
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/tag"
+      responses:
+        "200":
+          description: The pack tarball
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/MirrorThrottled"
+        "500":
+          description: |
+            The stored tarball is damaged: it is not the one (size and
+            digest) the version's manifest names. The registry found it at
+            startup and logged it; it serves none of those bytes until the
+            version is repaired: by publishing the published tarball again,
+            or by restoring the file and restarting the server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/UpstreamUnavailable"
+        "503":
+          $ref: "#/components/responses/MirrorCancelled"
+        "507":
+          $ref: "#/components/responses/MirrorNoRoom"
+
+  # ---------------------------------------------------------------------------
+  # Publish
+  # ---------------------------------------------------------------------------
+  /v1/packs/{namespace}/{name}/{tag}:
+    put:
+      tags: [Publish]
+      operationId: publishVersion
+      summary: Publish a version
+      description: |
+        The request body is the `pack.tar.gz` built by `mockly pack` for
+        exactly this name and tag. Versions are immutable: publishing the
+        identical tarball again answers 200, different bytes for an existing
+        tag answer 409. For a version whose stored tarball is damaged (see
+        the 500 of the tarball download), publishing the published tarball
+        (the sha256 `index.json` lists) repairs it and answers 200; other
+        bytes still answer 409.
+
+        Everything that can refuse the publish without the upload is checked
+        before the body is read: the token (401), the reference (400), the
+        namespace permission (403), the declared size (413), the server
+        shutting down (503), the upload slots (429), the storage (503, 507),
+        the version cap (400) and, on a mirror, the name's owner (409, 503).
+        A client sending `Expect: 100-continue` is then refused without
+        uploading. A version that exists with different content is only
+        found to conflict (409) once the upload is in.
+
+        The upload is streamed to the storage directory and held to the
+        transfer rules: cut off (408) after 60s without a byte, below
+        `min_transfer_rate` (default 16 KiB/s, averaged over 30s of waiting),
+        or past `max_upload_duration` (default 10m).
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/tag"
+      requestBody:
+        required: true
+        content:
+          application/gzip:
+            schema:
+              type: string
+              format: binary
+              maxLength: 67108864
+      responses:
+        "201":
+          description: Version created. The body is the manifest now served for it.
+          headers:
+            Location:
+              description: Path of the version's manifest.json
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Manifest"
+        "200":
+          description: |
+            The identical tarball was already published; nothing changed. Or
+            the version's stored tarball was damaged and these, its published
+            bytes, replaced it (the served manifest and index are unchanged).
+          headers:
+            Location:
+              description: Path of the version's manifest.json
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Manifest"
+        "400":
+          description: |
+            The tag is not an exact semver version (`latest`, a range, build
+            metadata such as `1.0.0+build.5`, or a leading zero are refused);
+            the upload is not a valid pack built for this name and tag; or the
+            pack already has `max_versions_per_pack` versions, or 10,000 (the
+            most an `index.json` may list; the 10,001st version is refused).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The token may not publish to this namespace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: |
+            The version is already published with different content; or, on a
+            mirror, the pack name belongs to the upstream registry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "408":
+          description: |
+            The upload was cut off: no byte for 60s, slower than
+            `min_transfer_rate`, or longer than `max_upload_duration`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The tarball is over the 64 MiB limit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: |
+            Every upload slot is taken (`max_concurrent_uploads`, default 8,
+            or `max_concurrent_uploads_per_token`, default 2). Sent before
+            any of the upload is read.
+          headers:
+            Retry-After:
+              description: Seconds to wait (2)
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: |
+            The registry is shutting down (with `Retry-After`; an upload being
+            received is cut off and answered this), its storage can't be
+            written (it serves reads only), or, on a mirror, the upstream
+            could not be asked whether it owns this pack name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "507":
+          description: |
+            No room: the volume would have less than `min_free_bytes`
+            (default 256 MiB) free, it ran out of space, or the publish would
+            exceed `max_storage_bytes` or `max_namespace_bytes`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  # ---------------------------------------------------------------------------
+  # Search
+  # ---------------------------------------------------------------------------
+  /v1/search:
+    get:
+      tags: [Search]
+      operationId: searchPacks
+      summary: Search the packs stored in this registry
+      description: |
+        Every whitespace-separated term of `q` must appear, case-insensitively
+        and as a substring, in the pack's name, description, owner, tags or
+        protocols. Results are sorted by name. A mirror searches what it has
+        stored, not its upstream.
+      security:
+        - {}
+        - bearerToken: []
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Search terms. Empty lists every pack. At most 256 bytes and 8 distinct terms.
+          schema:
+            type: string
+            maxLength: 256
+        - name: limit
+          in: query
+          required: false
+          description: Page size. Values above 200 are treated as 200.
+          schema:
+            type: integer
+            minimum: 1
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          description: Number of results to skip.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: One page of matching packs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+        "400":
+          description: "`limit` or `offset` is not a valid number, or `q` is over 256 bytes or 8 terms."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ---------------------------------------------------------------------------
+  # Auth
+  # ---------------------------------------------------------------------------
+  /v1/auth/whoami:
+    get:
+      tags: [Auth]
+      operationId: whoAmI
+      summary: Identify the presented token
+      description: |
+        Returns the configured name of the token and the namespaces it may
+        publish to. `mockly auth login` uses it to check a credential before
+        storing it.
+      security:
+        - bearerToken: []
+      responses:
+        "200":
+          description: The token's identity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Identity"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ---------------------------------------------------------------------------
+  # Operations
+  # ---------------------------------------------------------------------------
+  /healthz:
+    get:
+      tags: [Operations]
+      operationId: healthz
+      summary: Liveness probe
+      security:
+        - {}
+      responses:
+        "200":
+          description: The process is up and serving
+          content:
+            text/plain:
+              schema:
+                type: string
+                examples: ["ok\n"]
+
+  /readyz:
+    get:
+      tags: [Operations]
+      operationId: readyz
+      summary: Readiness probe
+      description: |
+        The status code says whether reads work: 200 while the storage
+        directory can be read, including while the volume is full or
+        read-only and publishes are refused (`"status": "degraded"`); 503
+        (`"status": "unavailable"`) when it can't be read. Whether publishes
+        are accepted is in the body. The storage is looked at at most once a
+        second.
+      security:
+        - {}
+      responses:
+        "200":
+          description: Reads work (`status` is `ready` or `degraded`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        "503":
+          description: The storage directory can't be read (`status` is `unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+
+  /metrics:
+    get:
+      tags: [Operations]
+      operationId: metrics
+      summary: Prometheus metrics
+      description: |
+        Prometheus text exposition format. Served only where `metrics_listen`
+        says: nowhere by default (404), on the main listener with
+        `metrics_listen: main`, or on a listener of its own (`":9090"`), in
+        which case the main listener answers 404.
+      security:
+        - {}
+      responses:
+        "200":
+          description: Metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: |
+        A registry token, sent as `Authorization: Bearer <token>`. Required
+        for publishing and for `/v1/auth/whoami`; required for reads and
+        search only on a registry configured with `private: true`.
+
+  parameters:
+    namespace:
+      name: namespace
+      in: path
+      required: true
+      description: Pack namespace
+      schema:
+        type: string
+        pattern: "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+      example: payments-team
+    name:
+      name: name
+      in: path
+      required: true
+      description: Pack name
+      schema:
+        type: string
+        pattern: "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+      example: payments-api
+    tag:
+      name: tag
+      in: path
+      required: true
+      description: An exact semver version. `latest` and ranges are not accepted.
+      schema:
+        type: string
+      example: 1.0.0
+
+  responses:
+    Unauthorized:
+      description: |
+        A token is required and none, or an unknown one, was presented.
+      headers:
+        WWW-Authenticate:
+          description: 'Always `Bearer realm="mockly-registry"`'
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: No such pack, version, file or route.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamUnavailable:
+      description: |
+        Mirror only: the upstream registry could not be reached, or served
+        something unusable, and the requested content is not stored locally.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MirrorThrottled:
+      description: |
+        Mirror only: too many lookups of pack names the mirror knows nothing
+        about (`upstream.max_lookups_per_second`, default 20).
+      headers:
+        Retry-After:
+          description: Seconds to wait
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MirrorCancelled:
+      description: |
+        Mirror only: the lookup or pull-through was cancelled (the server is
+        stopping, or the request went away). Try again.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MirrorNoRoom:
+      description: |
+        Mirror only: the version is not stored and can't be pulled through,
+        because the storage is full (below `min_free_bytes`) or not writable.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    ReadyResponse:
+      type: object
+      required: [status, storage]
+      properties:
+        status:
+          type: string
+          enum: [ready, degraded, unavailable]
+          description: |
+            `ready`: reads are served and publishes accepted. `degraded`:
+            reads are served, publishes are refused (the volume is full,
+            read-only or below `min_free_bytes`). `unavailable`: the storage
+            directory can't be read (the response is a 503).
+        storage:
+          type: object
+          required: [readable, writable, accepting_publishes, min_free_bytes]
+          properties:
+            readable:
+              type: boolean
+            writable:
+              type: boolean
+            accepting_publishes:
+              type: boolean
+              description: Readable, writable and at least `min_free_bytes` free.
+            free_bytes:
+              type: integer
+              description: Omitted where it can't be measured.
+            total_bytes:
+              type: integer
+              description: Omitted where it can't be measured.
+            min_free_bytes:
+              type: integer
+              description: The configured `min_free_bytes` (0 when the check is disabled).
+      example:
+        status: ready
+        storage:
+          readable: true
+          writable: true
+          accepting_publishes: true
+          free_bytes: 9663676416
+          total_bytes: 10464022528
+          min_free_bytes: 268435456
+
+    Error:
+      description: |
+        The body of every error response. Errors are served with
+        `Cache-Control: no-store`, whatever the endpoint caches on success.
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+      example:
+        error: no such version
+
+    Index:
+      type: object
+      description: Every published version of one pack.
+      required: [schema_version, name, versions]
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+        name:
+          type: string
+          description: "`namespace/name`"
+        latest:
+          type: string
+          description: The highest stable version, else the highest pre-release.
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/IndexVersion"
+      example:
+        schema_version: 1
+        name: payments-team/payments-api
+        latest: 1.1.0
+        versions:
+          - tag: 1.0.0
+            published_at: "2026-12-25T01:33:13.850930301Z"
+            sha256: 97311d9c10304614de86338af127bee056e48662afe5c6d1c7382e3cd0ae2718
+          - tag: 1.1.0
+            published_at: "2026-12-25T01:33:13.901224259Z"
+            sha256: 8922680e436804e5c171d9a196186bde969814ec3cca365605e5e472535a8503
+
+    IndexVersion:
+      type: object
+      required: [tag, published_at, sha256]
+      properties:
+        tag:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        sha256:
+          type: string
+          description: Hex sha256 of the version's pack.tar.gz
+          pattern: "^[0-9a-f]{64}$"
+
+    Manifest:
+      type: object
+      required: [schema_version, name, tag, entrypoint, footprint]
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+        name:
+          type: string
+          description: "`namespace/name`"
+        tag:
+          type: string
+        entrypoint:
+          type: string
+          description: Path of the pack's root config file inside the tarball
+        mockly_min_version:
+          type: string
+          description: Informational; not enforced by any client yet.
+        footprint:
+          $ref: "#/components/schemas/Footprint"
+        tarball:
+          $ref: "#/components/schemas/TarballInfo"
+      example:
+        schema_version: 1
+        name: payments-team/payments-api
+        tag: 1.0.0
+        entrypoint: mockly.yaml
+        footprint:
+          http:
+            - port: 8080
+              paths: ["/payments/{id}"]
+        tarball:
+          sha256: 97311d9c10304614de86338af127bee056e48662afe5c6d1c7382e3cd0ae2718
+          size_bytes: 701
+
+    Footprint:
+      type: object
+      description: |
+        What the pack binds, keyed by protocol name (`http`, `grpc`, `redis`,
+        ...). Clients use it for the port conflict check before downloading
+        the tarball.
+      additionalProperties:
+        type: array
+        items:
+          $ref: "#/components/schemas/Endpoint"
+
+    Endpoint:
+      type: object
+      required: [port]
+      properties:
+        port:
+          type: integer
+        paths:
+          type: array
+          description: |
+            HTTP, WebSocket and GraphQL paths served on the port. An HTTP
+            regex path is written `re:<regex>`.
+          items:
+            type: string
+        services:
+          type: array
+          description: gRPC methods served on the port
+          items:
+            type: string
+        passive_ports:
+          type: object
+          description: |
+            The pool of ports the server opens short-lived listeners in,
+            besides `port`: the FTP passive data-port range. Moved by
+            `port_offset` along with `port`. Absent when there is none.
+          required: [from, to]
+          properties:
+            from:
+              type: integer
+            to:
+              type: integer
+
+    TarballInfo:
+      type: object
+      description: Present in the served manifest; absent from the copy inside the tarball.
+      required: [sha256, size_bytes]
+      properties:
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        size_bytes:
+          type: integer
+
+    Info:
+      type: object
+      required: [schema_version, name, tag]
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+        name:
+          type: string
+        tag:
+          type: string
+        description:
+          type: string
+        license:
+          type: string
+        owner:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        mocks:
+          type: array
+          items:
+            $ref: "#/components/schemas/MockSummary"
+
+    MockSummary:
+      type: object
+      required: [id, protocol]
+      properties:
+        id:
+          type: string
+        protocol:
+          type: string
+        surface:
+          type: string
+          description: |
+            A protocol-appropriate locator: `GET /api/x` for HTTP, a gRPC
+            method, a GraphQL operation, a WebSocket path.
+
+    SearchResponse:
+      type: object
+      required: [results, total]
+      properties:
+        results:
+          type: array
+          description: The page selected by `offset` and `limit`
+          items:
+            $ref: "#/components/schemas/PackSummary"
+        total:
+          type: integer
+          description: Number of matches across all pages
+
+    PackSummary:
+      type: object
+      description: One pack, described by its latest version.
+      required: [name, latest, published_at, versions]
+      properties:
+        name:
+          type: string
+        latest:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        versions:
+          type: integer
+          description: Number of published versions
+        description:
+          type: string
+        license:
+          type: string
+        owner:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        protocols:
+          type: array
+          items:
+            type: string
+
+    Identity:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: The token's configured name
+        publish:
+          type: array
+          description: Namespace glob patterns the token may publish to. Absent for a read-only token.
+          items:
+            type: string
+      example:
+        name: ci
+        publish: ["payments-team", "acme-*"]

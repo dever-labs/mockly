@@ -120,4 +120,17 @@ class SuspendingTest {
         verify(server).waitForCalls("get-user", 2, timeout)
         assertEquals(summary, result)
     }
+
+    @Test
+    fun `waitForCallsSuspending with a pack delegates to the pack overload`() = runTest {
+        val server = mockitoMock(MocklyServer::class.java)
+        val summary = CallSummary("m1", 1, emptyList())
+        val timeout = Duration.ofSeconds(1)
+        `when`(server.waitForCalls("m1", 1, timeout, "reg.example.com/acme/pay")).thenReturn(summary)
+
+        val result = server.waitForCallsSuspending("m1", 1, timeout, "reg.example.com/acme/pay")
+
+        assertEquals(summary, result)
+        verify(server).waitForCalls("m1", 1, timeout, "reg.example.com/acme/pay")
+    }
 }

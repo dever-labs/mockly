@@ -165,7 +165,15 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public List<CallEntry> getLogs(String matchedId) throws IOException, InterruptedException {
-        HttpResponse<String> resp = get(withMatchedId("/api/logs", matchedId));
+        return getLogs(matchedId, null);
+    }
+
+    /**
+     * Returns recorded logs that matched the mock with {@code matchedId} in mock pack {@code pack}
+     * ({@code host/namespace/name}, sent as {@code ?pack=}); a {@code null} pack means the local mock.
+     */
+    public List<CallEntry> getLogs(String matchedId, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = get(withQuery("/api/logs", "matched_id", matchedId, "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("getLogs failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -184,7 +192,12 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public int getLogsCount(String matchedId) throws IOException, InterruptedException {
-        HttpResponse<String> resp = get(withMatchedId("/api/logs/count", matchedId));
+        return getLogsCount(matchedId, null);
+    }
+
+    /** As {@link #getLogs(String, String)}, the number of those logs. */
+    public int getLogsCount(String matchedId, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = get(withQuery("/api/logs/count", "matched_id", matchedId, "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("getLogsCount failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -274,7 +287,15 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public CallSummary getCalls(String mockId) throws IOException, InterruptedException {
-        HttpResponse<String> resp = get("/api/calls/http/" + mockId);
+        return getCalls(mockId, null);
+    }
+
+    /**
+     * Returns the recorded calls of the mock with {@code mockId} in mock pack {@code pack}
+     * ({@code host/namespace/name}, sent as {@code ?pack=}); a {@code null} pack means the local mock.
+     */
+    public CallSummary getCalls(String mockId, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = get(withQuery("/api/calls/http/" + mockId, "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("getCalls failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -282,7 +303,12 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public void clearCalls(String mockId) throws IOException, InterruptedException {
-        HttpResponse<String> resp = delete("/api/calls/http/" + mockId);
+        clearCalls(mockId, null);
+    }
+
+    /** Clears the recorded calls of a mock, addressed as {@link #getCalls(String, String)} does. */
+    public void clearCalls(String mockId, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = delete(withQuery("/api/calls/http/" + mockId, "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("clearCalls failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -297,8 +323,14 @@ public class MocklyServer implements AutoCloseable {
 
     public CallSummary waitForCalls(String mockId, int count, Duration timeout)
             throws IOException, InterruptedException {
+        return waitForCalls(mockId, count, timeout, null);
+    }
+
+    /** Waits on a mock addressed as {@link #getCalls(String, String)} does. */
+    public CallSummary waitForCalls(String mockId, int count, Duration timeout, String pack)
+            throws IOException, InterruptedException {
         String json = "{\"count\":" + count + ",\"timeout\":\"" + timeout.toMillis() + "ms\"}";
-        HttpResponse<String> resp = post("/api/calls/http/" + mockId + "/wait", json);
+        HttpResponse<String> resp = post(withQuery("/api/calls/http/" + mockId + "/wait", "pack", pack), json);
         if (resp.statusCode() == 408) {
             throw new IOException("waitForCalls: timeout waiting for " + count
                     + " call(s) on '" + mockId + "'");
@@ -811,18 +843,14 @@ public class MocklyServer implements AutoCloseable {
                 extractStringMap(obj, "headers"),
                 extractString(obj, "body"),
                 extractString(obj, "matched_id"),
-                extractStringMap(obj, "path_params")
+                extractStringMap(obj, "path_params"),
+                extractString(obj, "matched_source")
         );
     }
 
     static String extractString(String json, String key) {
-        String needle = "\"" + key + "\"";
-        int ki = json.indexOf(needle);
-        if (ki < 0) return null;
-        int colon = json.indexOf(':', ki + needle.length());
-        if (colon < 0) return null;
-        int start = colon + 1;
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
+        int start = valueStart(json, key);
+        if (start < 0) return null;
         if (start >= json.length()) return null;
         if (json.charAt(start) == '"') {
             StringBuilder sb = new StringBuilder();
@@ -853,13 +881,8 @@ public class MocklyServer implements AutoCloseable {
     }
 
     static long extractLong(String json, String key) {
-        String needle = "\"" + key + "\"";
-        int ki = json.indexOf(needle);
-        if (ki < 0) return 0;
-        int colon = json.indexOf(':', ki + needle.length());
-        if (colon < 0) return 0;
-        int start = colon + 1;
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
+        int start = valueStart(json, key);
+        if (start < 0) return 0;
         int end = start;
         while (end < json.length() && (Character.isDigit(json.charAt(end)) || json.charAt(end) == '-')) end++;
         if (end == start) return 0;
@@ -867,13 +890,8 @@ public class MocklyServer implements AutoCloseable {
     }
 
     private static Boolean extractBoolean(String json, String key) {
-        String needle = "\"" + key + "\"";
-        int ki = json.indexOf(needle);
-        if (ki < 0) return null;
-        int colon = json.indexOf(':', ki + needle.length());
-        if (colon < 0) return null;
-        int start = colon + 1;
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
+        int start = valueStart(json, key);
+        if (start < 0) return null;
         if (json.startsWith("true", start)) return true;
         if (json.startsWith("false", start)) return false;
         return null;
@@ -937,13 +955,8 @@ public class MocklyServer implements AutoCloseable {
     }
 
     private static String extractObjectJson(String json, String key) {
-        String needle = "\"" + key + "\"";
-        int ki = json.indexOf(needle);
-        if (ki < 0) return null;
-        int colon = json.indexOf(':', ki + needle.length());
-        if (colon < 0) return null;
-        int start = colon + 1;
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
+        int start = valueStart(json, key);
+        if (start < 0) return null;
         if (start >= json.length() || json.charAt(start) != '{') return null;
         int end = matchingBracket(json, start, '{', '}');
         if (end < 0) return null;
@@ -951,13 +964,8 @@ public class MocklyServer implements AutoCloseable {
     }
 
     private static String extractArrayJson(String json, String key) {
-        String needle = "\"" + key + "\"";
-        int ki = json.indexOf(needle);
-        if (ki < 0) return null;
-        int colon = json.indexOf(':', ki + needle.length());
-        if (colon < 0) return null;
-        int start = colon + 1;
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
+        int start = valueStart(json, key);
+        if (start < 0) return null;
         if (start >= json.length() || json.charAt(start) != '[') return null;
         int end = matchingBracket(json, start, '[', ']');
         if (end < 0) return null;
@@ -965,7 +973,49 @@ public class MocklyServer implements AutoCloseable {
     }
 
     private static boolean containsKey(String json, String key) {
-        return json.contains("\"" + key + "\"");
+        return valueStart(json, key) >= 0;
+    }
+
+    /**
+     * Returns the index where the value of {@code key} starts, looking only at the
+     * keys of the outermost object of {@code json} (or, for a fragment that does not
+     * start with '{', at its own top level) — never at a key of a nested object or a
+     * look-alike inside a string — or -1 when there is no such key. A newer server
+     * adds fields, nested ones too, so a plain text search would find the wrong one.
+     */
+    static int valueStart(String json, String key) {
+        int i = 0;
+        int n = json.length();
+        while (i < n && Character.isWhitespace(json.charAt(i))) i++;
+        int keyDepth = i < n && json.charAt(i) == '{' ? 1 : 0;
+        int depth = 0;
+        while (i < n) {
+            char c = json.charAt(i);
+            if (c == '"') {
+                int end = i + 1;
+                StringBuilder token = new StringBuilder();
+                while (end < n && json.charAt(end) != '"') {
+                    if (json.charAt(end) == '\\' && end + 1 < n) {
+                        end++;
+                    }
+                    token.append(json.charAt(end));
+                    end++;
+                }
+                int after = end + 1;
+                while (after < n && Character.isWhitespace(json.charAt(after))) after++;
+                if (depth == keyDepth && after < n && json.charAt(after) == ':' && token.toString().equals(key)) {
+                    int start = after + 1;
+                    while (start < n && Character.isWhitespace(json.charAt(start))) start++;
+                    return start < n ? start : -1;
+                }
+                i = end + 1;
+                continue;
+            }
+            if (c == '{' || c == '[') depth++;
+            else if (c == '}' || c == ']') depth--;
+            i++;
+        }
+        return -1;
     }
 
     private static List<String> parseStringArray(String arrayBody) {
@@ -1055,10 +1105,18 @@ public class MocklyServer implements AutoCloseable {
         return arrayBody == null ? "[]" : "[" + arrayBody + "]";
     }
 
-    private static String withMatchedId(String path, String matchedId) {
-        if (matchedId == null || matchedId.isEmpty()) {
-            return path;
+    /** Appends the non-empty name/value pairs to path as a URL-encoded query. */
+    static String withQuery(String path, String... namesAndValues) {
+        StringBuilder sb = new StringBuilder(path);
+        char sep = '?';
+        for (int i = 0; i + 1 < namesAndValues.length; i += 2) {
+            String value = namesAndValues[i + 1];
+            if (value == null || value.isEmpty()) {
+                continue;
+            }
+            sb.append(sep).append(namesAndValues[i]).append('=').append(URLEncoder.encode(value, StandardCharsets.UTF_8));
+            sep = '&';
         }
-        return path + "?matched_id=" + URLEncoder.encode(matchedId, StandardCharsets.UTF_8);
+        return sb.toString();
     }
 }

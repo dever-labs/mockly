@@ -369,13 +369,14 @@ func (h *mockHook) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet
 			return
 		}
 		h.srv.log.Log(logger.Entry{
-			Protocol:   "mqtt",
-			Method:     "PUBLISH_RESP",
-			Path:       responseTopic,
-			Status:     0,
-			Body:       responsePayload,
-			MatchedID:  mock.ID,
-			PathParams: topicParams,
+			Protocol:      "mqtt",
+			Method:        "PUBLISH_RESP",
+			Path:          responseTopic,
+			Status:        0,
+			Body:          responsePayload,
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
+			PathParams:    topicParams,
 		})
 	}()
 

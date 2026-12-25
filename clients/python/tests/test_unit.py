@@ -717,3 +717,59 @@ def test_wait_for_calls_raises_on_408(rich_fake_server):
     rich_fake_server.set_response(408, json.dumps({"error": "timeout"}))
     with pytest.raises(RuntimeError):
         _make_mockly_server(rich_fake_server.base_url).wait_for_calls("m1", count=2, timeout_seconds=5)
+
+
+# ---------------------------------------------------------------------------
+# ?pack= on the helpers that address a mock by ID
+# ---------------------------------------------------------------------------
+
+_PACK = "reg.example.com/acme/pay"
+_PACK_Q = "pack=reg.example.com%2Facme%2Fpay"
+
+
+@pytest.mark.parametrize(
+    "call, body, method, with_pack, bare",
+    [
+        (lambda s, **kw: s.get_calls("m1", **kw), '{"mock_id":"m1","count":0,"calls":[]}',
+         "GET", f"/api/calls/http/m1?{_PACK_Q}", "/api/calls/http/m1"),
+        (lambda s, **kw: s.clear_calls("m1", **kw), "{}",
+         "DELETE", f"/api/calls/http/m1?{_PACK_Q}", "/api/calls/http/m1"),
+        (lambda s, **kw: s.wait_for_calls("m1", 1, 1, **kw), '{"mock_id":"m1","count":1,"calls":[]}',
+         "POST", f"/api/calls/http/m1/wait?{_PACK_Q}", "/api/calls/http/m1/wait"),
+        (lambda s, **kw: s.get_logs("m1", **kw), "[]",
+         "GET", f"/api/logs?matched_id=m1&{_PACK_Q}", "/api/logs?matched_id=m1"),
+        (lambda s, **kw: s.get_logs_count("m1", **kw), '{"count":0}',
+         "GET", f"/api/logs/count?matched_id=m1&{_PACK_Q}", "/api/logs/count?matched_id=m1"),
+    ],
+    ids=["get_calls", "clear_calls", "wait_for_calls", "get_logs", "get_logs_count"],
+)
+def test_pack_is_sent_only_when_given(rich_fake_server, call, body, method, with_pack, bare):
+    rich_fake_server.set_response(200, body)
+    srv = _make_mockly_server(rich_fake_server.base_url)
+    call(srv, pack=_PACK)
+    call(srv)
+    call(srv, pack=None)
+    assert [(m, full) for m, _, full, _ in rich_fake_server.requests] == [
+        (method, with_pack),
+        (method, bare),
+        (method, bare),
+    ]
+
+
+def test_call_entry_parses_matched_source(rich_fake_server):
+    entry = {**_sample_call_entry(), "matched_source": _PACK}
+    rich_fake_server.set_response(200, json.dumps([entry]))
+    result = _make_mockly_server(rich_fake_server.base_url).get_logs("m1", pack=_PACK)
+    assert result[0].matched_source == _PACK
+
+
+# A newer server adds fields (effective_path and source on a mock,
+# near_misses on a log entry, and more later): parsing must ignore them.
+def test_responses_with_unknown_fields_parse(rich_fake_server):
+    srv = _make_mockly_server(rich_fake_server.base_url)
+    rich_fake_server.set_response(200, '[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]')
+    [mock] = srv.list_mocks()
+    assert (mock.id, mock.request.path, mock.response.status) == ("m1", "/ping", 201)
+    rich_fake_server.set_response(200, '[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]')
+    [entry] = srv.get_logs()
+    assert (entry.id, entry.matched_id) == ("c1", "m1")

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -316,6 +317,13 @@ func TestBuildAppliesReaderNameRules(t *testing.T) {
 		"segment too long":     {[]string{"fixtures/" + strings.Repeat("x", 129)}, "over the 128-byte limit"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "colon" && runtime.GOOS == "windows" {
+				// NTFS reads "a:b.txt" as the stream "b.txt" of a file "a",
+				// so the fixture is a file named "a", which is a fine name.
+				// No Windows source tree can hold a ':' name; the rule is
+				// covered without the filesystem by TestInspectArchiveNameHygiene.
+				t.Skip("SKIPPED: Windows can't create a file name containing ':'")
+			}
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "pack.yaml"), "include:\n  - \"**\"\n")
 			writeFile(t, filepath.Join(dir, "mockly.yaml"), sampleEntrypoint)
@@ -352,5 +360,46 @@ func TestBuildOutputPassesInspection(t *testing.T) {
 	}
 	if info.Tarball != *res.Tarball || len(info.Files) != len(res.Files) {
 		t.Fatalf("inspected %+v (%d files), built %+v (%d files)", info.Tarball, len(info.Files), res.Tarball, len(res.Files))
+	}
+}
+
+// TestBuildChecksumsAreSortedByPath is the regression test for
+// CHECKSUMS.sha256 being sorted by its whole lines — by digest, that is —
+// while it is documented (and read by people) as sorted by path.
+func TestBuildChecksumsAreSortedByPath(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	dir := sampleSource(t)
+	// Contents whose digests sort the other way round from their paths.
+	b := mustRead(t, filepath.Join(dir, "fixtures/nested/b.json"))
+	bSum := sha256.Sum256([]byte(b))
+	for i := 0; ; i++ {
+		a := fmt.Sprintf(`{"a":%d}`, i)
+		if aSum := sha256.Sum256([]byte(a)); hex.EncodeToString(aSum[:]) > hex.EncodeToString(bSum[:]) {
+			writeFile(t, filepath.Join(dir, "fixtures/a.json"), a)
+			break
+		}
+	}
+	ref, err := pack.ParseReference("h.io/team/sample:1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := pack.Build(dir, ref, pack.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(readTarball(t, res.TarballPath)["CHECKSUMS.sha256"]), "\n"), "\n")
+	var paths, digests []string
+	for _, line := range lines {
+		sum, p, ok := strings.Cut(line, "  ")
+		if !ok {
+			t.Fatalf("malformed line %q", line)
+		}
+		digests, paths = append(digests, sum), append(paths, p)
+	}
+	if want := []string{"fixtures/a.json", "fixtures/nested/b.json", "mockly.yaml"}; strings.Join(paths, ",") != strings.Join(want, ",") {
+		t.Fatalf("CHECKSUMS.sha256 lists %v, want %v (sorted by path)", paths, want)
+	}
+	if sort.StringsAreSorted(digests) {
+		t.Fatal("fixture: the digests are in path order too, so this proves nothing")
 	}
 }

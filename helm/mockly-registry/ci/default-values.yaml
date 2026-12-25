@@ -1,0 +1,6 @@
+# The chart's defaults: a public-read registry without tokens. Only the image
+# version is named, which a chart from a git checkout needs (a released chart
+# carries it as its appVersion).
+# (chart-testing and scripts/helm-check.sh render every ci/*-values.yaml.)
+image:
+  tag: 0.18.0

@@ -68,7 +68,9 @@
         "clients/php/README.md",
         "clients/rust/README.md",
         "clients/rust-testcontainers/README.md",
-        "clients/dotnet/README.md"
+        "clients/dotnet/README.md",
+
+        "helm/mockly-registry/Chart.yaml"
       ]
     }
   }

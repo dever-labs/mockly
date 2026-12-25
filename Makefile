@@ -74,3 +74,8 @@ test-tc-node:
 ## test-tc-python: Run Python Testcontainers integration tests
 test-tc-python:
 	cd clients/python-testcontainers && python3 -m pytest -m integration tests/ -v
+
+## helm-check: Lint, render and validate the mockly-registry Helm chart (as CI does)
+.PHONY: helm-check
+helm-check:
+	./scripts/helm-check.sh

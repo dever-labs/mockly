@@ -327,11 +327,14 @@ func (r *jsonReader) footprint() (Footprint, error) {
 				}
 				switch key {
 				case "port":
-					var n int64
-					if n, err = r.integer("a port"); err == nil && (n < math.MinInt32 || n > math.MaxInt32) {
-						err = fmt.Errorf("the port %d is out of range", n)
+					n, err := r.integer("a port")
+					if err != nil {
+						return err
 					}
-					ep.Port = int(n)
+					if n < math.MinInt32 || n > math.MaxInt32 {
+						return fmt.Errorf("the port %d is out of range", n)
+					}
+					ep.Port = int(n) // within int32: checked above
 				case "passive_ports":
 					ep.PassivePorts, err = r.portRange()
 				case "paths":
@@ -358,17 +361,21 @@ func (r *jsonReader) portRange() (*PortRange, error) {
 	var pr PortRange
 	seen := 0
 	err := r.object("passive_ports", portRangeKeys, func(key string) (err error) {
-		var n int64
 		switch key {
 		case "from", "to":
 			seen++
-			if n, err = r.integer("a passive port"); err == nil && (n < 1 || n > maxPort) {
-				err = fmt.Errorf("the passive port %d is out of range (1-%d)", n, maxPort)
+			n, err := r.integer("a passive port")
+			if err != nil {
+				return err
 			}
+			if n < 1 || n > maxPort {
+				return fmt.Errorf("the passive port %d is out of range (1-%d)", n, maxPort)
+			}
+			port := int(n) // within 1-maxPort: checked above
 			if key == "from" {
-				pr.From = int(n)
+				pr.From = port
 			} else {
-				pr.To = int(n)
+				pr.To = port
 			}
 		default:
 			err = r.skip()

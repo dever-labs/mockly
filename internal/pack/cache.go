@@ -487,11 +487,24 @@ func extractArchive(path, dir string, durable bool) (*ArchiveInfo, error) {
 			return fmt.Errorf("pack: unsafe file name %q in archive", name)
 		}
 		dst := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
+		// Every directory under dir is made here, so the ones that exist
+		// are known: only the missing levels are created, one Mkdir each.
+		// (os.MkdirAll would first Stat the directory, fail, and Stat its
+		// parent — two more path syscalls per file, which Windows makes
+		// costly: each converts a long path to an extended-length UTF-16
+		// copy.)
+		var missing []string
 		for d := filepath.Dir(dst); !dirs[d]; d = filepath.Dir(d) {
-			dirs[d] = true
+			if d == filepath.Dir(d) {
+				return fmt.Errorf("pack: %q is not inside %q", dst, dir)
+			}
+			missing = append(missing, d)
+		}
+		for i := len(missing) - 1; i >= 0; i-- {
+			if err := os.Mkdir(missing[i], 0o755); err != nil {
+				return err
+			}
+			dirs[missing[i]] = true
 		}
 		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // cache files are not secret
 		if err != nil {

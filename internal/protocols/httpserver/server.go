@@ -4,11 +4,14 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +43,42 @@ type Server struct {
 	callCounts map[string]int64 // mock ID → total call count (for sequences + API)
 
 	recorder *recorder // non-nil when HTTP record mode is enabled
+
+	errLog io.Writer // where request-time errors are logged; os.Stderr unless SetErrorLog
+}
+
+// SetErrorLog sends the server's request-time error log (e.g. a body file
+// that can't be read) to w instead of os.Stderr. Call it before Start.
+func (s *Server) SetErrorLog(w io.Writer) {
+	s.errLog = w
+}
+
+// logBodyError logs, at error level, that a mock's body file could not be
+// read, with the full path and cause (err carries both).
+func (s *Server) logBodyError(source, id string, err error) {
+	w := s.errLog
+	if w == nil {
+		w = os.Stderr
+	}
+	_, _ = fmt.Fprintf(w, "error: http mock %s: %v\n", describeMock(source, id), err)
+}
+
+// bodyErrorResponse is the 500 body for a mock whose body file could not
+// be read. It names the mock but never the file's path.
+func bodyErrorResponse(source, id string) string {
+	b, _ := json.Marshal(map[string]string{
+		"error": "mockly: the body of mock " + describeMock(source, id) + " could not be read; see the server log",
+	})
+	return string(b)
+}
+
+// describeMock names a mock as `"id"`, or `"id" (pack <source>)` for one
+// that comes from a pack.
+func describeMock(source, id string) string {
+	if source == "" {
+		return strconv.Quote(id)
+	}
+	return strconv.Quote(id) + " (pack " + source + ")"
 }
 
 // New creates a Server. The mocks slice is taken from cfg initially but can
@@ -206,7 +245,6 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 }
 
-
 // listenerLabel renders a listener name for error messages: the default
 // listener (name "") is labeled "default" instead of an empty string.
 func listenerLabel(name string) string {
@@ -243,6 +281,63 @@ func noSniffMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isScriptableXML reports whether a response of this Content-Type is an XML
+// document a browser renders and runs script in: SVG, and generic XML (which
+// may hold XHTML-namespaced elements). Those are templated with the plain,
+// non-escaping engine — XML and SOAP mocks echo request data, XML included,
+// on purpose — so request-derived data in them is not escaped. HTML and
+// XHTML are not included: they are escaped (engine.RenderHTML), and an HTML
+// mock's own scripts are meant to run.
+//
+// A malformed Content-Type is judged by its media type all the same:
+// browsers ignore a parameter they can't parse (ParseMediaType still returns
+// the type, with ErrInvalidMediaParameter). Anything else that doesn't parse
+// is split the way a browser splits it — into comma-separated values, each
+// typed by what precedes its first ";" — and is scriptable if any value is.
+func isScriptableXML(contentType string) bool {
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err == nil || errors.Is(err, mime.ErrInvalidMediaParameter) {
+		return scriptableXMLType(mt)
+	}
+	for _, value := range strings.Split(contentType, ",") {
+		mt, _, _ := strings.Cut(value, ";")
+		if scriptableXMLType(mt) {
+			return true
+		}
+	}
+	return false
+}
+
+// scriptableXMLType is isScriptableXML for a bare media type.
+func scriptableXMLType(mt string) bool {
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	if mt == "application/xhtml+xml" {
+		return false
+	}
+	return mt == "text/xml" || mt == "application/xml" || strings.HasSuffix(mt, "+xml")
+}
+
+// sandboxScriptableXML sets "Content-Security-Policy: sandbox" on a response
+// that isScriptableXML, unless the mock declared a policy of its own: a
+// browser then renders the document with scripts disabled, so request data
+// echoed into it unescaped can't run as script (reflected XSS). Clients
+// other than browsers ignore the header.
+func sandboxScriptableXML(h http.Header) {
+	if h.Get("Content-Security-Policy") == "" && isScriptableXML(h.Get("Content-Type")) {
+		h.Set("Content-Security-Policy", "sandbox")
+	}
+}
+
+// headerSet reports whether headers has name, in any letter case.
+func headerSet(headers map[string]string, name string) bool {
+	for k := range headers {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // mocksForListener filters mocks down to the ones reachable on listenerName:
@@ -345,6 +440,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	delay := time.Duration(0)
 	var stream *config.HTTPStream
 	var reqCtx engine.RequestContext
+	var bodyErr error // the chosen body's file could not be read
 
 	// Opt-in near-miss diagnostics: only computed (and only changes the
 	// response) when explicitly requested, so normal 404 behavior for real
@@ -369,6 +465,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		matchedID, matchedSource = result.MockID, result.Source
 		delay = result.Delay
 		stream = result.Stream
+		bodyErr = result.BodyErr
 
 		reqCtx = engine.RequestContext{
 			Method:     r.Method,
@@ -416,7 +513,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 				}
 				if !entry.Body.IsEmpty() {
 					var bodyCT string
-					respBody, bodyCT = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
+					respBody, bodyCT, bodyErr = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
 					if bodyCT != "" && respHdrs["Content-Type"] == "" {
 						respHdrs["Content-Type"] = bodyCT
 					}
@@ -441,7 +538,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					}
 					if !entry.Body.IsEmpty() {
 						var bodyCT string
-						respBody, bodyCT = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
+						respBody, bodyCT, bodyErr = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
 						if bodyCT != "" && respHdrs["Content-Type"] == "" {
 							respHdrs["Content-Type"] = bodyCT
 						}
@@ -455,6 +552,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 				case config.SequenceExhaustedNotFound:
 					status = http.StatusNotFound
 					respBody = `{"error":"sequence exhausted"}`
+					bodyErr = nil // the mock's own body is not used
 				default: // hold_last
 					entry := seq[len(seq)-1]
 					if entry.Status != 0 {
@@ -462,7 +560,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					}
 					if !entry.Body.IsEmpty() {
 						var bodyCT string
-						respBody, bodyCT = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
+						respBody, bodyCT, bodyErr = engine.RenderHTTPBody(entry.Body, reqCtx, entry.Headers["Content-Type"])
 						if bodyCT != "" && respHdrs["Content-Type"] == "" {
 							respHdrs["Content-Type"] = bodyCT
 						}
@@ -485,6 +583,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 				respBody = `{"error":"mock disabled by active scenario"}`
 				matchedID, matchedSource = "", ""
 				delay = 0
+				bodyErr = nil // no body of the mock's is used
 			} else {
 				if patch.Status != 0 {
 					status = patch.Status
@@ -493,6 +592,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					respHdrs[k] = engine.Render(v, reqCtx)
 				}
 				if patch.Body != "" {
+					bodyErr = nil // the patch's body replaces the unreadable one
 					// Render with the same Content-Type-aware escaping used
 					// everywhere else a body is produced (engine.RenderHTTPBody).
 					// Applied after patch.Headers above so a patch that overrides
@@ -512,6 +612,21 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					delay = patch.Delay.Duration
 				}
 			}
+		}
+
+		// A body file that can't be read is the server's fault, not the
+		// mock's content: answer a 500 that names the mock but not the
+		// file's path on this host, and log the path and error for the
+		// operator. A stream's events are its body, so it is unaffected.
+		// Judged after the sequence and the scenario patch, so only a body
+		// that is actually sent counts: a sequence entry, an exhausted
+		// sequence's 404 or a patch that replaces the body (or disables the
+		// mock) is answered as configured.
+		if bodyErr != nil && stream == nil {
+			s.logBodyError(result.Source, result.MockID, bodyErr)
+			status = http.StatusInternalServerError
+			respBody = bodyErrorResponse(result.Source, result.MockID)
+			respHdrs = map[string]string{"Content-Type": "application/json"}
 		}
 
 		// Per-mock fault (applied after scenario patches).
@@ -597,6 +712,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		// header set for every response (see noSniffMiddleware).
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
+	sandboxScriptableXML(w.Header())
 	w.WriteHeader(status)
 
 	if stream != nil && len(stream.Events) > 0 {
@@ -668,18 +784,20 @@ func (s *Server) recordAndServe(w http.ResponseWriter, r *http.Request, listener
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
+	sandboxScriptableXML(w.Header())
 	w.WriteHeader(status)
 	_, _ = w.Write(respBody)
 
 	s.log.Log(logger.Entry{
-		Protocol:  "http",
-		Method:    r.Method,
-		Path:      r.URL.Path,
-		Status:    status,
-		Duration:  time.Since(start).Milliseconds(),
-		Headers:   hdrs,
-		Body:      string(body),
-		MatchedID: mock.ID,
+		Protocol:      "http",
+		Method:        r.Method,
+		Path:          r.URL.Path,
+		Status:        status,
+		Duration:      time.Since(start).Milliseconds(),
+		Headers:       hdrs,
+		Body:          string(body),
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
 	})
 	return true
 }
@@ -898,6 +1016,7 @@ func truncateResponse(w http.ResponseWriter, status int, headers map[string]stri
 		if w.Header().Get("Content-Type") == "" {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
+		sandboxScriptableXML(w.Header())
 		w.WriteHeader(status)
 		_, _ = fmt.Fprint(w, body)
 		return
@@ -946,6 +1065,9 @@ func truncateResponse(w http.ResponseWriter, status int, headers map[string]stri
 		// does this automatically for the non-hijacked path, but this raw
 		// branch bypasses it entirely).
 		_, _ = fmt.Fprintf(buf, "%s: %s\r\n", sanitizeHeaderLine(k), sanitizeHeaderLine(v))
+	}
+	if hasCSP := headerSet(headers, "Content-Security-Policy"); !hasCSP && isScriptableXML(contentType) {
+		_, _ = fmt.Fprint(buf, "Content-Security-Policy: sandbox\r\n")
 	}
 	_, _ = fmt.Fprintf(buf, "Content-Length: %d\r\nContent-Type: %s\r\nX-Content-Type-Options: nosniff\r\n\r\n", claimedLen, contentType)
 	_, _ = buf.WriteString(truncated)
@@ -1083,7 +1205,6 @@ func (s *Server) writeStream(w http.ResponseWriter, r *http.Request, contentType
 		}
 	}
 }
-
 
 // ListStreams returns info about every currently active (open, KeepOpen)
 // HTTP streaming connection.

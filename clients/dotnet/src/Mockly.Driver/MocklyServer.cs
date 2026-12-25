@@ -150,13 +150,21 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         => DeleteAsync($"/api/state/{Uri.EscapeDataString(key)}");
 
     public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId = null)
-        => GetAsync<IReadOnlyList<CallEntry>>(WithMatchedId("/api/logs", matchedId));
+        => GetLogsAsync(matchedId, pack: null);
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, string? pack)
+        => GetAsync<IReadOnlyList<CallEntry>>(MocklyPaths.Logs("/api/logs", matchedId, pack));
 
     public Task ClearLogsAsync()
         => DeleteAsync("/api/logs");
 
-    public async Task<int> GetLogsCountAsync(string? matchedId = null)
-        => (await GetAsync<CountResponse>(WithMatchedId("/api/logs/count", matchedId))).Count;
+    public Task<int> GetLogsCountAsync(string? matchedId = null)
+        => GetLogsCountAsync(matchedId, pack: null);
+
+    /// <inheritdoc/>
+    public async Task<int> GetLogsCountAsync(string? matchedId, string? pack)
+        => (await GetAsync<CountResponse>(MocklyPaths.Logs("/api/logs/count", matchedId, pack))).Count;
 
     public Task<IReadOnlyList<Scenario>> ListScenariosAsync()
         => GetAsync<IReadOnlyList<Scenario>>("/api/scenarios");
@@ -192,19 +200,31 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         => DeleteAsync("/api/fault");
 
     public Task<CallSummary> GetCallsAsync(string mockId)
-        => GetAsync<CallSummary>($"/api/calls/http/{Uri.EscapeDataString(mockId)}");
+        => GetCallsAsync(mockId, pack: null);
+
+    /// <inheritdoc/>
+    public Task<CallSummary> GetCallsAsync(string mockId, string? pack)
+        => GetAsync<CallSummary>(MocklyPaths.Calls(mockId, pack));
 
     public Task ClearCallsAsync(string mockId)
-        => DeleteAsync($"/api/calls/http/{Uri.EscapeDataString(mockId)}");
+        => ClearCallsAsync(mockId, pack: null);
+
+    /// <inheritdoc/>
+    public Task ClearCallsAsync(string mockId, string? pack)
+        => DeleteAsync(MocklyPaths.Calls(mockId, pack));
 
     public Task ClearAllCallsAsync()
         => DeleteAsync("/api/calls/http");
 
     public Task<CallSummary> WaitForCallsAsync(string mockId, int count = 1, TimeSpan? timeout = null)
+        => WaitForCallsAsync(mockId, count, timeout, pack: null);
+
+    /// <inheritdoc/>
+    public Task<CallSummary> WaitForCallsAsync(string mockId, int count, TimeSpan? timeout, string? pack)
     {
         var t = timeout ?? TimeSpan.FromSeconds(10);
         var body = new { count, timeout = $"{(long)t.TotalMilliseconds}ms" };
-        return PostAndReadAsync<CallSummary>($"/api/calls/http/{Uri.EscapeDataString(mockId)}/wait", body);
+        return PostAndReadAsync<CallSummary>(MocklyPaths.Wait(mockId, pack), body);
     }
 
     private Task PostAsync(string path, object? body)
@@ -277,11 +297,6 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         => body != null
             ? new StringContent(JsonSerializer.Serialize(body, JsonOpts), Encoding.UTF8, "application/json")
             : new StringContent(string.Empty, Encoding.UTF8, "application/json");
-
-    private static string WithMatchedId(string path, string? matchedId)
-        => string.IsNullOrEmpty(matchedId)
-            ? path
-            : $"{path}?matched_id={Uri.EscapeDataString(matchedId)}";
 
     private static Task<int> GetFreePortAsync()
     {

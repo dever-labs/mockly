@@ -2957,7 +2957,7 @@ func TestHTTPServer_LogAndStreamsKnowTheSource(t *testing.T) {
 		t.Fatalf("first event = %q, %v", line, err)
 	}
 
-	if got := log.EntriesByMockID("", "x"); len(got) != 1 || got[0].Path != "/local" {
+	if got := log.EntriesByMockID("http", "", "x"); len(got) != 1 || got[0].Path != "/local" {
 		t.Errorf("the local mock's log entries = %+v", got)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -2978,10 +2978,10 @@ func TestHTTPServer_LogAndStreamsKnowTheSource(t *testing.T) {
 	}
 	// The stream's own entry is logged when it ends.
 	deadline = time.Now().Add(2 * time.Second)
-	for len(log.EntriesByMockID(pack, "x")) == 0 && time.Now().Before(deadline) {
+	for len(log.EntriesByMockID("http", pack, "x")) == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := log.EntriesByMockID(pack, "x"); len(got) != 1 || got[0].Path != "/pack" || got[0].MatchedSource != pack {
+	if got := log.EntriesByMockID("http", pack, "x"); len(got) != 1 || got[0].Path != "/pack" || got[0].MatchedSource != pack {
 		t.Errorf("the pack's mock's log entries = %+v", got)
 	}
 }

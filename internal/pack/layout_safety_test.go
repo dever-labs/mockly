@@ -443,7 +443,7 @@ func TestLayoutPublishFileCopiesWhenItCannotRename(t *testing.T) {
 	if got, err := os.ReadFile(staged); err != nil || !bytes.Equal(got, tb) {
 		t.Fatalf("the staged file was not left alone: %v", err)
 	}
-	if fi, err := os.Stat(filepath.Join(l.Root, "v1/packs/team/api/1.0.0/pack.tar.gz")); err != nil || fi.Mode().Perm() != 0o644 {
+	if fi, err := os.Stat(filepath.Join(l.Root, "v1/packs/team/api/1.0.0/pack.tar.gz")); err != nil || (posixPerms && fi.Mode().Perm() != 0o644) {
 		t.Fatalf("stored tarball mode: %v, %v", fi, err)
 	}
 }

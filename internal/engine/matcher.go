@@ -109,6 +109,10 @@ type MatchResult struct {
 	Fault      *config.MockFault
 	Stream     *config.HTTPStream
 	PathParams map[string]string // named path parameter captures (e.g. {region} → "fr-par")
+	// BodyErr is set when the mock's body.file could not be read; Body is
+	// then empty and the caller answers an error instead (see
+	// RenderHTTPBody).
+	BodyErr error
 }
 
 // HTTPMatch attempts to find the first HTTPMock matching the given request fields.
@@ -171,7 +175,7 @@ func HTTPMatch(
 			Namespace:  m.Source,
 		}
 
-		rendered, bodyContentType := RenderHTTPBody(m.Response.Body, req, getHeader(m.Response.Headers, "Content-Type"))
+		rendered, bodyContentType, bodyErr := RenderHTTPBody(m.Response.Body, req, getHeader(m.Response.Headers, "Content-Type"))
 
 		renderedHeaders := make(map[string]string, len(m.Response.Headers))
 		for k, v := range m.Response.Headers {
@@ -202,6 +206,7 @@ func HTTPMatch(
 			Fault:      m.Fault,
 			Stream:     m.Response.Stream,
 			PathParams: pathParams,
+			BodyErr:    bodyErr,
 		}, true
 	}
 	return MatchResult{}, false
@@ -1288,9 +1293,9 @@ func RenderErr(tmpl string, req RequestContext) (string, error) {
 // the rendered content and, for a file reference, its inferred
 // Content-Type (empty for a plain literal, since callers already control
 // Content-Type via Headers in that case). If the referenced file can't be
-// read (e.g. deleted after config load), an inline error message takes its
-// place so a misconfigured mock is visibly broken instead of silently
-// serving an empty body.
+// read (e.g. deleted after config load, or a pack's cached file gone), err
+// says why — with the file's path, so it is for the operator's log only,
+// never for the response: the caller answers a 500 naming just the mock.
 //
 // declaredContentType is the mock's own (unrendered) "Content-Type" header
 // value, if any — used as a fallback binary-format/HTML signal, since a
@@ -1304,24 +1309,24 @@ func RenderErr(tmpl string, req RequestContext) (string, error) {
 // to the original, unrendered bytes) but isn't a guarantee for arbitrary
 // binary data that happens to both contain "{{" and parse as valid
 // (if nonsensical) template syntax.
-func RenderHTTPBody(body config.HTTPBody, req RequestContext, declaredContentType string) (rendered string, contentType string) {
+func RenderHTTPBody(body config.HTTPBody, req RequestContext, declaredContentType string) (rendered string, contentType string, err error) {
 	content, ct, err := body.Resolve()
 	if err != nil {
-		return fmt.Sprintf("mockly: %s", err), ""
+		return "", "", err
 	}
 	if config.IsBinaryContentType(ct) || config.IsBinaryContentType(declaredContentType) {
-		return content, ct
+		return content, ct, nil
 	}
 	if IsHTMLContentType(ct) || IsHTMLContentType(declaredContentType) {
 		out, rerr := renderTemplateHTML(content, req)
 		if rerr != nil {
-			return content, ct
+			return content, ct, nil
 		}
-		return out, ct
+		return out, ct, nil
 	}
 	out, rerr := renderTemplate(content, req)
 	if rerr != nil {
-		return content, ct
+		return content, ct, nil
 	}
-	return out, ct
+	return out, ct, nil
 }

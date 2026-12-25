@@ -328,6 +328,59 @@ describe('StartedMocklyContainer', () => {
   })
 })
 
+describe('StartedMocklyContainer pack option', () => {
+  it('sends ?pack= on the helpers that address a mock by ID, and only when given', async () => {
+    const pack = 'reg.example.com/acme/pay'
+    const entry = { id: '1', timestamp: 't', protocol: 'http', path: '/x', duration_ms: 1, matched_id: 'users', matched_source: pack }
+    const calls = { mock_id: 'users', count: 1, calls: [entry] }
+    const fetchMock = vi.fn(async () => jsonResponse(calls))
+    vi.stubGlobal('fetch', fetchMock)
+    const container = new StartedMocklyContainer(fakeStartedContainer())
+
+    fetchMock.mockImplementationOnce(async () => jsonResponse([entry]))
+    const logs = await container.getLogs('users', { pack })
+    expect(logs[0]?.matched_source).toBe(pack)
+    fetchMock.mockImplementationOnce(async () => jsonResponse({ count: 1 }))
+    await container.getLogsCount('users', { pack })
+    fetchMock.mockImplementationOnce(async () => jsonResponse([]))
+    await container.getLogs(undefined, { pack })
+    await container.getCalls('users', { pack })
+    await container.getCalls('users', {})
+    fetchMock.mockImplementationOnce(async () => new Response(null, { status: 204 }))
+    await container.clearCalls('users', { pack })
+    await container.waitForCalls('users', 2, '15s', { pack })
+
+    const urls = fetchMock.mock.calls.map((c) => (c as unknown[])[0])
+    expect(urls).toEqual([
+      'http://localhost:19091/api/logs?matched_id=users&pack=reg.example.com%2Facme%2Fpay',
+      'http://localhost:19091/api/logs/count?matched_id=users&pack=reg.example.com%2Facme%2Fpay',
+      'http://localhost:19091/api/logs?pack=reg.example.com%2Facme%2Fpay',
+      'http://localhost:19091/api/calls/http/users?pack=reg.example.com%2Facme%2Fpay',
+      'http://localhost:19091/api/calls/http/users',
+      'http://localhost:19091/api/calls/http/users?pack=reg.example.com%2Facme%2Fpay',
+      'http://localhost:19091/api/calls/http/users/wait?pack=reg.example.com%2Facme%2Fpay',
+    ])
+  })
+})
+
+describe('StartedMocklyContainer responses with fields this client does not model', () => {
+  it('listMocks and getLogs still return the modelled fields', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]', { status: 200 }))
+      .mockResolvedValueOnce(new Response('[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const container = new StartedMocklyContainer(fakeStartedContainer())
+
+    const [mock] = await container.listMocks()
+    expect(mock?.id).toBe('m1')
+    expect(mock?.request.path).toBe('/ping')
+    expect(mock?.response.status).toBe(201)
+    const [entry] = await container.getLogs()
+    expect(entry?.id).toBe('c1')
+    expect(entry?.matched_id).toBe('m1')
+  })
+})
+
 function fakeStartedContainer() {
   return {
     getHost: () => 'localhost',

@@ -377,3 +377,46 @@ func readFileT(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+// TestAFailedRebuildKeepsThePreviousTarball is the regression test for Build
+// writing the tarball in place at its final path: a rebuild that failed
+// (here its output is damaged before it is checked) truncated, then
+// removed, the good tarball the previous build had left there. The new
+// tarball is now written next to it and only renamed into place once it
+// has passed every check.
+func TestAFailedRebuildKeepsThePreviousTarball(t *testing.T) {
+	src := sampleSource(t)
+	ref := mustRef(t, "reg.example/team/api:1.0.0")
+	outDir := t.TempDir()
+	out := filepath.Join(outDir, "p.tar.gz")
+	if _, err := pack.Build(src, ref, pack.BuildOptions{OutputPath: out}); err != nil {
+		t.Fatal(err)
+	}
+	good := readFileT(t, out)
+
+	writeFile(t, filepath.Join(src, "fixtures/a.json"), `{"a":"changed"}`)
+	restore := pack.SetBuildOutputHook(func(path string) {
+		if path == out {
+			t.Error("the tarball is being written at its final path")
+		}
+		if err := os.WriteFile(path, []byte("not a tarball"), 0o644); err != nil {
+			t.Error(err)
+		}
+	})
+	_, err := pack.Build(src, ref, pack.BuildOptions{OutputPath: out})
+	restore()
+	if err == nil {
+		t.Fatal("the build succeeded with a damaged tarball")
+	}
+	if got := readFileT(t, out); got != good {
+		t.Fatalf("a failed rebuild changed the previous tarball (%d bytes, was %d)", len(got), len(good))
+	}
+	entries, _ := os.ReadDir(outDir)
+	if len(entries) != 1 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("the output directory holds %v, want only p.tar.gz", names)
+	}
+}

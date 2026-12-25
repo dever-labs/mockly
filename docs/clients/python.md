@@ -169,6 +169,20 @@ print(updated_state["retry-count"])
 server.delete_state("retry-count")
 ```
 
+#### Mocks from a pack
+
+A mock from a [mock pack](../packs/using-packs.md) is addressed by its id together with the pack's `host/namespace/name` (without a version), which the client sends as the [management API](../reference/management-api.md#call-verification-http)'s `?pack=`. Leave the pack out and the call addresses the local config's mock, as before; log entries carry `matched_source`, the pack the matched mock came from.
+
+```python
+pack = "registry.example.com/acme/payments"
+summary = server.get_calls("get-orders", pack=pack)
+server.wait_for_calls("get-orders", 1, 5, pack=pack)
+server.clear_calls("get-orders", pack=pack)
+logs = server.get_logs("get-orders", pack=pack)  # logs[0].matched_source == pack
+```
+
+`pack=` is keyword-only, on `get_calls`, `clear_calls`, `wait_for_calls`, `get_logs` and `get_logs_count`, in both `mockly-driver` and `mockly-testcontainers`.
+
 ### Logs
 
 ```python

@@ -78,7 +78,24 @@ export interface CallEntry {
   headers?: Record<string, string>
   body?: string
   matched_id?: string
+  /**
+   * The mock pack (`host/namespace/name`) the matched mock came from;
+   * absent for a local mock or an unmatched request.
+   */
+  matched_source?: string
   path_params?: Record<string, string>
+}
+
+/**
+ * Options for a helper that addresses a mock by ID.
+ */
+export interface PackOptions {
+  /**
+   * Address the mock with that ID in a loaded mock pack instead of the
+   * local config's: the pack's `host/namespace/name`, without a version.
+   * Sent as the management API's `?pack=`; left out, the local mock.
+   */
+  pack?: string
 }
 
 /** Summary of recorded calls for a specific HTTP mock. */

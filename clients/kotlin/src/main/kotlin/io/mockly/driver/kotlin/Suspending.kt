@@ -48,6 +48,13 @@ suspend fun MocklyServer.waitForCallsSuspending(mockId: String, count: Int, time
     io { waitForCalls(mockId, count, timeout) }
 
 /**
+ * Suspending equivalent of [MocklyServer.waitForCalls] for the mock with [mockId] in the mock
+ * pack [pack] (`host/namespace/name`, sent as `?pack=`); a `null` pack means the local mock.
+ */
+suspend fun MocklyServer.waitForCallsSuspending(mockId: String, count: Int, timeout: Duration, pack: String?): CallSummary =
+    io { waitForCalls(mockId, count, timeout, pack) }
+
+/**
  * Suspending equivalent of [mocklyServer]: starts (or reuses) a Mockly server off the
  * calling coroutine dispatcher.
  */

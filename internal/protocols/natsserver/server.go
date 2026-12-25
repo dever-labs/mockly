@@ -413,13 +413,14 @@ func (s *Server) handleMessage(msg *nats.Msg, mock config.NATSMock, params map[s
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	})
 	s.log.Log(logger.Entry{
-		Protocol:   "nats",
-		Method:     "PUB",
-		Path:       msg.Subject,
-		Status:     0,
-		Body:       payload,
-		MatchedID:  mock.ID,
-		PathParams: params,
+		Protocol:      "nats",
+		Method:        "PUB",
+		Path:          msg.Subject,
+		Status:        0,
+		Body:          payload,
+		MatchedID:     mock.ID,
+		MatchedSource: mock.Source,
+		PathParams:    params,
 	})
 
 	if mock.Response == nil {
@@ -466,13 +467,14 @@ func (s *Server) handleMessage(msg *nats.Msg, mock config.NATSMock, params map[s
 			return
 		}
 		s.log.Log(logger.Entry{
-			Protocol:   "nats",
-			Method:     "PUB_RESP",
-			Path:       destSubject,
-			Status:     0,
-			Body:       responsePayload,
-			MatchedID:  mock.ID,
-			PathParams: params,
+			Protocol:      "nats",
+			Method:        "PUB_RESP",
+			Path:          destSubject,
+			Status:        0,
+			Body:          responsePayload,
+			MatchedID:     mock.ID,
+			MatchedSource: mock.Source,
+			PathParams:    params,
 		})
 	}()
 }

@@ -90,10 +90,10 @@ func (s PackSummary) String() string {
 		total += s.Mocks[proto]
 	}
 	out := s.Label + ": "
-	switch {
-	case total == 0:
+	switch total {
+	case 0:
 		out += "no mocks served"
-	case total == 1:
+	case 1:
 		out += parts[0] + " mock"
 	default:
 		out += strings.Join(parts, ", ") + " mocks"
@@ -251,9 +251,10 @@ func MergePacks(local *config.Config, packs []PackConfig) (*MergeResult, error) 
 type packRole int
 
 const (
-	// roleNone: the pack doesn't enable the protocol, or the local config
-	// disables it. Nothing of it is served.
-	roleNone packRole = iota
+	// The zero value (a protocol with no entry in roles): the pack doesn't
+	// enable the protocol, or the local config disables it. Nothing of it
+	// is served.
+	_ packRole = iota
 	// rolePrimary: nobody had declared the protocol, so the pack's block is
 	// the protocol's server in the merged config (Config.Protocols).
 	rolePrimary

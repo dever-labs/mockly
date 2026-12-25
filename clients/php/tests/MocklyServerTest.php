@@ -334,4 +334,54 @@ final class MocklyServerTest extends TestCase
 
         $this->server()->waitForCalls('m1');
     }
+
+    public function testPackIsSentOnlyWhenGiven(): void
+    {
+        $pack = 'reg.example.com/acme/pay';
+        $q = 'pack=reg.example.com%2Facme%2Fpay';
+        $summary = json_encode(['mock_id' => 'm1', 'count' => 1, 'calls' => []]);
+        $cases = [
+            [$summary, fn (?string $p) => $this->server()->getCalls('m1', $p), 'GET', "/api/calls/http/m1?{$q}", '/api/calls/http/m1'],
+            ['', fn (?string $p) => $this->server()->clearCalls('m1', $p), 'DELETE', "/api/calls/http/m1?{$q}", '/api/calls/http/m1'],
+            [$summary, fn (?string $p) => $this->server()->waitForCalls('m1', 1, 1, $p), 'POST', "/api/calls/http/m1/wait?{$q}", '/api/calls/http/m1/wait'],
+            ['[]', fn (?string $p) => $this->server()->getLogs('m1', $p), 'GET', "/api/logs?matched_id=m1&{$q}", '/api/logs?matched_id=m1'],
+            [json_encode(['count' => 0]), fn (?string $p) => $this->server()->getLogsCount('m1', $p), 'GET', "/api/logs/count?matched_id=m1&{$q}", '/api/logs/count?matched_id=m1'],
+        ];
+        foreach ($cases as [$body, $call, $method, $withPack, $bare]) {
+            self::$fake->setResponse(200, $body);
+            $call($pack);
+            self::assertSame($method, self::$fake->lastRequest()['method']);
+            self::assertSame($withPack, self::$fake->lastRequest()['full_path']);
+            $call(null);
+            self::assertSame($bare, self::$fake->lastRequest()['full_path']);
+        }
+        // Named argument, leaving the other defaults alone.
+        self::$fake->setResponse(200, $summary);
+        $this->server()->waitForCalls('m1', pack: $pack);
+        self::assertSame("/api/calls/http/m1/wait?{$q}", self::$fake->lastRequest()['full_path']);
+    }
+
+    public function testGetLogsParsesMatchedSource(): void
+    {
+        self::$fake->setResponse(200, json_encode([[
+            'id' => 'c1', 'timestamp' => 't', 'protocol' => 'http', 'path' => '/x', 'duration_ms' => 1,
+            'matched_id' => 'm1', 'matched_source' => 'reg.example.com/acme/pay',
+        ]]));
+
+        $logs = $this->server()->getLogs('m1', 'reg.example.com/acme/pay');
+
+        self::assertSame('reg.example.com/acme/pay', $logs[0]->matchedSource);
+    }
+
+    /** A newer server adds fields (effective_path, source, near_misses, ...): they must be ignored. */
+    public function testResponsesWithUnknownFieldsParse(): void
+    {
+        self::$fake->setResponse(200, '[{"effective_path":"/svc/ping","source":"reg.example.com/acme/pay","future":{"id":"nested"},"id":"m1","request":{"method":"GET","path":"/ping","x":1},"response":{"status":201,"y":[1]}}]');
+        $mock = $this->server()->listMocks()[0];
+        self::assertSame(['m1', '/ping', 201], [$mock->id, $mock->request->path, $mock->response->status]);
+
+        self::$fake->setResponse(200, '[{"near_misses":[{"mock_id":"m2","reason":"path"}],"future":true,"id":"c1","timestamp":"t","protocol":"http","path":"/x","duration_ms":1,"matched_id":"m1"}]');
+        $entry = $this->server()->getLogs()[0];
+        self::assertSame(['c1', 'm1'], [$entry->id, $entry->matchedId]);
+    }
 }

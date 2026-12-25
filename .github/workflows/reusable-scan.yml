@@ -1,0 +1,489 @@
+name: Reusable security scans
+
+# Free-tier scanning gates for dever-labs app repos (GitHub Free: no CodeQL,
+# no native secret scanning or SARIF upload on private repos). Findings go to
+# the job summary and to artifacts instead of the Security tab.
+#
+# Everything is installed as a pinned, checksum-verified release binary (or a
+# pinned pipx package) rather than a third-party action: the org's Actions
+# policy only allows a short list of actions plus GitHub-owned ones.
+#
+# Adoption and suppression: runbooks/ci-scanning.md.
+#
+# NOTE: reusable workflows in a *private* repo cannot be called from other
+# repos on the Free plan. Copy this file into the caller repo and call it as
+# `uses: ./.github/workflows/reusable-scan.yml`, or move it to a public repo.
+
+on:
+  workflow_call:
+    inputs:
+      sast-blocking:
+        description: Fail the build on Semgrep ERROR-severity findings
+        type: boolean
+        default: true
+      secrets-blocking:
+        description: Fail the build on gitleaks findings
+        type: boolean
+        default: true
+      sca-blocking:
+        description: Fail the build on HIGH/CRITICAL dependency vulnerabilities (Trivy fs)
+        type: boolean
+        default: true
+      osv-blocking:
+        description: Also fail on OSV-Scanner findings (report-only by default, overlaps Trivy)
+        type: boolean
+        default: false
+      config-blocking:
+        description: Fail the build on HIGH/CRITICAL Trivy config (IaC/Dockerfile/Helm) findings
+        type: boolean
+        default: true
+      image-blocking:
+        description: Fail the build on HIGH/CRITICAL image vulnerabilities
+        type: boolean
+        default: true
+      image-block-unfixed:
+        description: >-
+          Also fail on image vulnerabilities with no fixed version yet (mostly
+          distro packages). Off: those are reported but can't be acted on.
+        type: boolean
+        default: false
+      semgrep-config:
+        description: Semgrep ruleset(s), space separated (--config values)
+        type: string
+        default: p/default
+      gitleaks-config:
+        description: Path to a gitleaks config; empty uses ./.gitleaks.toml if present
+        type: string
+        default: ""
+      image-ref:
+        description: Registry image to scan (public registries only). Mutually exclusive with docker-context
+        type: string
+        default: ""
+      docker-context:
+        description: Docker build context to build (not pushed) and scan; empty skips the image scan
+        type: string
+        default: ""
+      dockerfile:
+        description: Dockerfile path for docker-context (default <context>/Dockerfile)
+        type: string
+        default: ""
+      helm-charts:
+        description: Newline-separated chart directories to lint, template and kubeconform
+        type: string
+        default: ""
+      helm-values-files:
+        description: Optional values file applied to every chart when templating
+        type: string
+        default: ""
+      config-scan:
+        description: Run Trivy config (Dockerfile, Kubernetes, Helm, Terraform) over the repo
+        type: boolean
+        default: true
+      sbom:
+        description: Generate a CycloneDX SBOM with Syft and upload it as an artifact
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  TRIVY_VERSION: "0.76.1"
+  OSV_SCANNER_VERSION: "2.7.0"
+  SYFT_VERSION: "1.55.0"
+  KUBECONFORM_VERSION: "0.8.0"
+  SEMGREP_VERSION: "1.183.0"
+
+jobs:
+  secrets:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (checksum verified)
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$f" "${base}/${f}"
+          curl -fsSL -o checksums.txt "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " ${f}\$" checksums.txt | sha256sum -c -
+          tar -xzf "$f" -C "$RUNNER_TEMP" gitleaks
+
+      - name: Scan new commits
+        continue-on-error: ${{ !inputs.secrets-blocking }}
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          GL_CONFIG: ${{ inputs.gitleaks-config }}
+        run: |
+          args=(git --redact --no-banner --verbose --report-format json --report-path gitleaks.json)
+          if [ -n "$GL_CONFIG" ]; then args+=(--config "$GL_CONFIG"); fi
+          if [ "$EVENT" = "pull_request" ]; then
+            args+=(--log-opts="origin/${BASE_REF}..HEAD")
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            args+=(--log-opts="${BEFORE}..${SHA}")
+          fi
+          rc=0
+          "$RUNNER_TEMP/gitleaks" "${args[@]}" || rc=$?
+          python3 - "$rc" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          print("### gitleaks")
+          if sys.argv[1] == "0":
+              print("No secrets found in the scanned commits.")
+          else:
+              leaks = json.load(open("gitleaks.json"))
+              print(f"{len(leaks)} finding(s) (secrets redacted).\n")
+              print("| Rule | File | Line | Commit |\n|---|---|---|---|")
+              for r in leaks:
+                  print("| %s | %s | %s | %s |" % (r["RuleID"], r["File"], r["StartLine"], r["Commit"][:8]))
+          PY
+          exit "$rc"
+
+      - name: Upload report
+        if: always() && hashFiles('gitleaks.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitleaks-report
+          path: gitleaks.json
+          retention-days: 14
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache pipx
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/pipx
+          key: pipx-semgrep-${{ env.SEMGREP_VERSION }}
+
+      - name: Install Semgrep
+        run: pipx install "semgrep==${SEMGREP_VERSION}" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Semgrep scan
+        continue-on-error: ${{ !inputs.sast-blocking }}
+        env:
+          SEMGREP_CONFIG: ${{ inputs.semgrep-config }}
+        run: |
+          args=()
+          for c in $SEMGREP_CONFIG; do args+=(--config "$c"); done
+          # .semgrepignore in the repo root is honoured automatically.
+          semgrep scan "${args[@]}" --metrics=off --json --output semgrep.json .
+          python3 - <<'PY'
+          import json, os, sys
+          results = json.load(open("semgrep.json"))["results"]
+          blocking = [r for r in results if r["extra"]["severity"] in ("ERROR", "HIGH", "CRITICAL")]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write(f"### Semgrep\n{len(results)} finding(s), {len(blocking)} blocking (ERROR severity).\n\n")
+              if results:
+                  s.write("| Severity | Rule | Location |\n|---|---|---|\n")
+                  for r in results:
+                      s.write(f"| {r['extra']['severity']} | {r['check_id']} | {r['path']}:{r['start']['line']} |\n")
+          for r in blocking:
+              print(f"::error file={r['path']},line={r['start']['line']}::{r['check_id']}")
+          sys.exit(1 if blocking else 0)
+          PY
+
+      - name: Upload report
+        if: always() && hashFiles('semgrep.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: semgrep-report
+          path: semgrep.json
+          retention-days: 14
+
+  sca:
+    name: SCA (Trivy fs + OSV-Scanner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Trivy DB cache key
+        id: day
+        run: echo "d=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Trivy DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ steps.day.outputs.d }}
+          restore-keys: trivy-db-
+
+      - name: Install Trivy and OSV-Scanner (checksum verified)
+        run: |
+          mkdir -p "$HOME/bin" && echo "$HOME/bin" >> "$GITHUB_PATH"
+          t="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL -o "$f" "$t/$f"
+          curl -fsSL -o trivy.sums "$t/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${f}\$" trivy.sums | sha256sum -c -
+          tar -xzf "$f" -C "$HOME/bin" trivy
+          o="https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}"
+          curl -fsSL -o osv-scanner "$o/osv-scanner_linux_amd64"
+          curl -fsSL -o osv.sums "$o/osv-scanner_SHA256SUMS"
+          grep " osv-scanner_linux_amd64\$" osv.sums | sed 's/osv-scanner_linux_amd64/osv-scanner/' | sha256sum -c -
+          install -m 0755 osv-scanner "$HOME/bin/osv-scanner"
+
+      - name: Trivy fs (dependency vulnerabilities)
+        continue-on-error: ${{ !inputs.sca-blocking }}
+        run: |
+          # .trivyignore in the repo root is honoured automatically.
+          trivy fs --scanners vuln --severity HIGH,CRITICAL --format json --output trivy-fs.json --skip-dirs node_modules .
+          {
+            echo "### Trivy fs (HIGH/CRITICAL)"
+            echo '```'
+            trivy convert --format table --severity HIGH,CRITICAL trivy-fs.json | tail -n +1 | head -c 60000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          trivy convert --format table --severity HIGH,CRITICAL --exit-code 1 --output /dev/null trivy-fs.json
+
+      - name: OSV-Scanner
+        if: always()
+        continue-on-error: ${{ !inputs.osv-blocking }}
+        run: |
+          rc=0
+          osv-scanner scan source -r --format json --output-file osv.json . || rc=$?
+          python3 - "$rc" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          print("### OSV-Scanner")
+          if sys.argv[1] == "0":
+              print("No known vulnerabilities.")
+          else:
+              d = json.load(open("osv.json"))
+              pkgs = [p for r in d.get("results", []) for p in r["packages"] if p["vulnerabilities"]]
+              ids = {v["id"] for p in pkgs for v in p["vulnerabilities"]}
+              print(f"{len(ids)} advisories across {len({p['package']['name'] for p in pkgs})} packages (all severities; see sca-reports artifact).")
+          PY
+          exit "$rc"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sca-reports
+          path: |
+            trivy-fs.json
+            osv.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  config:
+    name: Config + Helm
+    if: ${{ inputs.config-scan || inputs.helm-charts != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Trivy DB cache key
+        id: day
+        run: echo "d=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Trivy DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ steps.day.outputs.d }}
+          restore-keys: trivy-db-
+
+      - name: Install Trivy and kubeconform (checksum verified)
+        run: |
+          mkdir -p "$HOME/bin" && echo "$HOME/bin" >> "$GITHUB_PATH"
+          t="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL -o "$f" "$t/$f"
+          curl -fsSL -o trivy.sums "$t/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${f}\$" trivy.sums | sha256sum -c -
+          tar -xzf "$f" -C "$HOME/bin" trivy
+          k="https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}"
+          curl -fsSL -o kc.tgz "$k/kubeconform-linux-amd64.tar.gz"
+          curl -fsSL -o kc.sums "$k/CHECKSUMS"
+          grep " kubeconform-linux-amd64.tar.gz\$" kc.sums | sed 's/kubeconform-linux-amd64.tar.gz/kc.tgz/' | sha256sum -c -
+          tar -xzf kc.tgz -C "$HOME/bin" kubeconform
+
+      - name: Trivy config
+        if: ${{ inputs.config-scan }}
+        continue-on-error: ${{ !inputs.config-blocking }}
+        run: |
+          # .trivyignore in the repo root is honoured automatically.
+          trivy config --severity HIGH,CRITICAL --format json --output trivy-config.json --skip-dirs node_modules .
+          {
+            echo "### Trivy config (HIGH/CRITICAL)"
+            echo '```'
+            trivy convert --format table --severity HIGH,CRITICAL trivy-config.json | head -c 60000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          trivy convert --format table --severity HIGH,CRITICAL --exit-code 1 --output /dev/null trivy-config.json
+
+      - name: Helm lint, template, kubeconform
+        if: ${{ inputs.helm-charts != '' }}
+        env:
+          CHARTS: ${{ inputs.helm-charts }}
+          VALUES: ${{ inputs.helm-values-files }}
+        run: |
+          # pipefail so a `helm template` failure isn't masked by kubeconform (which exits 0
+          # on the empty/truncated input a failed template produces). The implicit default
+          # shell is `bash -e` *without* pipefail; set it here rather than workflow-wide
+          # because other steps rely on `... | head -c` closing the pipe (SIGPIPE) without failing.
+          set -o pipefail
+          rc=0
+          echo "### Helm" >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r chart; do
+            [ -z "$chart" ] && continue
+            vals=()
+            if [ -n "$VALUES" ]; then vals=(-f "$VALUES"); fi
+            echo "::group::$chart"
+            helm dependency build "$chart" >/dev/null 2>&1 || true
+            if helm lint "$chart" "${vals[@]}" \
+              && helm template ci "$chart" "${vals[@]}" \
+                | kubeconform -strict -ignore-missing-schemas -summary; then
+              echo "- \`$chart\`: lint, template and kubeconform passed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- \`$chart\`: **FAILED**" >> "$GITHUB_STEP_SUMMARY"; rc=1
+            fi
+            echo "::endgroup::"
+          done <<< "$CHARTS"
+          exit "$rc"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: config-report
+          path: trivy-config.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  image:
+    name: Image (Trivy)
+    if: ${{ inputs.image-ref != '' || inputs.docker-context != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Trivy DB cache key
+        id: day
+        run: echo "d=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Trivy DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ steps.day.outputs.d }}
+          restore-keys: trivy-db-
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          mkdir -p "$HOME/bin" && echo "$HOME/bin" >> "$GITHUB_PATH"
+          t="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL -o "$f" "$t/$f"
+          curl -fsSL -o trivy.sums "$t/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${f}\$" trivy.sums | sha256sum -c -
+          tar -xzf "$f" -C "$HOME/bin" trivy
+
+      - name: Build or pull image
+        id: img
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+          CONTEXT: ${{ inputs.docker-context }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          if [ -n "$IMAGE_REF" ]; then
+            docker pull "$IMAGE_REF"
+            echo "ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+          else
+            df="${DOCKERFILE:-$CONTEXT/Dockerfile}"
+            docker build -f "$df" -t scan-image:ci "$CONTEXT"
+            echo "ref=scan-image:ci" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trivy image
+        continue-on-error: ${{ !inputs.image-blocking }}
+        env:
+          REF: ${{ steps.img.outputs.ref }}
+          BLOCK_UNFIXED: ${{ inputs.image-block-unfixed }}
+        run: |
+          # .trivyignore in the repo root is honoured automatically.
+          trivy image --scanners vuln --severity HIGH,CRITICAL --format json --output trivy-image.json "$REF"
+          {
+            echo "### Trivy image (HIGH/CRITICAL)"
+            echo '```'
+            trivy convert --format table --severity HIGH,CRITICAL trivy-image.json | head -c 60000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          import json, os, sys
+          strict = os.environ["BLOCK_UNFIXED"] == "true"
+          vulns = [v for r in json.load(open("trivy-image.json")).get("Results", [])
+                   for v in r.get("Vulnerabilities") or []]
+          fixable = [v for v in vulns if v.get("FixedVersion")]
+          blocking = vulns if strict else fixable
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write(f"{len(vulns)} HIGH/CRITICAL, {len(fixable)} with a fix; "
+                      f"{len(blocking)} blocking{'' if strict else ' (unfixed are reported only)'}.\n")
+          for v in blocking:
+              print(f"::error::{v['PkgName']} {v['InstalledVersion']}: {v['VulnerabilityID']} "
+                    f"(fixed in {v.get('FixedVersion') or 'n/a'})")
+          sys.exit(1 if blocking else 0)
+          PY
+
+      - name: Upload report
+        if: always() && hashFiles('trivy-image.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-image-report
+          path: trivy-image.json
+          retention-days: 14
+
+  sbom:
+    name: SBOM (Syft)
+    if: ${{ inputs.sbom }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Syft (checksum verified)
+        run: |
+          base="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}"
+          f="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$f" "${base}/${f}"
+          curl -fsSL -o syft.sums "${base}/syft_${SYFT_VERSION}_checksums.txt"
+          grep " ${f}\$" syft.sums | sha256sum -c -
+          tar -xzf "$f" -C "$RUNNER_TEMP" syft
+
+      - name: Generate SBOM
+        run: |
+          "$RUNNER_TEMP/syft" scan dir:. --exclude ./node_modules -o cyclonedx-json=sbom.cdx.json
+          echo "### SBOM" >> "$GITHUB_STEP_SUMMARY"
+          echo "$(python3 -c 'import json;print(len(json.load(open("sbom.cdx.json"))["components"]))') components; see the \`sbom\` artifact." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          retention-days: 30

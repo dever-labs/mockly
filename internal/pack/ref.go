@@ -16,7 +16,7 @@ import (
 // that omit a host segment, Docker-style. It can be overridden for a single
 // process via the MOCKLY_DEFAULT_REGISTRY_HOST environment variable (applied
 // only to host-less references; an explicit host in a reference always wins).
-const DefaultRegistryHost = "registry.mockly.dev"
+const DefaultRegistryHost = "mockly-packs.dever.dk"
 
 // defaultHostEnv overrides DefaultRegistryHost for host-less references.
 const defaultHostEnv = "MOCKLY_DEFAULT_REGISTRY_HOST"
@@ -29,7 +29,7 @@ const LatestTag = "latest"
 //
 //	mockly-registry.acme.internal/payments-team/payments-api:^2.3.0
 //	payments-team/payments-api            (host defaulted, latest)
-//	registry.mockly.dev/acme/legacy:1.0.2#get-order   (inline single-mock)
+//	mockly-packs.dever.dk/acme/legacy:1.0.2#get-order   (inline single-mock)
 //
 // The wire protocol underneath is Mockly's own index+tarball API; only the
 // naming convention is borrowed from Docker/OCI.
@@ -149,6 +149,14 @@ func validateHost(host string) error {
 		if len(name) > 253 || !hostnameRe.MatchString(name) {
 			return fmt.Errorf("pack: invalid registry host %q", host)
 		}
+		// A top-level domain is never all digits (RFC 3696 §2), so a name
+		// ending in a numeric label is an IPv4 address or nothing:
+		// "127.0.0.1.5077" or "localhost.5000" is a port written with a dot.
+		if last := name[strings.LastIndex(name, ".")+1:]; strings.Trim(last, "0123456789") == "" {
+			if ip := net.ParseIP(name); ip == nil || ip.To4() == nil || strings.Contains(name, ":") {
+				return fmt.Errorf("pack: invalid registry host %q (a hostname can't end in a numeric label; a port follows a \":\")", host)
+			}
+		}
 	}
 	if hasPort {
 		if port == "" || len(port) > 5 || strings.Trim(port, "0123456789") != "" {
@@ -167,14 +175,49 @@ func isSemver(s string) bool { return semverRe.MatchString(s) }
 
 var tenDigitsRe = regexp.MustCompile(`\d{10}`)
 
-// tagProblem says what is wrong with a version that isSemver refuses, for
-// the two cases that deserve more than "invalid".
+// tagProblem says what is wrong with a version that isSemver refuses, or ""
+// when it is not recognisably an attempt at one (then the caller's generic
+// message applies).
 func tagProblem(version string) string {
+	core, pre, hasPre := strings.Cut(version, "-")
 	switch {
 	case strings.Contains(version, "+"):
 		return "build metadata (\"+...\") is not allowed in a pack version: versions differing only in build metadata would be the same version"
-	case tenDigitsRe.MatchString(strings.SplitN(version, "-", 2)[0]):
+	case tenDigitsRe.MatchString(core):
 		return "a version number may have at most 9 digits"
+	case len(version) > 1 && (version[0] == 'v' || version[0] == 'V') && version[1] >= '0' && version[1] <= '9':
+		return fmt.Sprintf("a version has no %q prefix (%s)", version[:1], version)
+	}
+	nums := strings.Split(core, ".")
+	for _, n := range nums {
+		if n == "" || strings.Trim(n, "0123456789") != "" {
+			return "" // not MAJOR.MINOR.PATCH at all
+		}
+	}
+	if len(nums) != 3 {
+		return fmt.Sprintf("a version is three numbers, MAJOR.MINOR.PATCH (%s)", version)
+	}
+	for _, n := range nums {
+		if len(n) > 1 && n[0] == '0' {
+			return fmt.Sprintf("leading zeros are not allowed in a version (%s)", version)
+		}
+	}
+	if !hasPre {
+		return ""
+	}
+	for _, id := range strings.Split(pre, ".") {
+		switch {
+		case id == "":
+			return fmt.Sprintf("a prerelease is dot-separated identifiers, none of them empty (%s)", version)
+		case strings.Trim(id, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-") != "":
+			return fmt.Sprintf("a prerelease may contain only letters, digits, \"-\" and \".\" (%s)", version)
+		case strings.Trim(id, "0123456789") != "":
+			// alphanumeric: any length, any leading digits
+		case len(id) > 1 && id[0] == '0':
+			return fmt.Sprintf("leading zeros are not allowed in a version (%s)", version)
+		case len(id) > 18:
+			return fmt.Sprintf("a numeric prerelease identifier may have at most 18 digits (%s)", version)
+		}
 	}
 	return ""
 }
@@ -328,4 +371,28 @@ func (r Reference) String() string {
 		b.WriteString(r.MockID)
 	}
 	return b.String()
+}
+
+// NewReference builds a Reference from already-split parts (e.g. URL path
+// segments on the registry server), validating them with the same grammar
+// ParseReference applies. A namespace, name or tag that could smuggle a path
+// separator, "..", a fragment or a range never passes.
+func NewReference(host, namespace, name, tag string) (Reference, error) {
+	orig := host + "/" + namespace + "/" + name + ":" + tag
+	// An empty host is a registry server naming a pack in its own storage.
+	if host != "" {
+		if err := validateHost(host); err != nil {
+			return Reference{}, err
+		}
+	}
+	if !segmentRe.MatchString(namespace) {
+		return Reference{}, fmt.Errorf("pack: invalid namespace %q", namespace)
+	}
+	if !segmentRe.MatchString(name) {
+		return Reference{}, fmt.Errorf("pack: invalid name %q", name)
+	}
+	if err := validateTag(tag, orig); err != nil {
+		return Reference{}, err
+	}
+	return Reference{Host: host, Namespace: namespace, Name: name, Tag: tag}, nil
 }

@@ -156,7 +156,7 @@ func TestClearByMockID_RemovesMatchingOnly(t *testing.T) {
 	l.Log(logger.Entry{Path: "/b", MatchedID: "m2"})
 	l.Log(logger.Entry{Path: "/c", MatchedID: "m1"})
 
-	l.ClearByMockID("", "m1")
+	l.ClearByMockID("", "", "m1")
 
 	entries := l.Entries()
 	if len(entries) != 1 {
@@ -170,7 +170,7 @@ func TestClearByMockID_RemovesMatchingOnly(t *testing.T) {
 func TestClearByMockID_UnknownID(t *testing.T) {
 	l := logger.New(100)
 	l.Log(logger.Entry{Path: "/a", MatchedID: "m1"})
-	l.ClearByMockID("", "nonexistent")
+	l.ClearByMockID("", "", "nonexistent")
 	if len(l.Entries()) != 1 {
 		t.Fatal("ClearByMockID with unknown ID should not remove anything")
 	}
@@ -186,7 +186,7 @@ func TestEntriesByMockID(t *testing.T) {
 	l.Log(logger.Entry{Path: "/b", MatchedID: "m2"})
 	l.Log(logger.Entry{Path: "/c", MatchedID: "m1"})
 
-	got := l.EntriesByMockID("", "m1")
+	got := l.EntriesByMockID("", "", "m1")
 	if len(got) != 2 {
 		t.Fatalf("expected 2 entries for m1, got %d", len(got))
 	}
@@ -200,7 +200,7 @@ func TestEntriesByMockID(t *testing.T) {
 func TestEntriesByMockID_Empty(t *testing.T) {
 	l := logger.New(100)
 	l.Log(logger.Entry{Path: "/x", MatchedID: "m1"})
-	if got := l.EntriesByMockID("", "m2"); len(got) != 0 {
+	if got := l.EntriesByMockID("", "", "m2"); len(got) != 0 {
 		t.Fatalf("expected no entries for m2, got %d", len(got))
 	}
 }
@@ -272,7 +272,7 @@ func TestWaitFor_FastPath(t *testing.T) {
 	l.Log(logger.Entry{Path: "/y", MatchedID: "m1"})
 
 	ctx := context.Background()
-	entries, err := l.WaitFor(ctx, "", "m1", 2)
+	entries, err := l.WaitFor(ctx, "", "", "m1", 2)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestWaitFor_WaitsForEntry(t *testing.T) {
 		l.Log(logger.Entry{Path: "/delayed", MatchedID: "m-wait"})
 	}()
 
-	entries, err := l.WaitFor(ctx, "", "m-wait", 1)
+	entries, err := l.WaitFor(ctx, "", "", "m-wait", 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -311,7 +311,7 @@ func TestWaitFor_ContextTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	_, err := l.WaitFor(ctx, "", "never-logged", 1)
+	_, err := l.WaitFor(ctx, "", "", "never-logged", 1)
 	if err == nil {
 		t.Fatal("expected context deadline error, got nil")
 	}
@@ -479,4 +479,56 @@ func (pr *pipeReader) ReadLine(t *testing.T, timeout time.Duration) string {
 	}
 	t.Fatal("ReadLine: timed out waiting for data line")
 	return ""
+}
+
+// A mock id is unique only within one protocol of one source: a filter by
+// protocol leaves another protocol's entries with the same id alone.
+func TestByMockID_ProtocolScoped(t *testing.T) {
+	l := logger.New(100)
+	l.Log(logger.Entry{Protocol: "http", Path: "/a", MatchedID: "m1"})
+	l.Log(logger.Entry{Protocol: "websocket", Path: "/ws", MatchedID: "m1"})
+	if got := l.EntriesByMockID("http", "", "m1"); len(got) != 1 || got[0].Path != "/a" {
+		t.Fatalf("http entries = %+v", got)
+	}
+	if got := l.EntriesByMockID("", "", "m1"); len(got) != 2 {
+		t.Fatalf("any-protocol entries = %d, want 2", len(got))
+	}
+	l.ClearByMockID("http", "", "m1")
+	if got := l.Entries(); len(got) != 1 || got[0].Protocol != "websocket" {
+		t.Fatalf("after clearing http: %+v", got)
+	}
+}
+
+// A subscriber's cancel may be called more than once (a deferred cancel
+// after an explicit one): the second call does nothing — it neither closes
+// the channel again (a panic) nor touches another subscriber.
+func TestLogger_SecondCancelIsANoOp(t *testing.T) {
+	l := logger.New(10)
+	ch, cancel := l.Subscribe("a")
+	other, cancelOther := l.Subscribe("a") // the same id: kept apart
+	defer cancelOther()
+	cancel()
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("the second cancel panicked: %v", r)
+			}
+		}()
+		cancel()
+	}()
+	if _, open := <-ch; open {
+		t.Fatal("the cancelled subscriber's channel is still open")
+	}
+	if n := l.SubscriberCount(); n != 1 {
+		t.Fatalf("%d subscribers, want the other one still registered", n)
+	}
+	l.Log(logger.Entry{Protocol: "http", Path: "/x"})
+	select {
+	case e := <-other:
+		if e.Path != "/x" {
+			t.Fatalf("the other subscriber got %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the other subscriber got nothing after the first one cancelled twice")
+	}
 }

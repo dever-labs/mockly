@@ -26,6 +26,12 @@ import (
 // GetMocks() directly, since these tests don't wire up the Management API).
 func startRecordingServer(t *testing.T, upstream, saveTo string, seed []config.HTTPMock) (string, *httpserver.Server) {
 	t.Helper()
+	base, srv, _ := startRecordingServerWithLog(t, upstream, saveTo, seed)
+	return base, srv
+}
+
+func startRecordingServerWithLog(t *testing.T, upstream, saveTo string, seed []config.HTTPMock) (string, *httpserver.Server, *logger.Logger) {
+	t.Helper()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -54,7 +60,7 @@ func startRecordingServer(t *testing.T, upstream, saveTo string, seed []config.H
 
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	waitForHTTP(t, base, 2*time.Second)
-	return base, srv
+	return base, srv, log
 }
 
 func TestHTTPServer_RecordMode_ProxiesAndCaptures(t *testing.T) {

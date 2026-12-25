@@ -319,7 +319,6 @@ func TestInspectArchiveNameHygiene(t *testing.T) {
 	}{
 		"case-fold duplicate":         {[]string{"A.txt", "a.txt"}, "differ only in letter case"},
 		"case-fold duplicate, nested": {[]string{"fixtures/Data.json", "fixtures/data.JSON"}, "differ only in letter case"},
-		"non-ASCII case-fold":         {[]string{"straße-É.txt", "straße-é.txt"}, "differ only in letter case"},
 		"file then directory":         {[]string{"a", "a/b"}, "both a file and a directory"},
 		"directory then file":         {[]string{"a/b", "a"}, "both a file and a directory"},
 		"file vs directory by case":   {[]string{"Fix", "fix/b"}, "both a file and a directory"},
@@ -329,19 +328,22 @@ func TestInspectArchiveNameHygiene(t *testing.T) {
 		"reserved COM1.tar.gz":        {[]string{"COM1.tar.gz"}, "reserved device name"},
 		"reserved directory":          {[]string{"aux/readme.txt"}, "reserved device name"},
 		"reserved nested lpt9":        {[]string{"fixtures/lpt9.json"}, "reserved device name"},
-		"colon":                       {[]string{"a:b.txt"}, `':'`},
-		"question mark":               {[]string{"what?.txt"}, `'?'`},
-		"trailing dot":                {[]string{"notes."}, "ends in a dot or a space"},
-		"trailing space":              {[]string{"notes "}, "ends in a dot or a space"},
-		"trailing dot in directory":   {[]string{"dir./a.txt"}, "ends in a dot or a space"},
-		"control character":           {[]string{"a\nb.txt"}, "control character"},
-		"invalid UTF-8":               {[]string{"a\xffb.txt"}, "not valid UTF-8"},
+		"colon":                       {[]string{"a:b.txt"}, `it contains ':' (U+003A)`},
+		"question mark":               {[]string{"what?.txt"}, `it contains '?'`},
+		"space":                       {[]string{"a b.json"}, `it contains ' ' (U+0020)`},
+		"trailing dot":                {[]string{"notes."}, "ends in a dot"},
+		"trailing space":              {[]string{"notes "}, `it contains ' '`},
+		"trailing dot in directory":   {[]string{"dir./a.txt"}, "ends in a dot"},
+		"control character":           {[]string{"a\nb.txt"}, `it contains '\n' (U+000A)`},
+		"invalid UTF-8":               {[]string{"a\xffb.txt"}, "U+FFFD"},
+		"non-ASCII":                   {[]string{"stra\xc3\x9fe.txt"}, "U+00DF"},
+		"tilde":                       {[]string{"MOCKLY~1.YAM"}, `it contains '~'`},
 		"Manifest.json":               {[]string{"Manifest.json"}, "manifest.json only in letter case"},
 		"INFO.JSON":                   {[]string{"INFO.JSON"}, "info.json only in letter case"},
 		"checksums.sha256":            {[]string{"checksums.sha256"}, "CHECKSUMS.sha256 only in letter case"},
 		"path too long":               {[]string{long(100) + "/" + long(100) + "/" + long(60)}, "over the 255-byte limit"},
 		"segment too long":            {[]string{"a/" + long(129)}, "over the 128-byte limit"},
-		"nested too deep":             {[]string{deep}, "nested 33 levels deep"},
+		"nested too deep":             {[]string{deep}, "nested more than 32 levels deep"},
 	}
 	for name, tc := range rejected {
 		t.Run(name, func(t *testing.T) {
@@ -355,8 +357,8 @@ func TestInspectArchiveNameHygiene(t *testing.T) {
 
 	accepted := []string{
 		"sub/manifest.json", "sub/Info.json", "docs/CHECKSUMS.SHA256", // only the pack root is special
-		"fixtures/a b.json", ".hidden", "a.b/c.d.e", "console.txt", "com10.txt", "nulls/x",
-		"straße/ünïcode-文件.json", long(128), "p/" + long(126) + "/" + long(120),
+		"fixtures/a_b.json", ".hidden", "a.b/c.d.e", "console.txt", "com10.txt", "nulls/x",
+		"v1.2+build=3,final@host/-leading-dash.json", long(128), "p/" + long(126) + "/" + long(120),
 		strings.Repeat("d/", 31) + "f",
 	}
 	var extra []tarEntry
@@ -372,7 +374,7 @@ func TestInspectArchiveNameHygiene(t *testing.T) {
 // whose header declares more than its cap is refused on the header alone —
 // here the body isn't even in the stream.
 func TestInspectArchiveRefusesOversizedMetadataBeforeReadingIt(t *testing.T) {
-	for name, limit := range map[string]int64{"manifest.json": 256 << 10, "info.json": 4 << 20, "CHECKSUMS.sha256": 4 << 20} {
+	for name, limit := range map[string]int64{"manifest.json": 256 << 10, "info.json": 2 << 20, "CHECKSUMS.sha256": 10000 * (64 + 2 + 255 + 1)} {
 		t.Run(name, func(t *testing.T) {
 			tb := gzipTar(t, func(tw *tar.Writer, _ *gzip.Writer) {
 				if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: limit + 1, Typeflag: tar.TypeReg}); err != nil {

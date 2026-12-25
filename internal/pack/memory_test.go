@@ -30,6 +30,12 @@ const memoryBudget = 32 << 20
 // buffer holding the tarball or a large entry counts towards it in full.
 func measureMemory(t *testing.T, what string, fn func()) {
 	t.Helper()
+	measureMemoryWithin(t, what, memoryBudget, fn)
+}
+
+// measureMemoryWithin is measureMemory with the budget given.
+func measureMemoryWithin(t *testing.T, what string, memoryBudget uint64, fn func()) {
+	t.Helper()
 	runtime.GC()
 	var before, after, sample runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -62,9 +68,13 @@ func measureMemory(t *testing.T, what string, fn func()) {
 
 	total := after.TotalAlloc - before.TotalAlloc
 	growth := peak.Load() - before.HeapAlloc
-	t.Logf("%-28s allocated %6.2f MiB in total, peak heap growth %6.2f MiB, in %s",
+	t.Logf("%-44s allocated %6.2f MiB in total, peak heap growth %6.2f MiB, in %s",
 		what+":", float64(total)/(1<<20), float64(growth)/(1<<20), took.Round(time.Millisecond))
-	if total > memoryBudget {
+	// The race runtime's instrumentation allocates on its own (Verify of the
+	// many-long-names shape goes from 56 MiB to 277 MiB in total while its
+	// peak heap stays at 38 MiB), so total allocation is only judged without
+	// it; peak heap growth, the bound that matters, is judged in every build.
+	if !raceEnabled && total > memoryBudget {
 		t.Errorf("%s allocated %d bytes in total, over the %d-byte budget: something is holding pack content in memory", what, total, memoryBudget)
 	}
 	if growth > memoryBudget {

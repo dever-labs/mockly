@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -196,7 +197,11 @@ and the files extracted from it), every tarball built by "mockly pack" into
 the local build store, and the cache's lock files.
 
 Packs are downloaded again, and verified against mockly.lock, the next time
-they are needed. Don't run it while another mockly is fetching packs.`,
+they are needed. Don't run it while another mockly is fetching packs.
+
+The private copies a running "mockly start --frozen-lockfile" loaded its
+packs from (the cache's snapshots directory) are left alone; they are removed
+when that mockly exits.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The lock files go last: they guard the entries removed before.
@@ -255,6 +260,11 @@ func loadPackProject(cfgPath string) (*packProject, error) {
 // file, so a stray or unreadable mockly.lock can't break `mockly start`.
 func (p *packProject) loadLock() error {
 	lock, err := pack.LoadLock(p.lockPath)
+	if errors.Is(err, pack.ErrLockEmpty) && len(p.specs) == 0 {
+		// An empty mockly.lock next to a config that declares no packs pins
+		// nothing and has nothing to pin: there is no lock.
+		lock, err = nil, nil
+	}
 	if err != nil {
 		return err
 	}

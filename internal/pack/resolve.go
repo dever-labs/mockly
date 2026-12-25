@@ -21,14 +21,21 @@ type verTag struct {
 //   - exact "2.3.0"     → that version, if published
 //   - "^2.3.0"/"~2.3.0" → the highest published version satisfying the range
 //
-// Non-semver entries in available are ignored. The returned tag is the exact
+// Entries in available that are not pack versions (see semverRe: no build
+// metadata, bounded numbers) are ignored. The returned tag is the exact
 // string from available, suitable for writing to mockly.lock as resolved_tag.
 func ResolveTag(ref Reference, available []string) (string, error) {
 	parsed := make([]verTag, 0, len(available))
 	for _, tag := range available {
+		// isSemver, not just "parses": the library also reads "1.0", "v1.0.0"
+		// and "1.0.0+build" as 1.0.0, and a pack version has one spelling
+		// (see semverRe). With it, no two tags here compare as equal.
+		if !isSemver(tag) {
+			continue
+		}
 		v, err := semver.NewVersion(tag)
 		if err != nil {
-			continue // ignore non-semver tags
+			continue
 		}
 		parsed = append(parsed, verTag{v, tag})
 	}

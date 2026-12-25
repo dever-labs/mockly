@@ -293,8 +293,8 @@ func TestLayoutPublishLeavesACompleteReadableVersionDir(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if strings.Join(names, " ") != "1.0.0 index.json" {
-		t.Fatalf("pack dir holds %v, want just the version and the index (no temp leftovers)", names)
+	if strings.Join(names, " ") != ".publish.lock 1.0.0 index.json" {
+		t.Fatalf("pack dir holds %v, want just the version, the index and the write lock (no temp leftovers)", names)
 	}
 	// A static file server running as another user must be able to read it.
 	if fi, _ := os.Stat(filepath.Join(dir, "1.0.0")); fi.Mode().Perm() != 0o755 {

@@ -2,6 +2,7 @@ package pack_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -171,11 +172,46 @@ func cacheDamages() map[string]damage {
 		"corrupt manifest.json": {apply: func(t *testing.T, entry string) {
 			writeFile(t, content(entry, "manifest.json"), "{not json")
 		}},
+		"manifest.json padded over its size cap": {apply: func(t *testing.T, entry string) {
+			// Still valid JSON saying the right things — and 300 KiB of it.
+			writeFile(t, content(entry, "manifest.json"), mustRead(t, content(entry, "manifest.json"))+strings.Repeat(" ", pack.MaxManifestBytes))
+		}},
 		"content is a file": {apply: func(t *testing.T, entry string) {
 			if err := os.RemoveAll(content(entry)); err != nil {
 				t.Fatal(err)
 			}
 			writeFile(t, content(entry), "x")
+		}},
+		"content is a symlink to an extracted copy": {apply: func(t *testing.T, entry string) {
+			// Every file in it is right; only it is not the cache's own.
+			elsewhere := filepath.Join(t.TempDir(), "content")
+			if err := os.Rename(content(entry), elsewhere); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, elsewhere, content(entry))
+		}},
+		"manifest.json is a symlink to the same bytes": {apply: func(t *testing.T, entry string) {
+			elsewhere := filepath.Join(t.TempDir(), "manifest.json")
+			writeFile(t, elsewhere, mustRead(t, content(entry, "manifest.json")))
+			if err := os.Remove(content(entry, "manifest.json")); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, elsewhere, content(entry, "manifest.json"))
+		}},
+		"tarball is a symlink to the same bytes": {apply: func(t *testing.T, entry string) {
+			elsewhere := filepath.Join(t.TempDir(), "pack.tar.gz")
+			if err := os.Rename(filepath.Join(entry, "pack.tar.gz"), elsewhere); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, elsewhere, filepath.Join(entry, "pack.tar.gz"))
+		}},
+		"tarball is a directory": {apply: func(t *testing.T, entry string) {
+			if err := os.Remove(filepath.Join(entry, "pack.tar.gz")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(entry, "pack.tar.gz"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		"entrypoint climbs out of the entry": {apply: func(t *testing.T, entry string) {
 			// The confirmed bypass: point the cached manifest at a file
@@ -194,9 +230,7 @@ func cacheDamages() map[string]damage {
 			if err := os.Remove(content(entry, "mockly.yaml")); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(evil, content(entry, "mockly.yaml")); err != nil {
-				t.Skipf("symlinks unavailable: %v", err)
-			}
+			symlink(t, evil, content(entry, "mockly.yaml"))
 		}},
 		"entrypoint missing": {apply: func(t *testing.T, entry string) {
 			if err := os.Remove(content(entry, "mockly.yaml")); err != nil {
@@ -245,14 +279,10 @@ func cacheDamages() map[string]damage {
 			if err := os.Remove(content(entry, "info.json")); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(elsewhere, content(entry, "info.json")); err != nil {
-				t.Skipf("symlinks unavailable: %v", err)
-			}
+			symlink(t, elsewhere, content(entry, "info.json"))
 		}},
 		"symlink added": {loads: true, verify: `"link" is not a regular file`, apply: func(t *testing.T, entry string) {
-			if err := os.Symlink("mockly.yaml", content(entry, "link")); err != nil {
-				t.Skipf("symlinks unavailable: %v", err)
-			}
+			symlink(t, "mockly.yaml", content(entry, "link"))
 		}},
 		"tarball swapped for another valid pack": {loads: true, verify: "integrity mismatch", apply: func(t *testing.T, entry string) {
 			other := buildTarball(t, mustRef(t, "reg.example/team/api:1.0.0"), "two")
@@ -340,19 +370,22 @@ func TestVerifyUsesTheTarballsManifest(t *testing.T) {
 func TestStoreCachedRemovesStaleTempDirs(t *testing.T) {
 	tarball, integrity, dir := cacheFixture(t)
 	root := filepath.Dir(dir)
-	stale := filepath.Join(root, ".deadbeef.tmp-123")
-	fresh := filepath.Join(root, ".cafef00d.tmp-456")
+	stale := filepath.Join(root, "."+strings.Repeat("d", 64)+".tmp-123")
+	staleOld := filepath.Join(root, "."+strings.Repeat("e", 64)+".tmp-123.old") // a replaced entry, moved aside
+	fresh := filepath.Join(root, "."+strings.Repeat("c", 64)+".tmp-456")
+	foreign := filepath.Join(root, ".deadbeef.tmp-123")                      // not named after a digest: not this cache's
+	foreign64 := filepath.Join(root, "."+strings.Repeat("z", 64)+".tmp-123") // nor is this: 64 characters, but no digest
 	other := filepath.Join(root, "not-a-temp")
 	// Old dot-entries that are not this package's temp files must survive.
 	dotDir := filepath.Join(root, ".unrelated")
 	dotFile := filepath.Join(root, ".DS_Store")
 	almost := filepath.Join(root, ".tmp") // no "-<random>" marker
-	for _, d := range []string{stale, fresh, other, dotDir, almost} {
+	for _, d := range []string{stale, staleOld, fresh, foreign, foreign64, other, dotDir, almost} {
 		writeFile(t, filepath.Join(d, "f"), "x")
 	}
 	writeFile(t, dotFile, "x")
 	old := time.Now().Add(-48 * time.Hour)
-	for _, d := range []string{stale, other, dotDir, dotFile, almost} {
+	for _, d := range []string{stale, staleOld, foreign, foreign64, other, dotDir, dotFile, almost} {
 		if err := os.Chtimes(d, old, old); err != nil {
 			t.Fatal(err)
 		}
@@ -361,10 +394,12 @@ func TestStoreCachedRemovesStaleTempDirs(t *testing.T) {
 	if _, err := pack.StoreCached(integrity, tarball); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Errorf("stale temp dir still there (stat err = %v)", err)
+	for _, d := range []string{stale, staleOld} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("stale temp dir %s still there (stat err = %v)", filepath.Base(d), err)
+		}
 	}
-	for _, d := range []string{fresh, other, dotDir, dotFile, almost} {
+	for _, d := range []string{fresh, foreign, foreign64, other, dotDir, dotFile, almost} {
 		if _, err := os.Stat(d); err != nil {
 			t.Errorf("%s should have been left alone: %v", filepath.Base(d), err)
 		}
@@ -520,5 +555,176 @@ func storeHelper(t *testing.T, tarballPath string) {
 		if err := checkUsable(p); err != nil {
 			t.Fatalf("store %d: %v", i, err)
 		}
+	}
+}
+
+// TestLoadCachedRequiresRealDirectoriesOnTheWayToTheEntrypoint: an
+// entrypoint in a subdirectory must be reached through real directories; a
+// link in the way would have the cache serve a file from anywhere.
+func TestLoadCachedRequiresRealDirectoriesOnTheWayToTheEntrypoint(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, "pack.yaml"), "entrypoint: conf/deep/mockly.yaml\n")
+	writeFile(t, filepath.Join(src, "conf", "deep", "mockly.yaml"), "protocols:\n  http:\n    enabled: true\n    port: 8080\n")
+	res, err := pack.Build(src, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "p.tar.gz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrity := "sha256-" + res.Tarball.SHA256
+	stored, err := pack.StoreCachedFile(integrity, res.TarballPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pack.LoadCached(integrity); err != nil || got == nil || got.EntrypointPath() != filepath.Join(stored.Dir, "conf", "deep", "mockly.yaml") {
+		t.Fatalf("LoadCached = %+v, %v", got, err)
+	}
+	for _, linked := range []string{"conf/deep", "conf"} {
+		t.Run(linked, func(t *testing.T) {
+			dir := filepath.Join(stored.Dir, filepath.FromSlash(linked))
+			elsewhere := filepath.Join(t.TempDir(), "moved")
+			if err := os.Rename(dir, elsewhere); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, elsewhere, dir)
+			if _, err := os.Stat(filepath.Join(stored.Dir, "conf", "deep", "mockly.yaml")); err != nil {
+				t.Fatalf("fixture: the entrypoint is not reachable through the link: %v", err)
+			}
+			if got, err := pack.LoadCached(integrity); err != nil || got != nil {
+				t.Fatalf("LoadCached = %+v, %v; want the entry not to count as cached", got, err)
+			}
+			// Put it back for the next case.
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(elsewhere, dir); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestCacheRefusesMalformedIntegrity: the digest becomes a directory name,
+// so nothing but "sha256-" and 64 lower-case hex digits gets that far.
+func TestCacheRefusesMalformedIntegrity(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	good := strings.Repeat("a", 64)
+	if got, err := pack.LoadCached("sha256-" + good); err != nil || got != nil {
+		t.Fatalf("a well-formed digest that is not cached: %v, %v", got, err)
+	}
+	for name, integrity := range map[string]string{
+		"empty":             "",
+		"no prefix":         good,
+		"other algorithm":   "sha512-" + good,
+		"upper-case prefix": "SHA256-" + good,
+		"63 digits":         "sha256-" + good[:63],
+		"65 digits":         "sha256-" + good + "a",
+		"upper-case hex":    "sha256-" + strings.Repeat("A", 64),
+		"not hex":           "sha256-" + strings.Repeat("g", 64),
+		"path traversal":    "sha256-" + strings.Repeat("a", 58) + "/../..",
+		"dots":              "sha256-" + strings.Repeat(".", 64),
+		"backslashes":       "sha256-" + strings.Repeat(`\`, 64),
+		"trailing newline":  "sha256-" + good[:63] + "\n",
+		"empty digest":      "sha256-",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := pack.LoadCached(integrity); err == nil || !strings.Contains(err.Error(), "malformed integrity") {
+				t.Errorf("LoadCached = %v, %v", got, err)
+			}
+			if got, err := pack.StoreCached(integrity, []byte("x")); err == nil || !strings.Contains(err.Error(), "malformed integrity") {
+				t.Errorf("StoreCached = %v, %v", got, err)
+			}
+			if got := packsRootEntries(t); len(got) != 0 {
+				t.Fatalf("the cache holds %v", got)
+			}
+		})
+	}
+}
+
+// TestStoreCachedLeavesTheStagingOfLiveStoresAlone is the regression test
+// for the clean-up of abandoned staging directories going by age alone: the
+// packs directory is shared by the stores of every digest, each under its
+// own lock, so a download that took over an hour had its staging directory
+// deleted from under it by an unrelated install. A staging directory is now
+// only removed when nobody holds its digest's lock.
+func TestStoreCachedLeavesTheStagingOfLiveStoresAlone(t *testing.T) {
+	tarball, integrity, dir := cacheFixture(t)
+	root := filepath.Dir(dir)
+	slow, crashed := strings.Repeat("5", 64), strings.Repeat("c", 64)
+	slowStage := filepath.Join(root, "."+slow+".tmp-111")
+	crashedStage := filepath.Join(root, "."+crashed+".tmp-222")
+	old := time.Now().Add(-3 * time.Hour)
+	for _, d := range []string{slowStage, crashedStage} {
+		writeFile(t, filepath.Join(d, "pack.tar.gz"), "partial download")
+		if err := os.Chtimes(d, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Somebody is still at work on the slow one: they hold its lock.
+	lockPath, err := pack.PackLockPath(slow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	held, err := pack.TryLockFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pack.StoreCached(integrity, tarball); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, filepath.Join(slowStage, "pack.tar.gz")); got != "partial download" {
+		t.Fatal("the staging directory of a store in progress was touched")
+	}
+	if _, err := os.Stat(crashedStage); !os.IsNotExist(err) {
+		t.Errorf("the staging directory nobody holds the lock of is still there (stat: %v)", err)
+	}
+
+	// Once its owner is gone it is a leftover like any other. (Another
+	// digest has to be stored for the clean-up to run again.)
+	if err := held.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	other := buildTarball(t, mustRef(t, "reg.example/team/api:1.0.0"), "two")
+	if _, err := pack.StoreCached(pack.DigestBytes(other), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(slowStage); !os.IsNotExist(err) {
+		t.Errorf("the abandoned staging directory is still there (stat: %v)", err)
+	}
+	// The lock that was taken to check has been given back.
+	if again, err := pack.TryLockFile(lockPath); err != nil {
+		t.Errorf("the clean-up kept the digest's lock: %v", err)
+	} else {
+		again.Unlock() //nolint:errcheck,gosec
+	}
+}
+
+// TestStoreCachedRechecksTheDigestOfWhatItExtracted: the tarball is hashed
+// as it arrives and again as it is extracted; if the file changed between
+// the two, what was extracted is not what was verified, and nothing is
+// cached.
+func TestStoreCachedRechecksTheDigestOfWhatItExtracted(t *testing.T) {
+	tarball, integrity, _ := cacheFixture(t)
+	other := buildTarball(t, mustRef(t, "reg.example/team/api:1.0.0"), "other bytes on disk")
+	_, err := pack.StoreCachedWith(integrity, func(dst string) (string, error) {
+		// What arrived hashed right; what is on disk is something else.
+		return strings.TrimPrefix(pack.DigestBytes(tarball), "sha256-"), os.WriteFile(dst, other, 0o644)
+	})
+	var mismatch *pack.IntegrityError
+	if !errors.As(err, &mismatch) || mismatch.Want != integrity || mismatch.Got != pack.DigestBytes(other) {
+		t.Fatalf("err = %v, want an integrity mismatch", err)
+	}
+	if got := packsRootEntries(t); len(got) != 0 {
+		t.Fatalf("the cache holds %v", got)
+	}
+	// And a digest that is wrong on arrival never gets as far as being parsed.
+	_, err = pack.StoreCachedWith(integrity, func(dst string) (string, error) {
+		return strings.TrimPrefix(pack.DigestBytes(other), "sha256-"), os.WriteFile(dst, []byte("not even gzip"), 0o644)
+	})
+	if !errors.As(err, &mismatch) || mismatch.Got != pack.DigestBytes(other) {
+		t.Fatalf("err = %v, want an integrity mismatch (not a parse error)", err)
 	}
 }

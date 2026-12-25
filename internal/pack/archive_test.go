@@ -308,8 +308,9 @@ func TestBuildAppliesReaderNameRules(t *testing.T) {
 	}{
 		"case-fold duplicate":  {[]string{"fixtures/A.txt", "fixtures/a.txt"}, "differ only in letter case"},
 		"reserved device name": {[]string{"fixtures/nul.txt"}, "reserved device name"},
-		"colon":                {[]string{"fixtures/a:b.txt"}, "not allowed in file names on Windows"},
-		"trailing space":       {[]string{"fixtures/notes "}, "ends in a dot or a space"},
+		"colon":                {[]string{"fixtures/a:b.txt"}, "file names in a pack may only use the ASCII letters and digits and . _ - + = , @"},
+		"space":                {[]string{"fixtures/get user.json"}, "it contains ' ' (U+0020)"},
+		"non-ASCII":            {[]string{"fixtures/caf\xc3\xa9.json"}, "U+00E9"},
 		"metadata name":        {[]string{"manifest.json"}, "reserved for the pack's own metadata"},
 		"metadata case":        {[]string{"Info.JSON"}, "info.json only in letter case"},
 		"segment too long":     {[]string{"fixtures/" + strings.Repeat("x", 129)}, "over the 128-byte limit"},
@@ -322,7 +323,7 @@ func TestBuildAppliesReaderNameRules(t *testing.T) {
 				writeFile(t, filepath.Join(dir, f), "x")
 			}
 			if entries, _ := os.ReadDir(filepath.Join(dir, filepath.Dir(tc.files[0]))); name == "case-fold duplicate" && len(entries) < 2 {
-				t.Skip("case-insensitive filesystem")
+				t.Skip("SKIPPED: the two fixture files differ only in letter case and this filesystem made them one file; the same rule is covered without the filesystem by TestInspectArchiveNameHygiene")
 			}
 			for mode, opts := range map[string]pack.BuildOptions{
 				"build":   {OutputPath: filepath.Join(t.TempDir(), "out.tar.gz")},

@@ -21,74 +21,159 @@ import (
 	"github.com/dever-labs/mockly/internal/pack"
 )
 
-// upstreamIndexTimeout bounds the live upstream index lookup a mirror makes
-// on each index.json request before falling back to its cached copy.
-const upstreamIndexTimeout = 10 * time.Second
+const (
+	// lockFileName is the advisory lock a server holds on its storage
+	// directory for as long as it runs.
+	lockFileName = ".registry.lock"
+	// stagingDirName holds uploads and mirror downloads while they are being
+	// received, before they are validated and moved into v1/. It sits inside
+	// the storage directory so nothing depends on a writable /tmp, and is
+	// emptied at startup.
+	stagingDirName = "_staging"
+	// transferIdleTimeout is how long an upload may go without delivering a
+	// byte before it is abandoned. Uploads have no total time limit.
+	transferIdleTimeout = 60 * time.Second
+	// readyCacheFor is how long one storage write probe answers /readyz.
+	readyCacheFor = time.Second
+)
 
-// Server is a pack registry. Create one with New.
+// Server is a pack registry. Create one with New and release it with Close
+// (Run and Serve do so themselves).
 type Server struct {
-	cfg      Config
-	layout   pack.Layout
-	tokens   []token
-	upstream *pack.Client // nil unless mirroring
-	log      *slog.Logger
-	now      func() time.Time
+	cfg     Config
+	layout  pack.Layout
+	tokens  []token
+	mirror  *mirror // nil unless mirroring an upstream
+	log     *slog.Logger
+	now     func() time.Time
+	metrics *metrics
+	lock    *pack.FileLock
 
-	// mu serialises writes to the layout (publish and mirror imports), which
-	// read-check-write index.json.
+	// mu serialises everything that changes what the storage directory
+	// holds: publishes, mirror imports and origin markers. It is also what
+	// bounds memory: a pack is only ever read into memory to be validated
+	// while holding it, so one at a time.
 	mu sync.Mutex
+
+	summaries summaryCache
+	ready     readyProbe
+
+	// ctx ends when the server is closed; background work (mirror pulls)
+	// derives from it and is waited for.
+	ctx       context.Context
+	cancel    context.CancelFunc
+	bg        sync.WaitGroup
+	closeOnce sync.Once
 }
 
-// New validates cfg and returns a Server. A nil logger discards logs.
+// New validates cfg, takes exclusive ownership of the storage directory and
+// returns a Server. It fails if another registry process holds the storage
+// or the directory can't be written. A nil logger discards logs.
 func New(cfg Config, log *slog.Logger) (*Server, error) {
 	tokens, err := cfg.validate()
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(cfg.Storage, 0o755); err != nil {
-		return nil, fmt.Errorf("registry: creating storage: %w", err)
-	}
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	s := &Server{
-		cfg:    cfg,
-		layout: pack.Layout{Root: cfg.Storage},
-		tokens: tokens,
-		log:    log,
-		now:    time.Now,
+	storage, err := filepath.Abs(cfg.Storage)
+	if err != nil {
+		return nil, fmt.Errorf("registry: storage: %w", err)
 	}
-	if up := cfg.Upstream; up != nil {
-		base := strings.TrimSuffix(up.URL, "/")
-		c := pack.NewClient()
-		c.BaseURL = func(string) string { return base }
-		c.Token = func(string) (string, error) {
-			if up.TokenEnv == "" {
-				return "", nil
-			}
-			return strings.TrimSpace(os.Getenv(up.TokenEnv)), nil
-		}
-		s.upstream = c
+	cfg.Storage = storage
+	if err := os.MkdirAll(storage, 0o755); err != nil { //nolint:gosec // served publicly by design
+		return nil, fmt.Errorf("registry: creating storage: %w", err)
+	}
+
+	// Two processes on one storage directory (a second replica on the same
+	// volume, a rolling update that overlaps) would interleave index.json
+	// rewrites and lose versions. Fail loudly instead.
+	lockPath := filepath.Join(storage, lockFileName)
+	lock, err := pack.TryLockFile(lockPath)
+	if errors.Is(err, pack.ErrLocked) {
+		return nil, fmt.Errorf("registry: storage %s is in use by another registry process (it holds %s); only one may run per storage directory", storage, lockPath)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("registry: storage %s is not writable: %w", storage, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{
+		cfg:     cfg,
+		layout:  pack.Layout{Root: storage},
+		tokens:  tokens,
+		log:     log,
+		now:     time.Now,
+		lock:    lock,
+		ctx:     ctx,
+		cancel:  cancel,
+		metrics: newMetrics(),
+	}
+	s.metrics.watchReadiness(s.storageWritable)
+	if err := s.prepareStorage(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if cfg.Upstream != nil {
+		s.mirror = newMirror(s, *cfg.Upstream)
 	}
 	return s, nil
+}
+
+// prepareStorage records the lock holder, proves the directory is writable
+// and resets the staging directory. The server already holds the lock, so
+// anything in staging was left by a process that is gone.
+func (s *Server) prepareStorage() error {
+	if f := s.lock.File(); f != nil {
+		if err := f.Truncate(0); err == nil {
+			_, _ = f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
+		}
+	}
+	if err := probeWritable(s.cfg.Storage); err != nil {
+		return fmt.Errorf("registry: storage %s is not writable: %w", s.cfg.Storage, err)
+	}
+	staging := s.stagingDir()
+	if err := os.RemoveAll(staging); err != nil {
+		return fmt.Errorf("registry: clearing %s: %w", staging, err)
+	}
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		return fmt.Errorf("registry: creating %s: %w", staging, err)
+	}
+	return nil
+}
+
+func (s *Server) stagingDir() string { return filepath.Join(s.cfg.Storage, stagingDirName) }
+
+// Close stops background work and releases the storage directory. It is
+// safe to call more than once.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		s.bg.Wait()
+		if err := s.lock.Unlock(); err != nil {
+			s.log.Warn("releasing the storage lock", "err", err)
+		}
+	})
 }
 
 // Handler returns the registry's HTTP API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, "ok\n")
-	})
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /readyz", s.handleReady)
+	if s.cfg.MetricsListen == "" {
+		mux.Handle("GET /metrics", s.MetricsHandler())
+	}
 	mux.HandleFunc("GET /v1/packs/{namespace}/{name}/index.json", s.readable(s.handleIndex))
 	mux.HandleFunc("GET /v1/packs/{namespace}/{name}/{tag}/{file}", s.readable(s.handleVersionFile))
 	mux.HandleFunc("PUT /v1/packs/{namespace}/{name}/{tag}", s.handlePublish)
 	mux.HandleFunc("GET /v1/search", s.readable(s.handleSearch))
 	mux.HandleFunc("GET /v1/auth/whoami", s.handleWhoAmI)
-	return mux
+	return s.instrument(mux)
 }
 
-// Run serves until ctx is cancelled, then shuts down gracefully.
+// Run listens on the configured address and serves until ctx is cancelled,
+// then shuts down gracefully.
 func (s *Server) Run(ctx context.Context) error {
 	addr := s.cfg.Listen
 	if addr == "" {
@@ -96,21 +181,34 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		s.Close()
 		return err
 	}
 	return s.Serve(ctx, ln)
 }
 
-// Serve serves on ln until ctx is cancelled.
+// Serve serves on ln (and on metrics_listen, when configured) until ctx is
+// cancelled, then stops accepting connections and gives in-flight requests
+// the shutdown grace period to finish. A clean drain returns nil; an error
+// means the server failed, or requests were still running when the grace
+// period ended. Serve closes the Server before returning.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	defer s.Close()
+	// net/http's own complaints (TLS handshake failures and the like) go
+	// through the same logger, in the same format, as everything else.
+	errorLog := slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)
 	srv := &http.Server{
-		Handler:           s.Handler(),
+		Handler: s.Handler(),
+		// Headers must arrive promptly; bodies (uploads) are instead held to
+		// an idle timeout by handlePublish, so a large pack on a slow link
+		// isn't cut off by a fixed limit.
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       5 * time.Minute,
-		WriteTimeout:      10 * time.Minute,
+		WriteTimeout:      30 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          errorLog,
 	}
-	errc := make(chan error, 1)
+	servers := []*http.Server{srv}
+	errc := make(chan error, 2)
 	go func() {
 		if s.cfg.TLS != nil {
 			errc <- srv.ServeTLS(ln, s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
@@ -118,16 +216,52 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			errc <- srv.Serve(ln)
 		}
 	}()
-	s.log.Info("registry listening", "addr", ln.Addr().String(), "storage", s.cfg.Storage,
-		"mirror_of", s.upstreamURL(), "private", s.cfg.Private, "tokens", len(s.tokens))
+	metricsAddr := ""
+	if s.cfg.MetricsListen != "" {
+		mln, err := net.Listen("tcp", s.cfg.MetricsListen)
+		if err != nil {
+			srv.Close() //nolint:errcheck,gosec // already failing
+			return fmt.Errorf("registry: metrics_listen: %w", err)
+		}
+		metricsAddr = mln.Addr().String()
+		mux := http.NewServeMux()
+		mux.Handle("GET /metrics", s.MetricsHandler())
+		msrv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: time.Minute, ErrorLog: errorLog}
+		servers = append(servers, msrv)
+		go func() { errc <- msrv.Serve(mln) }()
+	}
+	s.log.Info("registry listening", "addr", ln.Addr().String(), "metrics_addr", metricsAddr, "storage", s.cfg.Storage,
+		"mirror_of", s.upstreamURL(), "private", s.cfg.Private, "tls", s.cfg.TLS != nil, "tokens", len(s.tokens))
+
 	select {
 	case err := <-errc:
+		for _, sv := range servers {
+			sv.Close() //nolint:errcheck,gosec // already failing
+		}
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutdownCtx)
 	}
+
+	grace := s.cfg.ShutdownGrace
+	if grace == 0 {
+		grace = DefaultShutdownGrace
+	}
+	s.log.Info("shutting down", "grace", grace.String())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	var failed error
+	for _, sv := range servers {
+		if err := sv.Shutdown(shutdownCtx); err != nil {
+			sv.Close() //nolint:errcheck,gosec // the grace period is over
+			if failed == nil {
+				failed = fmt.Errorf("registry: shutdown: requests were still in flight after the %s grace period: %w", grace, err)
+			}
+		}
+	}
+	if failed == nil {
+		s.log.Info("shutdown complete")
+	}
+	return failed
 }
 
 func (s *Server) upstreamURL() string {
@@ -140,12 +274,14 @@ func (s *Server) upstreamURL() string {
 // ── auth ────────────────────────────────────────────────────────────────
 
 // authenticate returns the token presented on r, or nil if none or unknown.
+// The scheme is matched case-insensitively, as RFC 9110 requires.
 func (s *Server) authenticate(r *http.Request) *token {
-	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || raw == "" {
+	scheme, raw, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	raw = strings.TrimSpace(raw)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || raw == "" {
 		return nil
 	}
-	digest := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	digest := sha256.Sum256([]byte(raw))
 	var found *token
 	for i := range s.tokens {
 		// Compare against every token so timing doesn't reveal which matched.
@@ -156,10 +292,22 @@ func (s *Server) authenticate(r *http.Request) *token {
 	return found
 }
 
+// tokenKey is the context key under which instrument stores the request's
+// authenticated *token (nil for anonymous or unknown).
+type tokenKey struct{}
+
+// requestToken returns the token r was authenticated with, or nil.
+func (s *Server) requestToken(r *http.Request) *token {
+	if t, ok := r.Context().Value(tokenKey{}).(*token); ok {
+		return t
+	}
+	return s.authenticate(r) // a handler reached without instrument
+}
+
 // readable gates a read endpoint behind a valid token on a private registry.
 func (s *Server) readable(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.Private && s.authenticate(r) == nil {
+		if s.cfg.Private && s.requestToken(r) == nil {
 			unauthorized(w, "this registry is private; a token is required")
 			return
 		}
@@ -168,7 +316,7 @@ func (s *Server) readable(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
-	t := s.authenticate(r)
+	t := s.requestToken(r)
 	if t == nil {
 		unauthorized(w, "missing or unknown token")
 		return
@@ -182,11 +330,19 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 // segment passes the reference grammar, so none can carry "..", a separator
 // or anything else that would escape the storage directory.
 func pathRef(r *http.Request, withTag bool) (pack.Reference, error) {
-	tag := ""
+	namespace, name, tag := r.PathValue("namespace"), r.PathValue("name"), ""
 	if withTag {
 		tag = r.PathValue("tag")
 	}
-	ref, err := pack.NewReference("", r.PathValue("namespace"), r.PathValue("name"), tag)
+	// The grammar below already excludes these; saying so outright keeps the
+	// storage layout's own dot-prefixed entries (staging directories, temp
+	// files) unreachable whatever the grammar becomes.
+	for _, seg := range []string{namespace, name, tag} {
+		if strings.HasPrefix(seg, ".") {
+			return pack.Reference{}, fmt.Errorf("invalid path segment %q", seg)
+		}
+	}
+	ref, err := pack.NewReference("", namespace, name, tag)
 	if err != nil {
 		return pack.Reference{}, err
 	}
@@ -204,41 +360,40 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 
-	if s.upstream == nil {
-		// Serve the stored file itself: byte-for-byte what a static host
-		// pointed at the same storage would serve.
-		s.serveFile(w, r, s.layout.VersionFile(ref, "", ""), "application/json")
-		return
+	if s.mirror != nil {
+		mirrored, err := s.mirror.consults(ref)
+		if err != nil {
+			s.internalError(w, "reading pack origin", err)
+			return
+		}
+		if mirrored {
+			s.mirror.serveIndex(w, r, ref)
+			return
+		}
 	}
-
-	local, err := s.layout.ReadIndex(ref.Namespace, ref.Name)
-	if err != nil {
-		s.internalError(w, "reading index", err)
-		return
-	}
-	up := s.upstreamIndex(r.Context(), ref)
-	merged, err := pack.MergeIndex(local, up)
-	if err != nil {
-		s.internalError(w, "merging index", err)
-		return
-	}
-	if len(merged.Versions) == 0 {
-		writeError(w, http.StatusNotFound, "no such pack")
-		return
-	}
-	data, err := pack.MarshalIndex(merged)
-	if err != nil {
-		s.internalError(w, "encoding index", err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(data)
+	// Serve the stored file itself: byte-for-byte what a static host
+	// pointed at the same storage would serve.
+	s.serveFile(w, r, s.layout.VersionFile(ref, "", ""), "application/json")
 }
 
 var versionFiles = map[string]string{
 	"manifest.json":  "application/json",
 	"info.json":      "application/json",
 	pack.TarballName: "application/gzip",
+}
+
+// versionComplete reports whether ref's version directory is in place with
+// all of its files. Publish and Import build a version in a dot-prefixed
+// staging directory and rename it to {tag} only once it is complete, so this
+// is true exactly for versions that finished being stored.
+func (s *Server) versionComplete(ref pack.Reference) bool {
+	for file := range versionFiles {
+		fi, err := os.Stat(s.layout.VersionFile(ref, ref.Tag, file))
+		if err != nil || !fi.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
@@ -253,15 +408,26 @@ func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	p := s.layout.VersionFile(ref, ref.Tag, file)
-	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) && s.upstream != nil {
-		if status, err := s.pull(r.Context(), ref); err != nil {
-			if status == http.StatusNotFound {
-				writeError(w, status, "no such version")
-			} else {
-				s.log.Warn("mirror pull failed", "ref", ref.Repository()+":"+ref.Tag, "err", err)
-				writeError(w, status, "fetching from upstream: "+err.Error())
+	if !s.versionComplete(ref) {
+		status := http.StatusNotFound
+		if s.mirror != nil {
+			mirrored, err := s.mirror.consults(ref)
+			if err != nil {
+				s.internalError(w, "reading pack origin", err)
+				return
 			}
+			if mirrored {
+				status = s.mirror.pullThrough(r.Context(), ref)
+			}
+		}
+		switch {
+		case status == http.StatusOK && s.versionComplete(ref):
+		case status == http.StatusOK, status == http.StatusNotFound:
+			writeError(w, http.StatusNotFound, "no such version")
+			return
+		default:
+			// The cause (and the upstream's address) is in the server log.
+			writeError(w, status, "the upstream registry is unavailable; try again later")
 			return
 		}
 	}
@@ -271,7 +437,7 @@ func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
-	s.serveFile(w, r, p, contentType)
+	s.serveFile(w, r, s.layout.VersionFile(ref, ref.Tag, file), contentType)
 }
 
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p, contentType string) {
@@ -294,153 +460,10 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p, contentTyp
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
-// ── mirror ──────────────────────────────────────────────────────────────
-
-// upstreamIndexPath caches the last upstream index.json seen for a pack, so
-// a mirror keeps answering index requests while the upstream is unreachable.
-// It lives outside v1/ so it's never served as this registry's own content.
-func (s *Server) upstreamIndexPath(ref pack.Reference) string {
-	return filepath.Join(s.cfg.Storage, "_upstream", "v1", "packs", ref.Namespace, ref.Name, pack.IndexFileName)
-}
-
-// upstreamIndex returns the upstream's index for ref — live when reachable
-// (refreshing the cached copy), else the cached copy — or nil if the
-// upstream has no such pack or nothing is cached.
-func (s *Server) upstreamIndex(ctx context.Context, ref pack.Reference) *pack.Index {
-	ctx, cancel := context.WithTimeout(ctx, upstreamIndexTimeout)
-	defer cancel()
-	ix, err := s.upstream.FetchIndex(ctx, ref)
-	switch {
-	case err == nil:
-		if data, merr := pack.MarshalIndex(ix); merr == nil {
-			p := s.upstreamIndexPath(ref)
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
-				if err := writeFileAtomic(p, data); err != nil {
-					s.log.Warn("caching upstream index", "err", err)
-				}
-			}
-		}
-		return ix
-	case errors.Is(err, pack.ErrNotFound):
-		return nil
-	default:
-		s.log.Warn("upstream index unavailable, using cached copy", "pack", ref.Repository(), "err", err)
-		data, rerr := os.ReadFile(s.upstreamIndexPath(ref))
-		if rerr != nil {
-			return nil
-		}
-		var cached pack.Index
-		if json.Unmarshal(data, &cached) != nil {
-			return nil
-		}
-		return &cached
-	}
-}
-
-// pull fetches one version from the upstream and stores it, verified, so it
-// is served locally (and offline) from then on. It returns the HTTP status to
-// answer with on failure.
-func (s *Server) pull(ctx context.Context, ref pack.Reference) (int, error) {
-	m, manifestRaw, err := s.upstream.FetchManifest(ctx, ref, ref.Tag)
-	if err != nil {
-		if errors.Is(err, pack.ErrNotFound) {
-			return http.StatusNotFound, err
-		}
-		return http.StatusBadGateway, err
-	}
-	_, infoRaw, err := s.upstream.FetchInfo(ctx, ref, ref.Tag)
-	if err != nil {
-		return http.StatusBadGateway, err
-	}
-	tarball, err := s.upstream.FetchTarball(ctx, ref, ref.Tag)
-	if err != nil {
-		return http.StatusBadGateway, err
-	}
-	publishedAt := s.now()
-	if ix := s.upstreamIndex(ctx, ref); ix != nil {
-		if v := ix.Find(ref.Tag); v != nil {
-			publishedAt = v.PublishedAt
-		}
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.layout.Import(ref, manifestRaw, infoRaw, tarball, publishedAt); err != nil {
-		return http.StatusBadGateway, err
-	}
-	s.log.Info("mirrored", "pack", ref.Repository()+":"+ref.Tag, "sha256", m.Tarball.SHA256)
-	return http.StatusOK, nil
-}
-
-// ── publish ─────────────────────────────────────────────────────────────
-
-func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
-	t := s.authenticate(r)
-	if t == nil {
-		unauthorized(w, "publishing requires a token")
-		return
-	}
-	ref, err := pathRef(r, true)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !t.mayPublish(ref.Namespace) {
-		writeError(w, http.StatusForbidden, fmt.Sprintf("token %q may not publish to namespace %q", t.name, ref.Namespace))
-		return
-	}
-
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pack.MaxTarballBytes))
-	if err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("pack is over the %d-byte limit", pack.MaxTarballBytes))
-			return
-		}
-		writeError(w, http.StatusBadRequest, "reading upload: "+err.Error())
-		return
-	}
-
-	s.mu.Lock()
-	ix, err := s.layout.ReadIndex(ref.Namespace, ref.Name)
-	existed := err == nil && ix.Find(ref.Tag) != nil
-	if err == nil {
-		_, err = s.layout.Publish(ref, body, s.now())
-	}
-	s.mu.Unlock()
-
-	switch {
-	case errors.Is(err, pack.ErrVersionExists):
-		writeError(w, http.StatusConflict, fmt.Sprintf("%s:%s is already published with different content; versions are immutable", ref.Repository(), ref.Tag))
-		return
-	case errors.Is(err, pack.ErrInvalidPack):
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	case err != nil:
-		s.internalError(w, "publishing", err)
-		return
-	}
-
-	status := http.StatusCreated
-	if existed {
-		status = http.StatusOK
-	} else {
-		s.log.Info("published", "pack", ref.Repository()+":"+ref.Tag, "token", t.name, "bytes", len(body))
-	}
-	manifest, err := os.ReadFile(s.layout.VersionFile(ref, ref.Tag, "manifest.json"))
-	if err != nil {
-		s.internalError(w, "reading manifest", err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Location", "/v1/packs/"+ref.Namespace+"/"+ref.Name+"/"+ref.Tag+"/manifest.json")
-	w.WriteHeader(status)
-	_, _ = w.Write(manifest)
-}
-
 // ── search ──────────────────────────────────────────────────────────────
 
-// SearchResponse is the body of GET /v1/search.
+// SearchResponse is the body of GET /v1/search. Total counts every match;
+// Results is the page selected by the offset and limit parameters.
 type SearchResponse struct {
 	Results []pack.PackSummary `json:"results"`
 	Total   int                `json:"total"`
@@ -451,13 +474,72 @@ const (
 	maxSearchLimit     = 200
 )
 
+// summaryCache holds every stored pack's search entry in memory, so a search
+// doesn't re-read the storage directory. Publishes and mirror imports
+// invalidate it; the next search rebuilds it. Nothing else writes the
+// storage directory while the server holds its lock.
+type summaryCache struct {
+	mu    sync.Mutex
+	gen   uint64 // bumped by every invalidation
+	valid bool
+	items []searchItem
+}
+
+type searchItem struct {
+	summary pack.PackSummary
+	hay     string // lower-cased text the query terms are matched against
+}
+
+func (c *summaryCache) invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	c.valid = false
+}
+
+// packSummaries returns the cached search entries, rebuilding them from
+// storage if a publish or import happened since they were built.
+func (s *Server) packSummaries() ([]searchItem, error) {
+	c := &s.summaries
+	c.mu.Lock()
+	if c.valid {
+		items := c.items
+		c.mu.Unlock()
+		return items, nil
+	}
+	gen := c.gen
+	c.mu.Unlock()
+
+	all, err := s.layout.Summaries()
+	if err != nil {
+		return nil, err
+	}
+	items := make([]searchItem, len(all))
+	for i, p := range all {
+		fields := append(append([]string{p.Name, p.Description, p.Owner}, p.Tags...), p.Protocols...)
+		items[i] = searchItem{summary: p, hay: strings.ToLower(strings.Join(fields, " "))}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A write that landed while storage was being read may or may not be in
+	// items; leave the cache invalid so the next search reads again.
+	if c.gen == gen {
+		c.items, c.valid = items, true
+	}
+	return items, nil
+}
+
 // handleSearch matches every whitespace-separated term of q (case-
 // insensitively) against each pack's name, description, owner, tags and
-// protocols. An empty q lists everything. A mirror searches what it has
-// stored (its own publishes plus mirrored versions), not the upstream.
+// protocols. An empty q lists everything. Results are sorted by name and
+// paged with offset (default 0) and limit (default 50, at most 200). A
+// mirror searches what it has stored (its own publishes plus mirrored
+// versions), not the upstream.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
-	limit := defaultSearchLimit
-	if v := r.URL.Query().Get("limit"); v != "" {
+	q := r.URL.Query()
+	limit, offset := defaultSearchLimit, 0
+	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
 			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
@@ -465,28 +547,35 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, maxSearchLimit)
 	}
-	terms := strings.Fields(strings.ToLower(r.URL.Query().Get("q")))
+	if v := q.Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "offset must be a non-negative integer")
+			return
+		}
+		offset = n
+	}
+	terms := strings.Fields(strings.ToLower(q.Get("q")))
 
-	all, err := s.layout.Summaries()
+	all, err := s.packSummaries()
 	if err != nil {
 		s.internalError(w, "listing packs", err)
 		return
 	}
 	resp := SearchResponse{Results: []pack.PackSummary{}}
-	for _, p := range all {
-		if !matches(p, terms) {
+	for _, item := range all {
+		if !matches(item.hay, terms) {
 			continue
 		}
-		resp.Total++
-		if len(resp.Results) < limit {
-			resp.Results = append(resp.Results, p)
+		if resp.Total >= offset && len(resp.Results) < limit {
+			resp.Results = append(resp.Results, item.summary)
 		}
+		resp.Total++
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func matches(p pack.PackSummary, terms []string) bool {
-	hay := strings.ToLower(strings.Join(append(append([]string{p.Name, p.Description, p.Owner}, p.Tags...), p.Protocols...), " "))
+func matches(hay string, terms []string) bool {
 	for _, t := range terms {
 		if !strings.Contains(hay, t) {
 			return false
@@ -503,6 +592,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// writeError is the one shape every error response takes: {"error": "..."}.
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
@@ -517,19 +607,16 @@ func (s *Server) internalError(w http.ResponseWriter, what string, err error) {
 	writeError(w, http.StatusInternalServerError, "internal error")
 }
 
-// writeFileAtomic writes via a temp file + rename.
-func writeFileAtomic(p string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".tmp-*")
+// probeWritable proves dir can be written by creating and removing a file.
+func probeWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".write-probe-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after a successful rename
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close() //nolint:errcheck,gosec // already failing
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		os.Remove(name) //nolint:errcheck,gosec // already failing
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), p)
+	return os.Remove(name)
 }

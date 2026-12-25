@@ -109,6 +109,15 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		Mocks:         summarizeMocks(cfg),
 	}
 
+	// Fail now, not at publish time (or worse, after a registry accepted a
+	// version no client can read): the served manifest also carries the
+	// tarball digest, so size it with one filled in.
+	served := *manifest
+	served.Tarball = &TarballInfo{SHA256: strings.Repeat("0", sha256.Size*2), SizeBytes: MaxTarballBytes}
+	if _, _, err := marshalMetadata(&served, info); err != nil {
+		return nil, err
+	}
+
 	result := &BuildResult{
 		Ref:        ref,
 		Files:      sourceFiles,

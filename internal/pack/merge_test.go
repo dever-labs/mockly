@@ -3,6 +3,7 @@ package pack_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -80,8 +81,11 @@ func TestMergePrecedence(t *testing.T) {
 	if _, ok := m["b-only"]; !ok || len(local.Protocols.HTTP.Mocks) != 3 {
 		t.Errorf("mocks = %+v", local.Protocols.HTTP.Mocks)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], `"dup"`) || !strings.Contains(warnings[0], "team/a") || !strings.Contains(warnings[0], "team/b") {
-		t.Errorf("warnings = %v, want one naming dup and both packs", warnings)
+	// Every override is reported: the local one and the pack-vs-pack one.
+	if len(warnings) != 2 ||
+		!strings.Contains(warnings[0], `"shared"`) || !strings.Contains(warnings[0], "local config") || !strings.Contains(warnings[0], "team/a") ||
+		!strings.Contains(warnings[1], `"dup"`) || !strings.Contains(warnings[1], "team/a") || !strings.Contains(warnings[1], "team/b") {
+		t.Errorf("warnings = %v, want shared (local over a) and dup (b over a)", warnings)
 	}
 }
 
@@ -141,8 +145,8 @@ func TestMergeRemaps(t *testing.T) {
 	if m["lit"].Request.Path != "/pay/x" || m["lit"].Listener != "" {
 		t.Errorf("lit = %+v (want /pay/x on the default 8080 listener)", m["lit"].Request)
 	}
-	if m["rx"].Request.PathRegex != "^/r/[0-9]+$" || m["rx"].Request.Path != "" {
-		t.Errorf("regex path must not be prefixed: %+v", m["rx"].Request)
+	if rx := regexp.MustCompile(m["rx"].Request.PathRegex); !rx.MatchString("/pay/r/7") || rx.MatchString("/r/7") || m["rx"].Request.Path != "" {
+		t.Errorf("regex path must move under the prefix: %+v", m["rx"].Request)
 	}
 	ws := local.Protocols.WebSocket
 	if ws == nil || ws.Port != 8081 || ws.Mocks[0].Path != "/pay/ws" {
@@ -190,8 +194,8 @@ func TestMergeGRPCMocksAcrossServices(t *testing.T) {
 	if count["keep"] != 1 || count["shared"] != 1 || count["b1"] != 1 {
 		t.Fatalf("mock counts = %v (each id must appear once)", count)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "shared") {
-		t.Fatalf("warnings = %v", warnings)
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "keep") || !strings.Contains(warnings[1], "shared") {
+		t.Fatalf("warnings = %v, want keep (local over a) and shared (b over a)", warnings)
 	}
 }
 
@@ -301,5 +305,38 @@ func TestLoadPackConfigRebasesBundledTLSAndDropsDiskWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(tls.CertFile); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadPackConfigRequiresEntrypoint(t *testing.T) {
+	p := cachedPack(t, map[string]string{"other.yaml": httpCfg("8080", httpMock("m", "/x", "x"))})
+	_, _, err := pack.LoadPackConfig(p, "reg.example/team/a:1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "reg.example/team/a:1.0.0") || !strings.Contains(err.Error(), "mockly cache clean") {
+		t.Fatalf("err = %v, want the pack named and `mockly cache clean` suggested", err)
+	}
+}
+
+// TestLoadPackConfigRejectsDefectivePack: a pack's own defects are reported
+// against the pack, not left to surface as errors in the merged config.
+func TestLoadPackConfigRejectsDefectivePack(t *testing.T) {
+	onListener := "      - id: m\n        listener: admin\n        request: {method: GET, path: /x}\n        response: {status: 200}\n"
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"undeclared listener": {httpCfg("8080", onListener), `listener "admin"`},
+		"listener of another name": {
+			"protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: other, port: 8081}\n    mocks:\n" + onListener,
+			`listener "admin"`,
+		},
+		"duplicate mock id": {httpCfg("8080", httpMock("dup", "/a", "a"), httpMock("dup", "/b", "b")), "dup"},
+		"invalid regex": {
+			httpCfg("8080", "      - id: rx\n        request: {method: GET, path_regex: \"([\"}\n        response: {status: 200}\n"),
+			"validation error",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := pack.LoadPackConfig(cachedPack(t, map[string]string{"mockly.yaml": tc.yaml}), "reg.example/team/a:1.0.0")
+			if err == nil || !strings.Contains(err.Error(), "reg.example/team/a:1.0.0") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one naming the pack and %q", err, tc.want)
+			}
+		})
 	}
 }

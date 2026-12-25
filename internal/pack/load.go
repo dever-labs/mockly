@@ -1,6 +1,7 @@
 package pack
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,8 +24,18 @@ import (
 //     to the pack by the loader);
 //   - settings that write to the user's disk are dropped: HTTP record mode
 //     and a NATS JetStream store_dir;
-//   - a pack can't declare packs: of its own (no transitive packs).
+//   - a pack can't declare packs: of its own (no transitive packs);
+//   - it must be a valid config in its own right (config.Validate), and its
+//     HTTP mocks may only name listeners the pack itself declares — checked
+//     here so a defective pack is reported as such, by name, rather than as
+//     a validation error in the user's own config after the merge.
 func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, error) {
+	// The loader treats a missing file as an empty config, which here would
+	// silently serve a pack with no mocks at all.
+	if fi, err := os.Stat(p.EntrypointPath()); err != nil || !fi.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("pack %s: its entrypoint %q is missing from the local cache (%s); run `mockly cache clean` and start again to re-download it",
+			label, p.Manifest.Entrypoint, p.Dir)
+	}
 	cfg, err := config.LoadSandboxed(p.EntrypointPath())
 	if err != nil {
 		return nil, nil, fmt.Errorf("pack %s: %w", label, err)
@@ -73,6 +84,26 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("pack %s: %w", label, err)
+	}
+
+	if h := cfg.Protocols.HTTP; h != nil {
+		declared := map[string]bool{}
+		for _, l := range h.Listeners {
+			declared[l.Name] = true
+		}
+		for _, m := range h.Mocks {
+			if m.Listener != "" && !declared[m.Listener] {
+				return nil, nil, fmt.Errorf("pack %s: http mock %q names listener %q, which the pack does not declare under protocols.http.listeners",
+					label, m.ID, m.Listener)
+			}
+		}
+	}
+	if errs := config.Validate(cfg); len(errs) > 0 {
+		msg := fmt.Sprintf("pack %s is not a valid mockly config (%d validation error(s)):", label, len(errs))
+		for _, e := range errs {
+			msg += "\n  - " + e.Error()
+		}
+		return nil, nil, errors.New(msg)
 	}
 	return cfg, warnings, nil
 }

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use testcontainers::core::ports::ContainerPort;
 use testcontainers::core::wait::HttpWaitStrategy;
-use testcontainers::core::{Image, WaitFor};
+use testcontainers::core::{Image, ImageSelection, WaitFor};
 use testcontainers::CopyToContainer;
 
 pub const DEFAULT_IMAGE: &str = "ghcr.io/dever-labs/mockly";
@@ -57,8 +57,8 @@ impl Image for MocklyImage {
         DEFAULT_IMAGE
     }
 
-    fn tag(&self) -> &str {
-        &self.tag
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::from_tag(self.tag.as_str())
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -90,7 +90,10 @@ mod tests {
     fn default_image_uses_latest_tag() {
         let image = MocklyImage::default();
         assert_eq!(image.name(), DEFAULT_IMAGE);
-        assert_eq!(image.tag(), DEFAULT_TAG);
+        assert_eq!(
+            image.image_selection(),
+            ImageSelection::from_tag(DEFAULT_TAG)
+        );
     }
 
     #[test]

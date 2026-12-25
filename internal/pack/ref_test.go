@@ -15,12 +15,12 @@ func TestParseReference(t *testing.T) {
 		{
 			name: "host-less defaults to public registry, latest",
 			in:   "payments-team/payments-api",
-			want: pack.Reference{Host: "registry.mockly.dev", Namespace: "payments-team", Name: "payments-api"},
+			want: pack.Reference{Host: "mockly-packs.dever.dk", Namespace: "payments-team", Name: "payments-api"},
 		},
 		{
 			name: "host-less with exact tag",
 			in:   "payments-team/payments-api:2.3.0",
-			want: pack.Reference{Host: "registry.mockly.dev", Namespace: "payments-team", Name: "payments-api", Tag: "2.3.0"},
+			want: pack.Reference{Host: "mockly-packs.dever.dk", Namespace: "payments-team", Name: "payments-api", Tag: "2.3.0"},
 		},
 		{
 			name: "explicit host via dot",
@@ -49,8 +49,8 @@ func TestParseReference(t *testing.T) {
 		},
 		{
 			name: "inline single-mock fragment",
-			in:   "registry.mockly.dev/acme/legacy-orders:1.0.2#get-order",
-			want: pack.Reference{Host: "registry.mockly.dev", Namespace: "acme", Name: "legacy-orders", Tag: "1.0.2", MockID: "get-order"},
+			in:   "mockly-packs.dever.dk/acme/legacy-orders:1.0.2#get-order",
+			want: pack.Reference{Host: "mockly-packs.dever.dk", Namespace: "acme", Name: "legacy-orders", Tag: "1.0.2", MockID: "get-order"},
 		},
 		{
 			name: "prerelease semver tag",
@@ -94,6 +94,21 @@ func TestParseReferenceErrors(t *testing.T) {
 		"a.io/ns/Name",            // uppercase name
 		"a.io/ns/-bad",            // leading dash
 		"a.io/ns/bad-",            // trailing dash
+		"../ns/name",              // host must not be a path element
+		"..:5000/ns/name",         // ... with or without a port
+		"a..io/ns/name",           // empty host label
+		".a.io/ns/name",           // leading dot
+		"-a.io/ns/name",           // label starts with a dash
+		"a.io:/ns/name",           // empty port
+		"a.io:http/ns/name",       // non-numeric port
+		"a.io:0/ns/name",          // port out of range
+		"a.io:65536/ns/name",      // port out of range
+		"user@a.io/ns/name",       // userinfo
+		"a.io\\x/ns/name",         // backslash
+		"a_b.io/ns/name",          // underscore is not a hostname character
+		"[::1/ns/name",            // unterminated IPv6 literal
+		"[a.io]:5000/ns/name",     // brackets around a non-IPv6 host
+		"[::1]x/ns/name",          // junk after an IPv6 literal
 	}
 	for _, in := range bad {
 		t.Run(in, func(t *testing.T) {
@@ -101,6 +116,29 @@ func TestParseReferenceErrors(t *testing.T) {
 				t.Errorf("ParseReference(%q) expected error, got %+v", in, got)
 			}
 		})
+	}
+}
+
+func TestParseReferenceHosts(t *testing.T) {
+	for _, host := range []string{
+		"a.io", "A.Example.COM", "localhost", "localhost:5000", "my-reg.acme.internal:5000",
+		"127.0.0.1:8080", "10.0.0.1", "[::1]:5000", "[2001:db8::1]",
+	} {
+		got, err := pack.ParseReference(host + "/ns/name:1.0.0")
+		if err != nil {
+			t.Errorf("ParseReference(%s/ns/name:1.0.0): %v", host, err)
+			continue
+		}
+		if got.Host != host {
+			t.Errorf("host = %q, want %q", got.Host, host)
+		}
+	}
+}
+
+func TestDefaultRegistryHostEnvIsValidated(t *testing.T) {
+	t.Setenv("MOCKLY_DEFAULT_REGISTRY_HOST", "../evil")
+	if got, err := pack.ParseReference("team/api:1.0.0"); err == nil {
+		t.Fatalf("expected error for an invalid default host, got %+v", got)
 	}
 }
 
@@ -148,8 +186,8 @@ func TestReferenceClassifiers(t *testing.T) {
 
 func TestReferenceStringAndRepository(t *testing.T) {
 	tests := []struct{ in, wantString, wantRepo string }{
-		{"team/api", "registry.mockly.dev/team/api", "team/api"},
-		{"team/api:2.3.0", "registry.mockly.dev/team/api:2.3.0", "team/api"},
+		{"team/api", "mockly-packs.dever.dk/team/api", "team/api"},
+		{"team/api:2.3.0", "mockly-packs.dever.dk/team/api:2.3.0", "team/api"},
 		{"h.io/ns/n:^1.0.0", "h.io/ns/n:^1.0.0", "ns/n"},
 		{"h.io/ns/n:1.0.0#m1", "h.io/ns/n:1.0.0#m1", "ns/n"},
 	}
@@ -170,7 +208,7 @@ func TestReferenceStringAndRepository(t *testing.T) {
 // Round-trip: a canonical String() must re-parse to the same Reference.
 func TestReferenceRoundTrip(t *testing.T) {
 	for _, in := range []string{
-		"registry.mockly.dev/team/api",
+		"mockly-packs.dever.dk/team/api",
 		"h.io/ns/n:2.3.0",
 		"h.io/ns/n:^2.3.0",
 		"localhost:5000/ns/n:1.0.0",

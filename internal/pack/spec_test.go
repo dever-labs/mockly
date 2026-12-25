@@ -22,7 +22,7 @@ func TestParseSpecs(t *testing.T) {
 	if got[0].Ref.Host != "acme.internal" || got[0].PathPrefix != "/payments" || got[0].PortOffset != 100 {
 		t.Errorf("spec[0] = %+v", got[0])
 	}
-	if got[1].Ref.Host != "registry.mockly.dev" || got[1].Ref.Tag != "1.4.0" {
+	if got[1].Ref.Host != "mockly-packs.dever.dk" || got[1].Ref.Tag != "1.4.0" {
 		t.Errorf("spec[1] = %+v", got[1])
 	}
 }

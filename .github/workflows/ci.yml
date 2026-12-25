@@ -44,7 +44,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           check-latest: true
           cache: false
 
@@ -98,7 +98,7 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node@v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -137,7 +137,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           check-latest: true
           cache: false
 
@@ -167,7 +167,7 @@ jobs:
       # Go
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           check-latest: true
           cache: false
 
@@ -176,7 +176,7 @@ jobs:
         working-directory: clients/go/testcontainers
 
       # Node
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node@v7.2.0
         with:
           node-version: "22"
 
@@ -310,7 +310,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           check-latest: true
           cache: false
 
@@ -449,7 +449,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           check-latest: true
           cache: false
 
@@ -628,7 +628,7 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node@v7.2.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'

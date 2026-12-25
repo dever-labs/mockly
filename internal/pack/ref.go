@@ -5,8 +5,10 @@ package pack
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -14,7 +16,7 @@ import (
 // that omit a host segment, Docker-style. It can be overridden for a single
 // process via the MOCKLY_DEFAULT_REGISTRY_HOST environment variable (applied
 // only to host-less references; an explicit host in a reference always wins).
-const DefaultRegistryHost = "registry.mockly.dev"
+const DefaultRegistryHost = "mockly-packs.dever.dk"
 
 // defaultHostEnv overrides DefaultRegistryHost for host-less references.
 const defaultHostEnv = "MOCKLY_DEFAULT_REGISTRY_HOST"
@@ -27,7 +29,7 @@ const LatestTag = "latest"
 //
 //	mockly-registry.acme.internal/payments-team/payments-api:^2.3.0
 //	payments-team/payments-api            (host defaulted, latest)
-//	registry.mockly.dev/acme/legacy:1.0.2#get-order   (inline single-mock)
+//	mockly-packs.dever.dk/acme/legacy:1.0.2#get-order   (inline single-mock)
 //
 // The wire protocol underneath is Mockly's own index+tarball API; only the
 // naming convention is borrowed from Docker/OCI.
@@ -47,6 +49,9 @@ var (
 	// segmentRe validates a namespace or name segment: lowercase alphanumeric
 	// runs separated by single ., _ or - (the Docker repository grammar).
 	segmentRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	// hostnameRe validates a registry hostname: dot-separated labels of
+	// letters, digits and inner hyphens (the Docker domain grammar).
+	hostnameRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
 	// semverRe is the official semver.org 2.0.0 grammar (MAJOR.MINOR.PATCH
 	// with optional -prerelease and +build).
 	semverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
@@ -68,6 +73,46 @@ func defaultHost() string {
 // default host.
 func isHostSegment(seg string) bool {
 	return strings.ContainsAny(seg, ".:") || seg == "localhost"
+}
+
+// validateHost checks a registry host is hostname[:port] (or a bracketed IPv6
+// literal with an optional port) and nothing else. The host flows verbatim
+// into registry URLs and local store paths, so "..", path separators,
+// userinfo and the like must never get this far.
+func validateHost(host string) error {
+	name, port, hasPort := host, "", false
+	if strings.HasPrefix(host, "[") {
+		end := strings.Index(host, "]")
+		if end < 0 {
+			return fmt.Errorf("pack: invalid registry host %q", host)
+		}
+		name = host[1:end]
+		if net.ParseIP(name) == nil || !strings.Contains(name, ":") {
+			return fmt.Errorf("pack: invalid registry host %q", host)
+		}
+		if rest := host[end+1:]; rest != "" {
+			if !strings.HasPrefix(rest, ":") {
+				return fmt.Errorf("pack: invalid registry host %q", host)
+			}
+			port, hasPort = rest[1:], true
+		}
+	} else {
+		if i := strings.LastIndex(host, ":"); i >= 0 {
+			name, port, hasPort = host[:i], host[i+1:], true
+		}
+		if len(name) > 253 || !hostnameRe.MatchString(name) {
+			return fmt.Errorf("pack: invalid registry host %q", host)
+		}
+	}
+	if hasPort {
+		if port == "" || len(port) > 5 || strings.Trim(port, "0123456789") != "" {
+			return fmt.Errorf("pack: invalid port in registry host %q", host)
+		}
+		if n, _ := strconv.Atoi(port); n < 1 || n > 65535 {
+			return fmt.Errorf("pack: invalid port in registry host %q", host)
+		}
+	}
+	return nil
 }
 
 // isSemver reports whether s is a valid semver 2.0.0 version.
@@ -97,8 +142,14 @@ func ParseReference(s string) (Reference, error) {
 	if isHostSegment(segs[0]) {
 		host = segs[0]
 		segs = segs[1:]
+		if err := validateHost(host); err != nil {
+			return Reference{}, fmt.Errorf("%w in reference %q (expected hostname[:port])", err, s)
+		}
 	} else {
 		host = defaultHost()
+		if err := validateHost(host); err != nil {
+			return Reference{}, fmt.Errorf("%w from %s (expected hostname[:port])", err, defaultHostEnv)
+		}
 	}
 
 	// What remains must be exactly namespace/name. Mockly does not use deeper
@@ -204,6 +255,12 @@ func (r Reference) String() string {
 // separator, "..", a fragment or a range never passes.
 func NewReference(host, namespace, name, tag string) (Reference, error) {
 	orig := host + "/" + namespace + "/" + name + ":" + tag
+	// An empty host is a registry server naming a pack in its own storage.
+	if host != "" {
+		if err := validateHost(host); err != nil {
+			return Reference{}, err
+		}
+	}
 	if !segmentRe.MatchString(namespace) {
 		return Reference{}, fmt.Errorf("pack: invalid namespace %q", namespace)
 	}

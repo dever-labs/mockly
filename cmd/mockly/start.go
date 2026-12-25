@@ -52,6 +52,7 @@ func startCmd() *cobra.Command {
 			if frozenLockfile {
 				mode = pack.ModeFrozen
 			}
+			// Also applies --ui-port/--api-port.
 			cfg, err := loadEffectiveConfig(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
 			if err != nil {
 				return err
@@ -63,19 +64,12 @@ func startCmd() *cobra.Command {
 				return fmt.Errorf("%s: %d validation error(s) found", cfgFile, len(errs))
 			}
 
-			if uiPort > 0 {
-				cfg.Mockly.UI.Port = uiPort
-			}
-			if apiPort > 0 {
-				cfg.Mockly.API.Port = apiPort
-			}
-
 			return runServers(cfg, watch)
 		},
 	}
 	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
-	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Fail if mockly.lock is missing or out of sync with packs: instead of resolving (for CI); never rewrites the lock")
+	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the lock's digests (cached packs are re-hashed). Packs missing from the cache are still downloaded")
 	cmd.Flags().BoolVar(&watch, "watch", false, "Watch the config file (and any included files) for changes and reload mocks in place, without restarting")
 	return cmd
 }

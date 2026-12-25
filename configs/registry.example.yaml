@@ -1,0 +1,112 @@
+# Example configuration for `mockly registry serve --config registry.yaml`.
+#
+# It is written for a single replica on Kubernetes behind a TLS-terminating
+# gateway: standalone (no upstream), public reads, token-gated publishing,
+# packs on a persistent volume. Every field is shown; optional blocks that
+# this deployment doesn't use are commented out with their keys intact
+# (remove the leading "#   " to enable one).
+#
+# Unknown keys are rejected at startup, and a flag given on the command line
+# overrides the same setting here.
+
+# Address to serve the registry API on. Default ":5000".
+listen: ":5000"
+
+# Directory holding the served v1/ tree (index.json, manifest.json, info.json
+# and pack.tar.gz per version). Required. A relative path is resolved against
+# the working directory of the process, not this file's directory.
+#
+# Everything the server writes goes under this directory and nowhere else —
+# including uploads in progress (_staging/) and its lock file — so it works
+# with a read-only root filesystem and no writable /tmp. Mount the volume
+# here and make it writable by the user the container runs as (65532).
+#
+# Exactly one registry process may use a storage directory: a second one
+# refuses to start. Run a single replica, on a ReadWriteOnce volume.
+storage: /var/lib/mockly-registry
+
+# false: anyone can read and search; only publishing needs a token.
+# true:  every read and search needs a valid token too. Default false.
+# /healthz, /readyz and /metrics never need one.
+private: false
+
+# "text" (default) or "json". JSON writes one object per line with "time",
+# "level" and "msg" fields. Logs go to stderr.
+log_format: json
+
+# "debug", "info" (default), "warn" or "error". Each request is logged at
+# info; /healthz, /readyz and /metrics requests at debug, so probes and
+# scrapes stay out of the log unless you ask for them.
+log_level: info
+
+# Take the client address in the access log from the last entry of
+# X-Forwarded-For — the one appended by the proxy directly in front of the
+# registry — instead of from the TCP connection. Enable only when every
+# request arrives through such a proxy (otherwise the header is whatever a
+# client chose to send). Default false.
+trust_proxy: true
+
+# How long in-flight requests (an upload, say) get to finish after SIGTERM
+# before the server gives up and exits non-zero. Default 30s. Keep the pod's
+# terminationGracePeriodSeconds above it.
+shutdown_grace: 30s
+
+# Serve GET /metrics (Prometheus text format, no authentication) on this
+# separate address instead of on `listen`, so metrics aren't reachable
+# through the public hostname. Omit it to serve /metrics on `listen`.
+metrics_listen: ":9090"
+
+# Bearer tokens accepted for publishing (and for reading, when `private` is
+# true). The token itself never appears here: give the name of an environment
+# variable that holds it (`env`), or its sha256 in hex (`sha256`).
+# `mockly registry token` prints a fresh token together with its sha256.
+#
+# `name` identifies the token in logs and in `mockly auth login` output.
+# `publish` lists the namespaces the token may publish to, as glob patterns
+# ("payments-team", "acme-*", "*"); leave it out for a read-only token. Two
+# entries may not share a name, or be the same token.
+tokens:
+  - name: ci
+    env: MOCKLY_REGISTRY_CI_TOKEN        # from a Kubernetes Secret
+    publish: ["mockly", "dever-*"]
+  - name: admin
+    env: MOCKLY_REGISTRY_ADMIN_TOKEN
+    publish: ["*"]
+#     - name: partner
+#       sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+#       publish: ["partner-co"]
+
+# Serve HTTPS directly instead of behind a TLS-terminating proxy. Both files
+# are PEM and are read at startup.
+#   tls:
+#     cert_file: /etc/mockly-registry/tls/tls.crt
+#     key_file: /etc/mockly-registry/tls/tls.key
+
+# Make this registry a pull-through mirror of another one: a version it
+# doesn't have is fetched from the upstream on first request, verified,
+# stored, and served from here ever after (also while the upstream is down).
+#
+# A pack name belongs to one side only. A pack published here is never looked
+# up on, merged with or pulled from the upstream, and a pack the upstream has
+# can't be published to here (409). Publishing a new name asks the upstream
+# first and is refused (503) while the upstream can't be reached.
+#   upstream:
+#     # Base URL of the upstream registry: scheme://host[:port], no path.
+#     url: https://mockly-packs.dever.dk
+#     # Only these namespaces (glob patterns, as in `publish` above) are
+#     # ever looked up on the upstream; requests for any other namespace are
+#     # answered from local storage and their names never leave this
+#     # registry. Omit to allow every namespace.
+#     namespaces: ["mockly", "vendor-*"]
+#     # How long an upstream index.json answer (including "no such pack") is
+#     # reused before the upstream is asked again. Default 1m.
+#     index_ttl: 1m
+#     # Environment variable holding a token for the upstream, if it needs
+#     # one. Requires an https (or loopback) url, and either `private: true`
+#     # here or allow_anonymous_proxy below.
+#     token_env: MOCKLY_UPSTREAM_TOKEN
+#     # With token_env on a registry that isn't private, anyone who can
+#     # reach this registry can read everything the upstream token can.
+#     # The server refuses to start in that configuration unless this
+#     # acknowledges it. Default false.
+#     allow_anonymous_proxy: false

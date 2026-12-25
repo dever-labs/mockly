@@ -3,7 +3,6 @@ package pack
 import (
 	"fmt"
 	"sort"
-	"strings"
 )
 
 // PackFootprint is one pack's footprint plus its optional remap, as declared in
@@ -13,44 +12,49 @@ type PackFootprint struct {
 	Ref        string
 	Footprint  Footprint
 	PortOffset int    // added to every port this pack binds
-	PathPrefix string // prepended to every literal path this pack serves
+	PathPrefix string // prepended to the paths this pack serves
 }
 
-// claim records who owns a bound port and which surfaces (paths/services) are
-// taken on it.
+// claim records who first claimed a port (or a single-server protocol), and
+// for GraphQL the one path its endpoint is served at.
 type claim struct {
 	protocol string
 	owner    string
 	port     int
-	surfaces map[string]string // surface -> owning ref
+	path     string
 }
 
-// CheckConflicts verifies that the local footprint and each pack footprint
-// (applied in declaration order, after remaps) can coexist in one merged Mockly
-// process. Because packs merge into a single process:
+// defaultGraphQLPath is where the GraphQL server listens when no path is set.
+const defaultGraphQLPath = "/graphql"
+
+// CheckConflicts is the pre-download half of the conflict check: it verifies,
+// from the tiny manifest footprints alone, that the local config and each
+// pack (applied in declaration order, after remaps) can bind their ports in
+// one merged Mockly process:
 //
 //   - two endpoints on the same port but a DIFFERENT protocol is a hard bind
 //     conflict (only one listener can bind a port);
-//   - the same protocol on the same port is fine — they share one listener —
-//     unless two mocks claim the same surface (path/service);
-//   - different ports never conflict, except that one protocol can't be
-//     served on two different ports: Mockly runs a single server per
-//     protocol. HTTP is the exception — extra ports become named listeners.
+//   - the same protocol on the same port is fine — they share one listener;
+//   - one protocol can't be served on two different ports: Mockly runs a
+//     single server per protocol. HTTP is the exception — extra ports become
+//     named listeners;
+//   - GraphQL is served at a single path, so every source must agree on it.
+//     A path_prefix that would move one pack's GraphQL endpoint away from the
+//     path another source uses is therefore an error, not a remap.
 //
 // It returns an error naming the first conflict (and the involved parties), or
 // nil. port_offset/path_prefix remaps are the escape hatch to resolve a
 // reported conflict without editing the packs themselves.
 //
-// Surface overlap is matched by exact string equality (paths, "re:"-prefixed
-// regexes, and gRPC services alike). This is a conservative, best-effort check:
-// it never false-positives, but it will not catch a semantic overlap between,
-// say, a wildcard and a literal path — consistent with the pre-check being a
-// fast safety net, not a guarantee.
+// Whether two sources claim the same path/service on a shared port is NOT
+// decided here: a footprint doesn't carry mock ids, and two mocks with the
+// same id are an override (local wins, later pack wins), not a conflict.
+// MergePacks makes that check on the loaded configs, where ids are known.
 func CheckConflicts(local Footprint, packs []PackFootprint) error {
 	ports := map[int]*claim{}
 	protoPorts := map[string]*claim{} // single-server protocol -> who claimed it, on which port
 
-	if err := claimFootprint(ports, protoPorts, "local config", local, 0, ""); err != nil {
+	if err := claimFootprint(ports, protoPorts, originLocal, local, 0, ""); err != nil {
 		return err
 	}
 	for _, p := range packs {
@@ -69,49 +73,49 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 	for _, protocol := range sortedProtocols(fp) {
 		for _, ep := range fp[protocol] {
 			port := ep.Port + portOffset
-			if protocol != "http" {
-				if prev, ok := protoPorts[protocol]; ok && prev.port != port {
-					return fmt.Errorf("pack: %s conflict: %s wants it on port %d, but %s serves it on port %d — Mockly runs one %s server, so use port_offset to line the ports up",
-						protocol, owner, port, prev.owner, prev.port, protocol)
-				}
-				protoPorts[protocol] = &claim{protocol: protocol, owner: owner, port: port}
-			}
-			existing, taken := ports[port]
-			if taken && existing.protocol != protocol {
+			if existing, taken := ports[port]; taken && existing.protocol != protocol {
 				return fmt.Errorf("pack: port %d conflict: %s wants it for %s, but %s already binds it for %s",
 					port, owner, protocol, existing.owner, existing.protocol)
+			} else if !taken {
+				ports[port] = &claim{protocol: protocol, owner: owner, port: port}
 			}
-			if !taken {
-				existing = &claim{protocol: protocol, owner: owner, surfaces: map[string]string{}}
-				ports[port] = existing
+			if protocol == "http" {
+				continue
 			}
-			for _, s := range remappedSurfaces(ep, pathPrefix) {
-				if prevOwner, dup := existing.surfaces[s]; dup {
-					return fmt.Errorf("pack: %s conflict on port %d: %q claimed by both %s and %s",
-						protocol, port, s, prevOwner, owner)
+			mine := &claim{protocol: protocol, owner: owner, port: port}
+			if protocol == "graphql" {
+				mine.path = defaultGraphQLPath
+				if len(ep.Paths) > 0 {
+					mine.path = ep.Paths[0]
 				}
-				existing.surfaces[s] = owner
+				mine.path = pathPrefix + mine.path
+			}
+			prev, ok := protoPorts[protocol]
+			if !ok {
+				protoPorts[protocol] = mine
+				continue
+			}
+			if prev.port != port {
+				return fmt.Errorf("pack: %s conflict: %s wants it on port %d, but %s serves it on port %d — Mockly runs one %s server, so use port_offset to line the ports up",
+					protocol, owner, port, prev.owner, prev.port, protocol)
+			}
+			if prev.path != mine.path {
+				return graphQLPathError(owner, mine.path, pathPrefix, prev.owner, prev.path, port)
 			}
 		}
 	}
 	return nil
 }
 
-// remappedSurfaces returns an endpoint's surfaces (paths + services) with
-// pathPrefix applied to literal paths. Regex paths ("re:" prefix) and services
-// are left unprefixed — prefixing a regex is meaningless.
-func remappedSurfaces(ep Endpoint, pathPrefix string) []string {
-	var out []string
-	for _, p := range ep.Paths {
-		if pathPrefix != "" && !strings.HasPrefix(p, "re:") {
-			p = pathPrefix + p
-		}
-		out = append(out, "path:"+p)
+// graphQLPathError reports two sources that want the one GraphQL endpoint at
+// different paths.
+func graphQLPathError(owner, path, pathPrefix, prevOwner, prevPath string, port int) error {
+	if pathPrefix != "" {
+		return fmt.Errorf("pack: graphql conflict: %s's GraphQL endpoint cannot be remapped to %q (path_prefix %q) while %s serves GraphQL at %q on port %d — Mockly serves a single GraphQL endpoint, so every source must use the same path",
+			owner, path, pathPrefix, prevOwner, prevPath, port)
 	}
-	for _, s := range ep.Services {
-		out = append(out, "svc:"+s)
-	}
-	return out
+	return fmt.Errorf("pack: graphql conflict: %s serves GraphQL at %q, but %s serves it at %q on port %d — Mockly serves a single GraphQL endpoint, so every source must use the same path",
+		owner, path, prevOwner, prevPath, port)
 }
 
 // sortedProtocols returns fp's protocols in a stable order, so the first

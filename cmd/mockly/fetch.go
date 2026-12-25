@@ -25,8 +25,12 @@ Packs already pinned in mockly.lock are not re-resolved. Useful as a separate
 build step with network access ahead of a network-less runtime.
 
 With explicit refs, fetches just those packs and records them in mockly.lock
-without touching mockly.yaml ("try before you commit to it"). Pass --save to
-also add them to mockly.yaml's packs: list.
+without touching mockly.yaml ("try before you commit to it"). A ref for a pack
+that mockly.yaml already declares is only cached: the project stays pinned to
+what it declares. Pass --save to also add the refs to mockly.yaml's packs:
+list (replacing the entry for the same pack); they are then checked for
+port/path conflicts against the local config and the other declared packs
+first.
 
 "mockly start" fetches whatever is missing on its own, so this is never a
 required step.
@@ -44,33 +48,55 @@ Examples:
 				return err
 			}
 
-			specs, opts := proj.specs, pack.InstallOptions{Local: proj.local}
-			if len(args) > 0 {
-				if specs, err = specsFromArgs(args); err != nil {
+			if len(args) == 0 {
+				if len(proj.specs) == 0 {
+					fmt.Printf("No packs declared in %s.\n", proj.configPath)
+					return nil
+				}
+				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: proj.local})
+				if err != nil {
 					return err
 				}
-				// Ad-hoc packs aren't merged into this config, so there is
-				// nothing to conflict-check them against.
-				opts = pack.InstallOptions{SkipConflictCheck: true}
-			}
-			if len(specs) == 0 {
-				fmt.Printf("No packs declared in %s.\n", proj.configPath)
+				printInstalled(installed)
 				return nil
 			}
 
-			installed, err := proj.install(cmd.Context(), specs, opts)
+			adhoc, err := specsFromArgs(args)
+			if err != nil {
+				return err
+			}
+			if save {
+				return proj.fetchAndSave(cmd.Context(), args, adhoc)
+			}
+
+			// Ad-hoc packs aren't merged into this config, so there is
+			// nothing to conflict-check them against. And "try before you
+			// commit to it" must not re-pin a pack the project already
+			// declares: its lock entry belongs to the ref in mockly.yaml, so
+			// such a pack is only cached. Undeclared packs are recorded in
+			// mockly.lock as untracked extras, which nothing else reads.
+			opts := pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{}}
+			for _, s := range adhoc {
+				if key := s.Ref.RepositoryRef(); proj.declares(key) {
+					opts.NoLockUpdate[key] = true
+				}
+			}
+			var installed []pack.Installed
+			if len(opts.NoLockUpdate) == len(adhoc) {
+				// Nothing to record: don't rewrite (or create) mockly.lock.
+				installed, _, err = proj.resolve(cmd.Context(), adhoc, opts)
+			} else {
+				installed, err = proj.install(cmd.Context(), adhoc, opts)
+			}
 			if err != nil {
 				return err
 			}
 			printInstalled(installed)
-
-			if save {
-				for _, arg := range args {
-					if err := savePackRef(proj.configPath, arg); err != nil {
-						return err
-					}
+			for _, in := range installed {
+				if opts.NoLockUpdate[in.Entry.Ref] {
+					fmt.Printf("  %s is declared in %s: cached only, %s is unchanged (pass --save to switch to this ref)\n",
+						in.Entry.Ref, proj.configPath, pack.LockFileName)
 				}
-				fmt.Printf("Added %d pack(s) to %s\n", len(args), proj.configPath)
 			}
 			return nil
 		},
@@ -223,14 +249,77 @@ func (p *packProject) declares(repoRef string) bool {
 	return false
 }
 
-// install runs the installer and persists the updated lock. Frozen and
-// offline runs never write it: they only ever verify what's pinned.
-func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, error) {
+// fetchAndSave implements `mockly fetch <ref>... --save`: the refs become
+// part of the project, so they are conflict-checked as such — against the
+// local config and every pack already declared — before mockly.yaml or
+// mockly.lock is touched.
+func (p *packProject) fetchAndSave(ctx context.Context, args []string, adhoc []pack.Spec) error {
+	// Edit mockly.yaml in memory first: if it can't be edited, fail before
+	// fetching or writing anything.
+	newConfig, err := addPackRefs(p.configPath, args)
+	if err != nil {
+		return err
+	}
+
+	// The packs: list as it will be: a saved ref replaces the declared entry
+	// for the same pack (keeping its remaps), new ones go on the end.
+	specs := append([]pack.Spec(nil), p.specs...)
+	saved := map[string]bool{}
+	for _, a := range adhoc {
+		key := a.Ref.RepositoryRef()
+		saved[key] = true
+		replaced := false
+		for i := range specs {
+			if specs[i].Ref.RepositoryRef() == key {
+				specs[i].Ref, replaced = a.Ref, true
+			}
+		}
+		if !replaced {
+			specs = append(specs, a)
+		}
+	}
+	installed, lock, err := p.resolve(ctx, specs, pack.InstallOptions{Local: p.local})
+	if err != nil {
+		return err
+	}
+
+	// mockly.yaml before mockly.lock: if the second write fails, a declared
+	// pack whose lock entry is stale or missing is simply resolved on the
+	// next run, whereas a lock entry ahead of mockly.yaml would look like an
+	// edited tag and be re-resolved away.
+	if err := pack.WriteFileAtomic(p.configPath, newConfig); err != nil {
+		return fmt.Errorf("writing %s: %w", p.configPath, err)
+	}
+	if err := lock.Save(p.lockPath); err != nil {
+		return err
+	}
+	p.lock = lock
+
+	var fetched []pack.Installed
+	for _, in := range installed {
+		if saved[in.Entry.Ref] {
+			fetched = append(fetched, in)
+		}
+	}
+	printInstalled(fetched)
+	fmt.Printf("Added %d pack(s) to %s\n", len(args), p.configPath)
+	return nil
+}
+
+// resolve runs the installer against the project's lock without persisting
+// the result.
+func (p *packProject) resolve(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, *pack.LockFile, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	in := &pack.Installer{Client: pack.NewClient()}
-	installed, lock, err := in.Install(ctx, specs, p.lock, opts)
+	return in.Install(ctx, specs, p.lock, opts)
+}
+
+// install runs the installer and persists the updated lock. Frozen and
+// offline runs never write it: they only ever verify what's pinned.
+func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.InstallOptions) ([]pack.Installed, error) {
+	installed, lock, err := p.resolve(ctx, specs, opts)
 	if err != nil {
 		return nil, err
 	}

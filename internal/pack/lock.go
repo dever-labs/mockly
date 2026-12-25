@@ -58,7 +58,8 @@ func LoadLock(path string) (*LockFile, error) {
 	return &lf, nil
 }
 
-// Save writes the lockfile to path.
+// Save writes the lockfile to path, atomically: a crash or a full disk leaves
+// the previous lockfile intact rather than a truncated one.
 func (l *LockFile) Save(path string) error {
 	if l.Version == 0 {
 		l.Version = LockVersion
@@ -67,7 +68,7 @@ func (l *LockFile) Save(path string) error {
 	if err != nil {
 		return fmt.Errorf("pack: marshaling lock: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := WriteFileAtomic(path, data); err != nil {
 		return fmt.Errorf("pack: writing %s: %w", path, err)
 	}
 	return nil

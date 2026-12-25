@@ -34,6 +34,9 @@ func integrityHex(integrity string) (string, error) {
 // LoadCached returns the cached pack for a tarball integrity, or (nil, nil) if
 // it isn't cached. Contents were verified when stored and are trusted after
 // that — the same model as Go's module cache; `mockly cache clean` resets it.
+//
+// A cache directory without a readable manifest.json counts as not cached:
+// callers fetch the pack again and StoreCached replaces the directory.
 func LoadCached(integrity string) (*CachedPack, error) {
 	h, err := integrityHex(integrity)
 	if err != nil {
@@ -52,16 +55,25 @@ func LoadCached(integrity string) (*CachedPack, error) {
 	}
 	m, err := parseManifest(data)
 	if err != nil {
-		return nil, fmt.Errorf("pack: cached pack %s is corrupt (run `mockly cache clean`): %w", h, err)
+		return nil, nil
 	}
 	return &CachedPack{Dir: dir, Manifest: m}, nil
 }
 
 // StoreCached verifies tarball against integrity, validates and extracts it,
 // and moves it into the cache atomically: it is unpacked into a temporary
-// sibling directory and renamed into place only once complete, so a crash
-// never leaves a half-extracted pack that LoadCached would trust.
+// sibling directory, fsynced, and renamed into place only once complete, so a
+// crash never leaves a half-extracted pack that LoadCached would trust.
+//
+// A directory already at the destination that LoadCached does not accept
+// (left by an older version or a damaged disk) is replaced.
 func StoreCached(integrity string, tarball []byte) (*CachedPack, error) {
+	return storeCached(integrity, tarball, nil)
+}
+
+// storeCached is StoreCached with an optional check run on the validated
+// archive before anything is written to the cache.
+func storeCached(integrity string, tarball []byte, check func(*Archive) error) (*CachedPack, error) {
 	if err := VerifyIntegrity(tarball, integrity); err != nil {
 		return nil, err
 	}
@@ -69,27 +81,41 @@ func StoreCached(integrity string, tarball []byte) (*CachedPack, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cached, err := LoadCached(integrity); err != nil || cached != nil {
-		return cached, err
+	if check == nil {
+		if cached, err := LoadCached(integrity); err != nil || cached != nil {
+			return cached, err
+		}
 	}
 	archive, err := ReadArchive(tarball)
 	if err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := check(archive); err != nil {
+			return nil, err
+		}
+		if cached, err := LoadCached(integrity); err != nil || cached != nil {
+			return cached, err
+		}
 	}
 
 	dir, err := PackCacheDir(h)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return nil, err
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), "."+h+".tmp-*")
+	removeStaleTemps(parent)
+	tmp, err := os.MkdirTemp(parent, "."+h+tempMarker+"*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp) //nolint:errcheck // gone after a successful rename
 
+	// Every directory created under tmp, fsynced once its files are in place.
+	dirs := map[string]bool{tmp: true}
 	for name, data := range archive.Files {
 		// ReadArchive already rejected unsafe names; re-checked right at the
 		// write so extraction never depends on that staying in sync.
@@ -100,7 +126,10 @@ func StoreCached(integrity string, tarball []byte) (*CachedPack, error) {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(dst, data, 0o644); err != nil {
+		for d := filepath.Dir(dst); !dirs[d]; d = filepath.Dir(d) {
+			dirs[d] = true
+		}
+		if err := writeFileSync(dst, data); err != nil {
 			return nil, err
 		}
 	}
@@ -108,7 +137,7 @@ func StoreCached(integrity string, tarball []byte) (*CachedPack, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(tmp, infoFileName), infoJSON, 0o644); err != nil {
+	if err := writeFileSync(filepath.Join(tmp, infoFileName), infoJSON); err != nil {
 		return nil, err
 	}
 	// manifest.json last: LoadCached keys "is it cached" off its presence.
@@ -116,8 +145,13 @@ func StoreCached(integrity string, tarball []byte) (*CachedPack, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(tmp, manifestFileName), manifestJSON, 0o644); err != nil {
+	if err := writeFileSync(filepath.Join(tmp, manifestFileName), manifestJSON); err != nil {
 		return nil, err
+	}
+	for d := range dirs {
+		if err := syncDir(d); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := os.Rename(tmp, dir); err != nil {
@@ -125,7 +159,20 @@ func StoreCached(integrity string, tarball []byte) (*CachedPack, error) {
 		if cached, lerr := LoadCached(integrity); lerr == nil && cached != nil {
 			return cached, nil
 		}
-		return nil, fmt.Errorf("pack: moving pack into cache: %w", err)
+		// Otherwise whatever occupies the destination is not a usable cached
+		// pack; it would block this digest forever, so replace it.
+		if rerr := os.RemoveAll(dir); rerr != nil {
+			return nil, fmt.Errorf("pack: replacing unusable cache entry %s: %w", dir, rerr)
+		}
+		if err := os.Rename(tmp, dir); err != nil {
+			if cached, lerr := LoadCached(integrity); lerr == nil && cached != nil {
+				return cached, nil
+			}
+			return nil, fmt.Errorf("pack: moving pack into cache: %w", err)
+		}
+	}
+	if err := syncDir(parent); err != nil {
+		return nil, err
 	}
 	return &CachedPack{Dir: dir, Manifest: archive.Manifest}, nil
 }

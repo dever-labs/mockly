@@ -94,6 +94,21 @@ func TestParseReferenceErrors(t *testing.T) {
 		"a.io/ns/Name",            // uppercase name
 		"a.io/ns/-bad",            // leading dash
 		"a.io/ns/bad-",            // trailing dash
+		"../ns/name",              // host must not be a path element
+		"..:5000/ns/name",         // ... with or without a port
+		"a..io/ns/name",           // empty host label
+		".a.io/ns/name",           // leading dot
+		"-a.io/ns/name",           // label starts with a dash
+		"a.io:/ns/name",           // empty port
+		"a.io:http/ns/name",       // non-numeric port
+		"a.io:0/ns/name",          // port out of range
+		"a.io:65536/ns/name",      // port out of range
+		"user@a.io/ns/name",       // userinfo
+		"a.io\\x/ns/name",         // backslash
+		"a_b.io/ns/name",          // underscore is not a hostname character
+		"[::1/ns/name",            // unterminated IPv6 literal
+		"[a.io]:5000/ns/name",     // brackets around a non-IPv6 host
+		"[::1]x/ns/name",          // junk after an IPv6 literal
 	}
 	for _, in := range bad {
 		t.Run(in, func(t *testing.T) {
@@ -101,6 +116,29 @@ func TestParseReferenceErrors(t *testing.T) {
 				t.Errorf("ParseReference(%q) expected error, got %+v", in, got)
 			}
 		})
+	}
+}
+
+func TestParseReferenceHosts(t *testing.T) {
+	for _, host := range []string{
+		"a.io", "A.Example.COM", "localhost", "localhost:5000", "my-reg.acme.internal:5000",
+		"127.0.0.1:8080", "10.0.0.1", "[::1]:5000", "[2001:db8::1]",
+	} {
+		got, err := pack.ParseReference(host + "/ns/name:1.0.0")
+		if err != nil {
+			t.Errorf("ParseReference(%s/ns/name:1.0.0): %v", host, err)
+			continue
+		}
+		if got.Host != host {
+			t.Errorf("host = %q, want %q", got.Host, host)
+		}
+	}
+}
+
+func TestDefaultRegistryHostEnvIsValidated(t *testing.T) {
+	t.Setenv("MOCKLY_DEFAULT_REGISTRY_HOST", "../evil")
+	if got, err := pack.ParseReference("team/api:1.0.0"); err == nil {
+		t.Fatalf("expected error for an invalid default host, got %+v", got)
 	}
 }
 

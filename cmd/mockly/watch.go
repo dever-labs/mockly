@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -241,6 +242,23 @@ func serverSettings(cfg *config.Config) map[string]string {
 	// served with the settings another started the server with: the packs
 	// that declared a protocol's server, and the servers packs run on ports
 	// of their own, block by block.
+	// What each pack is allowed to do (allow:). Capabilities are local
+	// policy, not pinned content — mockly.lock does not record them, and
+	// changing them is no drift — but a running instance must not gain
+	// (or lose) them behind its back: granted when it started, until it
+	// restarts.
+	for _, p := range cfg.Packs {
+		if len(p.Allow) == 0 {
+			continue
+		}
+		key := p.Ref
+		if ref, err := pack.ParseReference(p.Ref); err == nil {
+			key = ref.RepositoryRef()
+		}
+		allow := slices.Clone(p.Allow)
+		slices.Sort(allow)
+		out["packs["+key+"].allow"] = settingValue(reflect.ValueOf(slices.Compact(allow)))
+	}
 	for proto, source := range cfg.PackProtocols {
 		out["protocols."+proto+" (declared by pack)"] = source
 	}

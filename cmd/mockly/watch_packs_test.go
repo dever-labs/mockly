@@ -230,3 +230,50 @@ func TestWatchRefusesALockCaughtMidWrite(t *testing.T) {
 		})
 	}
 }
+
+// TestReloadRefusesAChangeOfAllow is the regression test for a pack's
+// allow: list being applied by a --watch reload: a running instance gained
+// (or lost) capabilities — webhooks, the local network, SNMP traps, global
+// faults — on an edit, with nothing recording what had been granted. Now a
+// change of allow: needs a restart. Capabilities are the consumer's local
+// policy, not part of the pinned artefact: mockly.lock does not record
+// them, so changing them is no drift and a frozen load accepts it.
+func TestReloadRefusesAChangeOfAllow(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd)
+	lock := readFile(t, f.lockPath)
+	load := func(allow string) *loadedConfig {
+		t.Helper()
+		writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/api:1.0.0\n"+allow)
+		cfg, err := reloadConfig(f.cfgPath, true)
+		if err != nil {
+			t.Fatalf("allow %q: a frozen load refused it: %v", allow, err)
+		}
+		t.Cleanup(func() { cfg.Close() }) //nolint:errcheck,gosec // test
+		return cfg
+	}
+	none := load("")
+	webhooks := load("    allow: [webhooks]\n")
+	both := load("    allow: [local-network, webhooks]\n")
+	reordered := load("    allow: [webhooks, local-network, webhooks]\n")
+	for _, tc := range []struct {
+		name          string
+		running, next *loadedConfig
+		want          string
+	}{
+		{"granted", none, webhooks, "packs[" + f.host + "/team/api].allow"},
+		{"widened", webhooks, both, "packs[" + f.host + "/team/api].allow"},
+		{"withdrawn", both, none, "packs[" + f.host + "/team/api].allow"},
+		{"same, in another order", both, reordered, ""},
+		{"unchanged", webhooks, webhooks, ""},
+	} {
+		why := restartNeeded(tc.running.Config, tc.next.Config)
+		if tc.want == "" && why != "" || tc.want != "" && !strings.Contains(why, tc.want) {
+			t.Errorf("%s: restartNeeded = %q, want %q", tc.name, why, tc.want)
+		}
+	}
+	if got := readFile(t, f.lockPath); got != lock {
+		t.Fatalf("mockly.lock changed:\n%s", got)
+	}
+}

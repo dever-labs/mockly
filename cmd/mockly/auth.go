@@ -82,7 +82,7 @@ Examples:
 				}
 			}
 			if set != 1 {
-				return errors.New("give exactly one of --token-stdin, --token or --credential-helper (interactive and browser login aren't supported yet)")
+				return usageErrorf(cmd, "give exactly one of --token-stdin, --token or --credential-helper (interactive and browser login aren't supported yet)")
 			}
 
 			ctx, cancel := context.WithTimeout(commandContext(cmd), authCheckTimeout)

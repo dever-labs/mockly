@@ -89,19 +89,25 @@ func TestUsageMistakesFoundByACommandShowItsUsage(t *testing.T) {
 		wantErr string
 		usage   string
 	}{
-		"pack without -t":           {[]string{"pack", dir}, "-t/--tag is required", "mockly pack <source-dir> [flags]"},
-		"pack with a bad -t":        {[]string{"pack", dir, "-t", "not a ref"}, "not a ref", "mockly pack <source-dir> [flags]"},
-		"pack -t with a fragment":   {[]string{"pack", dir, "-t", "reg.example/team/api:1.0.0#m"}, "#mock-id", "mockly pack <source-dir> [flags]"},
-		"new from an unknown":       {[]string{"new", filepath.Join(dir, "p"), "--from-preset", "no-such-preset"}, "no-such-preset", "mockly new <dir> [flags]"},
-		"fault half a delay range":  {[]string{"fault", "set", "--delay-min", "1s"}, "--delay-min and --delay-max must be set together", "mockly fault set [flags]"},
-		"fault bad --delay":         {[]string{"fault", "set", "--delay", "abc"}, "time: invalid duration", "mockly fault set [flags]"},
-		"fault bad --delay-max":     {[]string{"fault", "set", "--delay-min", "1s", "--delay-max", "abc"}, "time: invalid duration", "mockly fault set [flags]"},
-		"add http bad --status":     {[]string{"add", "http", "--status", "abc"}, `invalid status code "abc"`, "mockly add http [flags]"},
-		"add http bad --delay":      {[]string{"add", "http", "--delay", "abc"}, "time: invalid duration", "mockly add http [flags]"},
-		"add page without a source": {[]string{"add", "page"}, "exactly one of --file or --dir is required", "mockly add page [flags]"},
-		"fetch --save without refs": {[]string{"fetch", "--save"}, "--save needs at least one <ref>", "mockly fetch [<ref> ...] [flags]"},
-		"update a bad ref":          {[]string{"-c", withPacks, "update", "not a ref"}, "not a ref", "mockly update [<ref> ...] [flags]"},
-		"fetch a bad ref":           {[]string{"-c", filepath.Join(dir, "mockly.yaml"), "fetch", "not a ref"}, "not a ref", "mockly fetch [<ref> ...] [flags]"},
+		"pack without -t":                 {[]string{"pack", dir}, "-t/--tag is required", "mockly pack <source-dir> [flags]"},
+		"pack with a bad -t":              {[]string{"pack", dir, "-t", "not a ref"}, "not a ref", "mockly pack <source-dir> [flags]"},
+		"pack -t with a fragment":         {[]string{"pack", dir, "-t", "reg.example/team/api:1.0.0#m"}, "#mock-id", "mockly pack <source-dir> [flags]"},
+		"new from an unknown":             {[]string{"new", filepath.Join(dir, "p"), "--from-preset", "no-such-preset"}, "no-such-preset", "mockly new <dir> [flags]"},
+		"fault half a delay range":        {[]string{"fault", "set", "--delay-min", "1s"}, "--delay-min and --delay-max must be set together", "mockly fault set [flags]"},
+		"fault bad --delay":               {[]string{"fault", "set", "--delay", "abc"}, "time: invalid duration", "mockly fault set [flags]"},
+		"fault bad --delay-max":           {[]string{"fault", "set", "--delay-min", "1s", "--delay-max", "abc"}, "time: invalid duration", "mockly fault set [flags]"},
+		"add http bad --status":           {[]string{"add", "http", "--status", "abc"}, `invalid status code "abc"`, "mockly add http [flags]"},
+		"add http bad --delay":            {[]string{"add", "http", "--delay", "abc"}, "time: invalid duration", "mockly add http [flags]"},
+		"add page without a source":       {[]string{"add", "page"}, "exactly one of --file or --dir is required", "mockly add page [flags]"},
+		"fetch --save without refs":       {[]string{"fetch", "--save"}, "--save needs at least one <ref>", "mockly fetch [<ref> ...] [flags]"},
+		"update a bad ref":                {[]string{"-c", withPacks, "update", "not a ref"}, "not a ref", "mockly update [<ref> ...] [flags]"},
+		"fetch a bad ref":                 {[]string{"-c", filepath.Join(dir, "mockly.yaml"), "fetch", "not a ref"}, "not a ref", "mockly fetch [<ref> ...] [flags]"},
+		"auth login without a credential": {[]string{"auth", "login", "reg.example"}, "give exactly one of --token-stdin, --token or --credential-helper", "mockly auth login <host> [flags]"},
+		"auth login with two":             {[]string{"auth", "login", "reg.example", "--token", "a", "--token-stdin"}, "give exactly one of", "mockly auth login <host> [flags]"},
+		"publish a directory without -t":  {[]string{"publish", dir}, "needs -t <host/namespace/name:version>", "mockly publish <ref | tarball | source-dir> [flags]"},
+		"publish -t with a range":         {[]string{"publish", dir, "-t", "reg.example/team/api:^1.0.0"}, "must pin an exact version", "mockly publish <ref | tarball | source-dir> [flags]"},
+		"publish a ref with -t":           {[]string{"publish", "reg.example/team/api:1.0.0", "-t", "reg.example/team/api:1.0.0"}, "-t is only used with a tarball path or source directory", "mockly publish <ref | tarball | source-dir> [flags]"},
+		"publish a range":                 {[]string{"publish", "reg.example/team/api:^1.0.0"}, "must pin an exact version", "mockly publish <ref | tarball | source-dir> [flags]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := runCLI(t, tc.args...)

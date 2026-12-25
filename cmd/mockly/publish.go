@@ -62,6 +62,10 @@ Examples:
 			defer stop()
 
 			ref, tarball, cleanup, err := publishInput(args[0], tag, out)
+			var mistake *publishUsageError
+			if errors.As(err, &mistake) {
+				return asUsageError(cmd, mistake.err)
+			}
 			if err != nil {
 				return err
 			}
@@ -140,11 +144,11 @@ func publishInput(arg, tag string, out io.Writer) (pack.Reference, string, func(
 				return fail(fmt.Errorf("%q reads as a pack reference, and there is also a %s of that name here; to publish the %s write it as a path (./%s), or drop -t to publish the reference",
 					arg, kind, kind, arg))
 			}
-			return fail(fmt.Errorf("-t is only used with a tarball path or source directory; %q is not a file or directory", arg))
+			return fail(usageMistake(fmt.Errorf("-t is only used with a tarball path or source directory; %q is not a file or directory", arg)))
 		}
 		ref, err := exactRef(arg)
 		if err != nil {
-			return fail(err)
+			return fail(usageMistake(err))
 		}
 		p, err := pack.BuildStorePath(ref)
 		if err != nil {
@@ -163,11 +167,11 @@ func publishInput(arg, tag string, out io.Writer) (pack.Reference, string, func(
 	}
 
 	if tag == "" {
-		return fail(fmt.Errorf("publishing %s needs -t <host/namespace/name:version>", arg))
+		return fail(usageMistake(fmt.Errorf("publishing %s needs -t <host/namespace/name:version>", arg)))
 	}
 	ref, err := exactRef(tag)
 	if err != nil {
-		return fail(err)
+		return fail(usageMistake(err))
 	}
 	if !fi.IsDir() {
 		return ref, arg, none, nil
@@ -216,6 +220,16 @@ func checkTarball(path string, ref pack.Reference) error {
 	}
 	return nil
 }
+
+// publishUsageError marks a mistake in how `mockly publish` was invoked (a
+// missing or misplaced -t, a reference that is not an exact version), which
+// RunE reports with the command's usage like every other usage error.
+type publishUsageError struct{ err error }
+
+func (e *publishUsageError) Error() string { return e.err.Error() }
+func (e *publishUsageError) Unwrap() error { return e.err }
+
+func usageMistake(err error) error { return &publishUsageError{err: err} }
 
 // exactRef parses a whole-pack reference that pins an exact version.
 func exactRef(s string) (pack.Reference, error) {

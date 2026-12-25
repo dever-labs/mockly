@@ -13,8 +13,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"testing"
@@ -213,7 +215,9 @@ func e2eRun(t *testing.T, cfg *config.Config) *e2eServers {
 			select {
 			case <-errCh:
 			case <-deadline:
-				t.Errorf("servers still running 15s after cancel (%d of %d stopped)", i, launched)
+				t.Errorf("servers still running 15s after cancel (%d of %d stopped); goroutines on stderr", i, launched)
+				// Which server is stuck, and where: for diagnosing a flake.
+				pprof.Lookup("goroutine").WriteTo(os.Stderr, 2) //nolint:errcheck,gosec // test diagnostics
 				return
 			}
 		}

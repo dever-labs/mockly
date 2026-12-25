@@ -76,6 +76,10 @@ type Client struct {
 	// grace a transfer gets before the rule first applies. Zero means the
 	// default (30s).
 	RateWindow time.Duration
+	// MaxPublishAttempts is how many times a publish is sent while the
+	// registry answers "try again later" (429, or 503 with Retry-After),
+	// waiting as long as it asks in between. Zero means the default (6).
+	MaxPublishAttempts int
 
 	tokenMu   sync.Mutex
 	tokens    map[string]string // host -> the token Token returned
@@ -102,6 +106,15 @@ func NewClient() *Client {
 				}
 				if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
 					return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+				}
+				// An upload is never redirected. net/http would replay the
+				// request body — the pack being published — to wherever a
+				// 307 or 308 points, on the say-so of whoever answered the
+				// first request; dropping the token (below) doesn't keep
+				// the pack itself from going there.
+				if via[0].Method == http.MethodPut {
+					return fmt.Errorf("the registry redirected the upload to %s://%s; an upload is not sent anywhere but the registry it was addressed to — publish to that registry by name if it is the right one",
+						req.URL.Scheme, req.URL.Host)
 				}
 				// The token belongs to the registry the ref names and to
 				// nothing else. net/http would still forward it to a
@@ -444,25 +457,64 @@ func (c *Client) publish(ctx context.Context, ref Reference, size int64, open fu
 		return nil, false, fmt.Errorf("pack: publish needs an exact version tag (host/namespace/name:1.2.3), got %q", ref)
 	}
 	url := c.packURL(ref, ref.Tag)
-	body, status, err := c.do(ctx, request{
-		method: http.MethodPut, url: url, host: ref.Host, limit: maxManifestBytes,
-		body: open, size: size, contentType: "application/gzip",
-	})
-	if err != nil {
-		return nil, false, err
+	attempts := c.MaxPublishAttempts
+	if attempts <= 0 {
+		attempts = defaultPublishAttempts
 	}
-	switch status {
-	case http.StatusOK, http.StatusCreated:
-		m, err := parseManifest(body)
+	for attempt := 1; ; attempt++ {
+		var header http.Header
+		body, status, err := c.do(ctx, request{
+			method: http.MethodPut, url: url, host: ref.Host, limit: maxManifestBytes,
+			body: open, size: size, contentType: "application/gzip", header: &header,
+		})
 		if err != nil {
 			return nil, false, err
 		}
-		return m, status == http.StatusCreated, nil
-	case http.StatusConflict:
-		return nil, false, &publishConflictError{ref: ref, detail: errorDetail(status, body)}
-	default:
-		return nil, false, statusError(url, ref.Host, status, body)
+		switch status {
+		case http.StatusOK, http.StatusCreated:
+			m, err := parseManifest(body)
+			if err != nil {
+				return nil, false, err
+			}
+			return m, status == http.StatusCreated, nil
+		case http.StatusConflict:
+			return nil, false, &publishConflictError{ref: ref, detail: errorDetail(status, body)}
+		}
+		// "Not now": the registry has no upload slot free (429), or is
+		// restarting (503 with Retry-After). Publishing is idempotent, so
+		// waiting and sending it again is always safe.
+		wait, retryable := retryAfter(status, header)
+		if !retryable || attempt >= attempts {
+			return nil, false, statusError(url, ref.Host, status, body)
+		}
+		Warning(fmt.Sprintf("%s is busy (%d %s); trying again in %s (attempt %d of %d)", ref.Host, status, errorDetail(status, body), wait, attempt+1, attempts))
+		select {
+		case <-ctx.Done():
+			return nil, false, fmt.Errorf("pack: publishing %s: %w", ref, context.Cause(ctx))
+		case <-time.After(wait):
+		}
 	}
+}
+
+// defaultPublishAttempts is how many times a publish is sent before a
+// registry that keeps answering "not now" is given up on.
+const defaultPublishAttempts = 6
+
+// maxRetryWait caps how long one Retry-After is honoured for.
+const maxRetryWait = 30 * time.Second
+
+// retryAfter reports whether a response says "try again later" — 429, or a
+// 503 that carries Retry-After — and for how long to wait first.
+func retryAfter(status int, header http.Header) (time.Duration, bool) {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if status != http.StatusTooManyRequests && (status != http.StatusServiceUnavailable || value == "") {
+		return 0, false
+	}
+	wait := 2 * time.Second
+	if secs, err := strconv.Atoi(value); err == nil && secs >= 0 {
+		wait = time.Duration(secs) * time.Second
+	}
+	return min(wait, maxRetryWait), true
 }
 
 // publishConflictError is a registry's 409 to a publish, worded by the registry.
@@ -540,6 +592,8 @@ type request struct {
 	// sink, when set, receives a 200 response's body instead of it being
 	// returned.
 	sink io.Writer
+	// header, when set, receives the response's headers.
+	header *http.Header
 }
 
 // resolveToken returns host's token, asking c.Token the first time only.
@@ -656,6 +710,9 @@ func (c *Client) send(ctx context.Context, rq request, tok string) ([]byte, int,
 		return nil, 0, explain(req.Method, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	if rq.header != nil {
+		*rq.header = resp.Header
+	}
 
 	body := g.download(resp.Body)
 
@@ -694,8 +751,10 @@ type StatusError struct {
 	Detail string
 }
 
-// Error is actionable for the common cases: what to run for a 401, and that
-// the token (not its absence) is the problem for a 403.
+// Error is actionable for the common cases: what to run for a 401, that
+// the token (not its absence) is the problem for a 403, and that a 429, a
+// 503 or a 507 is the registry's state rather than anything about the
+// request.
 func (e *StatusError) Error() string {
 	switch e.Status {
 	case http.StatusUnauthorized:
@@ -703,6 +762,14 @@ func (e *StatusError) Error() string {
 			e.URL, e.Status, e.Detail, e.Host, e.Host, TokenEnvVar(e.Host))
 	case http.StatusForbidden:
 		return fmt.Sprintf("pack: %s: %d %s — your %s token isn't allowed to do this", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusTooManyRequests:
+		return fmt.Sprintf("pack: %s: %d %s — %s is busy; try again in a moment", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusInsufficientStorage:
+		return fmt.Sprintf("pack: %s: %d %s — %s can't store this (out of space or over a quota); its operator has to make room", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusServiceUnavailable:
+		return fmt.Sprintf("pack: %s: %d %s — %s can't take this right now", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusBadRequest, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge:
+		return fmt.Sprintf("pack: %s: %s refused the request (%d): %s", e.URL, e.Host, e.Status, e.Detail)
 	default:
 		return fmt.Sprintf("pack: %s: unexpected status %d: %s", e.URL, e.Status, e.Detail)
 	}

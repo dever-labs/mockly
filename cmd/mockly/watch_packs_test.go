@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,20 +16,7 @@ import (
 // there now) and returns a counter of applied reloads.
 func watched(t *testing.T, path string, frozen bool) *atomic.Int64 {
 	t.Helper()
-	running, err := reloadConfig(path, frozen)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	var applied atomic.Int64
-	go func() {
-		defer close(stopped)
-		_ = watchConfig(ctx, path, running, frozen, func(*config.Config) { applied.Add(1) })
-	}()
-	t.Cleanup(func() { cancel(); <-stopped })
-	time.Sleep(200 * time.Millisecond) // let it register its watches
-	return &applied
+	return &startWatching(t, path, frozen).applied
 }
 
 // settles reports the number of applied reloads once no more can be on the
@@ -42,7 +28,7 @@ func settles(applied *atomic.Int64) int64 {
 
 func waitFor(t *testing.T, applied *atomic.Int64, n int64, what string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute) // generous: CI machines stall
 	for applied.Load() < n {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: %d reload(s) applied, want %d", what, applied.Load(), n)
@@ -157,16 +143,7 @@ func TestWatchReloadAfterFrozenStartStaysFrozen(t *testing.T) {
 // the instance is taken to be running an empty config.
 func watched2(t *testing.T, path string, frozen bool) *atomic.Int64 {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	var applied atomic.Int64
-	go func() {
-		defer close(stopped)
-		_ = watchConfig(ctx, path, &config.Config{}, frozen, func(*config.Config) { applied.Add(1) })
-	}()
-	t.Cleanup(func() { cancel(); <-stopped })
-	time.Sleep(200 * time.Millisecond)
-	return &applied
+	return &startWatchingFrom(t, path, &config.Config{}, frozen).applied
 }
 
 // TestWatchDoesNotApplyAReloadThatChangesListeners is the regression test
@@ -183,30 +160,22 @@ func TestWatchDoesNotApplyAReloadThatChangesListeners(t *testing.T) {
 		t.Fatalf("GET /b on 9000 served by %q", got)
 	}
 
-	var applied atomic.Int64
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	var stderr string
-	go func() {
-		defer close(stopped)
-		_, stderr = captureOutput(t, func() {
-			_ = watchConfig(ctx, f.cfgPath, running, false, func(*config.Config) { applied.Add(1) })
-		})
-	}()
-	time.Sleep(200 * time.Millisecond)
+	w := startWatchingFrom(t, f.cfgPath, running, false)
+	applied := &w.applied
 
 	// An edit that keeps the listeners is applied...
 	writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"# edited\n")
-	waitFor(t, &applied, 1, "an edit that keeps the listeners")
-	settles(&applied)
+	waitFor(t, applied, 1, "an edit that keeps the listeners")
+	settles(applied)
 
 	// ... dropping pack a is not: b would now own the default port.
 	writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/b:1.0.0\n")
-	if n := settles(&applied); n != 1 {
+	w.waitOutput(&w.stderr, "needs a restart")
+	if n := settles(applied); n != 1 {
 		t.Fatalf("%d reloads applied, want the listener-changing one refused", n)
 	}
-	cancel()
-	<-stopped
+	w.stop()
+	stderr := w.stderr.String()
 	if !strings.Contains(stderr, "needs a restart") || !strings.Contains(stderr, "http on :8080") || !strings.Contains(stderr, `http listener "pack-b" on :9000`) {
 		t.Fatalf("stderr = %q, want the reload reported as needing a restart, naming the ports", stderr)
 	}

@@ -467,7 +467,12 @@ func runServers(cfg *config.Config, watch, frozen bool) error {
 	}
 
 	if watch {
+		// On the way out, stop the watcher and wait for it: a reload must
+		// not be applied, or reported, once runServers has returned.
+		watchStopped := make(chan struct{})
+		defer func() { cancel(); <-watchStopped }()
 		go func() {
+			defer close(watchStopped)
 			applyReload := func(newCfg *config.Config) {
 				for _, reload := range reloaders {
 					reload(newCfg)

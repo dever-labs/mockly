@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -19,10 +20,11 @@ import (
 //   - it is read with config.LoadSandboxed: "${VAR}" never sees the user's
 //     environment, and includes stay inside the pack;
 //   - every file it references (openapi/asyncapi/proto specs, TLS
-//     cert/key) must be a relative path to a file bundled in the pack —
-//     never an absolute path or one that climbs out of it — and is rebased
-//     onto the pack's cache directory (HTTP body files are already confined
-//     to the pack by the loader);
+//     cert/key) must be a file bundled in the pack, named relative to the
+//     entrypoint's directory — never an absolute path, one that climbs out
+//     of the pack, or one through a symlink (see packFile; HTTP body files
+//     are already confined to the directory of the file naming them by the
+//     loader);
 //   - settings that write to the user's disk are dropped: HTTP record mode
 //     and a NATS JetStream store_dir;
 //   - a pack can't declare packs: of its own (no transitive packs);
@@ -55,6 +57,8 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		warnings = append(warnings, fmt.Sprintf("pack %s: ignoring nats.jetstream.store_dir (pack JetStream storage is ephemeral)", label))
 	}
 
+	// Every file reference is relative to the entrypoint's directory, as it
+	// is for the same config run with `mockly start -c` (see packFile).
 	var refErr error
 	visitStrings(reflect.ValueOf(&cfg.Protocols).Elem(), func(field string, s *string) {
 		if refErr != nil || *s == "" {
@@ -62,12 +66,13 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		}
 		switch field {
 		case "OpenAPI", "AsyncAPI", "Proto":
-			// Must be bundled; configgen resolves it against the pack dir.
-			if !validPackPath(*s) {
-				refErr = fmt.Errorf("pack %s: %q must be a relative path inside the pack", label, *s)
+			// Left as written: configgen resolves it against the same
+			// directory packFile does.
+			if _, err := packFile(p, *s); err != nil {
+				refErr = fmt.Errorf("pack %s: %s: %w", label, strings.ToLower(field), err)
 			}
 		case "CertFile", "KeyFile":
-			abs, err := bundledFile(p, *s)
+			abs, err := packFile(p, *s)
 			if err != nil {
 				refErr = fmt.Errorf("pack %s: tls %s: %w", label, field, err)
 				return
@@ -79,7 +84,7 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		return nil, nil, refErr
 	}
 
-	genWarnings, err := configgen.Resolve(cfg, p.Dir)
+	genWarnings, err := configgen.Resolve(cfg, filepath.Dir(p.EntrypointPath()))
 	for _, w := range genWarnings {
 		warnings = append(warnings, fmt.Sprintf("pack %s: %s", label, w))
 	}
@@ -185,16 +190,45 @@ func notLoadableError(err error) error {
 		"and \"${VAR}\" is only filled from the config's own vars: map or a \"${VAR:-default}\" — never from the environment)", err, PackFileName)
 }
 
-// bundledFile resolves a pack-relative file reference to an absolute path,
-// requiring it to exist inside the pack. A TLS cert/key that doesn't exist
-// would otherwise be generated and written there — into the immutable cache.
-func bundledFile(p *CachedPack, rel string) (string, error) {
-	if !validPackPath(rel) {
-		return "", fmt.Errorf("%q must be a relative path inside the pack", rel)
+// packFile resolves a file a pack's config references (an openapi/asyncapi/
+// proto spec, a TLS cert/key) to the absolute path of a file bundled in the
+// pack.
+//
+// The reference is relative to the directory of the pack's entrypoint — what
+// the config loader does for a local config's spec references and HTTP body
+// files, so a config means the same in a pack as under `mockly start -c`,
+// wherever in the pack it lives. (A local config's TLS paths are relative to
+// the working directory instead, which means nothing for a pack: they follow
+// the same rule here.) It may use ".." to reach a file elsewhere in the pack,
+// but must stay inside the pack root: an absolute path, one that climbs out
+// of the pack, or one that passes through a symlink is refused.
+//
+// The file must exist. A TLS cert/key that doesn't would otherwise be
+// generated and written there — into the immutable cache.
+func packFile(p *CachedPack, ref string) (string, error) {
+	if path.IsAbs(ref) || filepath.IsAbs(ref) || filepath.VolumeName(ref) != "" || strings.Contains(ref, `\`) {
+		return "", fmt.Errorf("%q must be a relative path inside the pack", ref)
 	}
-	abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
-	if fi, err := os.Stat(abs); err != nil || !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%q is not bundled in the pack (add it to pack.yaml include:)", rel)
+	rel := path.Join(path.Dir(p.Manifest.Entrypoint), ref)
+	if rel == ".." || strings.HasPrefix(rel, "../") || !validPackPath(rel) {
+		return "", fmt.Errorf("%q must be a relative path inside the pack (it is relative to the directory of the pack's entrypoint, %s)", ref, p.Manifest.Entrypoint)
+	}
+	notBundled := fmt.Errorf("%q is not bundled in the pack: there is no file %s in it (a path is relative to the directory of the pack's entrypoint, %s; add the file to pack.yaml include:)",
+		ref, rel, p.Manifest.Entrypoint)
+	abs := p.Dir
+	var fi os.FileInfo
+	for _, part := range strings.Split(rel, "/") {
+		abs = filepath.Join(abs, part)
+		var err error
+		if fi, err = os.Lstat(abs); err != nil {
+			return "", notBundled
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%q passes through a symbolic link, which a pack can't contain", ref)
+		}
+	}
+	if !fi.Mode().IsRegular() {
+		return "", notBundled
 	}
 	return abs, nil
 }

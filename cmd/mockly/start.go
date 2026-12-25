@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -62,8 +64,9 @@ func startCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cfg := proj.cfg
-			if errs := config.Validate(cfg); len(errs) > 0 {
+			cfg := &loadedConfig{Config: proj.cfg, proj: proj}
+			if errs := config.Validate(cfg.Config); len(errs) > 0 {
+				cfg.Close() //nolint:errcheck,gosec // never served
 				for _, e := range errs {
 					fmt.Fprintln(os.Stderr, "error:", e)
 				}
@@ -73,6 +76,7 @@ func startCmd() *cobra.Command {
 			// What the packs contributed, one line each, ahead of the
 			// servers they are served by.
 			printPackSummary(os.Stdout, proj.merged)
+			// runServers owns cfg from here on, and closes it.
 			return runServers(cfg, watch, frozenLockfile)
 		},
 	}
@@ -84,11 +88,30 @@ func startCmd() *cobra.Command {
 }
 
 // launch starts a protocol server's Start(ctx) loop on its own goroutine,
-// forwarding its terminal error (if any) onto errCh. It exists purely to
-// avoid repeating the same two-line goroutine wrapper for every protocol in
-// runServers below.
-func launch(ctx context.Context, errCh chan<- error, start func(context.Context) error) {
-	go func() { errCh <- start(ctx) }()
+// forwarding its terminal error (if any) onto errCh, and counts it in
+// rt.running while it runs. It exists purely to avoid repeating the same
+// goroutine wrapper for every protocol in runServers below.
+func (rt serverRuntime) launch(ctx context.Context, errCh chan<- error, start func(context.Context) error) {
+	if rt.running != nil {
+		rt.running.Add(1)
+	}
+	go func() {
+		if rt.running != nil {
+			defer rt.running.Done()
+		}
+		err := start(ctx)
+		// Never stuck on a full errCh once the instance is shutting down:
+		// the shutdown waits for every server to return.
+		select {
+		case errCh <- err:
+			return
+		default:
+		}
+		select {
+		case errCh <- err:
+		case <-ctx.Done():
+		}
+	}()
 }
 
 // serverRuntime is what every protocol server of an instance shares.
@@ -97,7 +120,14 @@ type serverRuntime struct {
 	sc    *scenarios.Store
 	log   *logger.Logger
 	wh    *webhook.Sender
+	// running counts the servers launched that have not returned yet (nil:
+	// not counted).
+	running *sync.WaitGroup
 }
+
+// serversStopTimeout bounds how long a shutdown waits for the servers to
+// return before it removes the pack files they were serving.
+const serversStopTimeout = 10 * time.Second
 
 // protocolServers are the servers started for one set of protocol blocks:
 // those of the merged config (Config.Protocols), or those a pack runs on
@@ -141,7 +171,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.HTTP != nil && p.HTTP.Enabled {
 		srv := httpserver.New(p.HTTP, rt.store, rt.sc, rt.log, rt.wh)
 		ps.http = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.HTTP != nil {
 				srv.SetMocks(c.HTTP.Mocks)
@@ -153,7 +183,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.WebSocket != nil && p.WebSocket.Enabled {
 		srv := wsserver.New(p.WebSocket, rt.store, rt.sc, rt.log)
 		ps.ws = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.WebSocket != nil {
 				srv.SetMocks(c.WebSocket.Mocks)
@@ -165,7 +195,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.GRPC != nil && p.GRPC.Enabled {
 		srv := grpcserver.New(p.GRPC, rt.store, rt.sc, rt.log)
 		ps.grpc = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.GRPC == nil {
 				return
@@ -182,7 +212,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.GraphQL != nil && p.GraphQL.Enabled {
 		srv := graphqlserver.New(p.GraphQL, rt.store, rt.sc, rt.log)
 		ps.graphql = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.GraphQL != nil {
 				srv.SetMocks(c.GraphQL.Mocks)
@@ -194,7 +224,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.TCP != nil && p.TCP.Enabled {
 		srv := tcpserver.New(p.TCP, rt.store, rt.sc, rt.log)
 		ps.tcp = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.TCP != nil {
 				srv.SetMocks(c.TCP.Mocks)
@@ -206,7 +236,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.Redis != nil && p.Redis.Enabled {
 		srv := redisserver.New(p.Redis, rt.store, rt.sc, rt.log)
 		ps.redis = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.Redis != nil {
 				srv.SetMocks(c.Redis.Mocks)
@@ -218,7 +248,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.SMTP != nil && p.SMTP.Enabled {
 		srv := smtpserver.New(p.SMTP, rt.sc, rt.log)
 		ps.smtp = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.SMTP != nil {
 				srv.SetRules(c.SMTP.Rules)
@@ -230,7 +260,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.MQTT != nil && p.MQTT.Enabled {
 		srv := mqttserver.New(p.MQTT, rt.store, rt.sc, rt.log)
 		ps.mqtt = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.MQTT != nil {
 				srv.SetMocks(c.MQTT.Mocks)
@@ -242,7 +272,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.NATS != nil && p.NATS.Enabled {
 		srv := natsserver.New(p.NATS, rt.store, rt.sc, rt.log)
 		ps.nats = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.NATS != nil {
 				srv.SetMocks(c.NATS.Mocks)
@@ -254,7 +284,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.SNMP != nil && p.SNMP.Enabled {
 		srv := snmpserver.New(p.SNMP, rt.store, rt.sc, rt.log)
 		ps.snmp = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.SNMP != nil {
 				srv.SetMocks(c.SNMP.Mocks)
@@ -267,7 +297,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.DNS != nil && p.DNS.Enabled {
 		srv := dnsserver.New(p.DNS, rt.store, rt.sc, rt.log)
 		ps.dns = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.DNS != nil {
 				srv.SetMocks(c.DNS.Mocks)
@@ -279,7 +309,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.AMQP != nil && p.AMQP.Enabled {
 		srv := amqpserver.New(p.AMQP, rt.store, rt.sc, rt.log)
 		ps.amqp = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.AMQP != nil {
 				srv.SetMocks(c.AMQP.Mocks)
@@ -291,7 +321,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.Kafka != nil && p.Kafka.Enabled {
 		srv := kafkaserver.New(p.Kafka, rt.store, rt.sc, rt.log)
 		ps.kafka = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.Kafka != nil {
 				srv.SetMocks(c.Kafka.Mocks)
@@ -303,7 +333,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.LDAP != nil && p.LDAP.Enabled {
 		srv := ldapserver.New(p.LDAP, rt.store, rt.sc, rt.log)
 		ps.ldap = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.LDAP != nil {
 				srv.SetMocks(c.LDAP.Mocks)
@@ -315,7 +345,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.IMAP != nil && p.IMAP.Enabled {
 		srv := imapserver.New(p.IMAP, rt.sc, rt.log)
 		ps.imap = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.IMAP != nil {
 				srv.SetMailboxes(c.IMAP.Mailboxes)
@@ -327,7 +357,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.FTP != nil && p.FTP.Enabled {
 		srv := ftpserver.New(p.FTP, rt.sc, rt.log)
 		ps.ftp = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.FTP != nil {
 				srv.SetFiles(c.FTP.Files)
@@ -339,7 +369,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.Memcached != nil && p.Memcached.Enabled {
 		srv := memcachedserver.New(p.Memcached, rt.store, rt.sc, rt.log)
 		ps.memcached = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.Memcached != nil {
 				srv.SetMocks(c.Memcached.Mocks)
@@ -351,7 +381,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.STOMP != nil && p.STOMP.Enabled {
 		srv := stompserver.New(p.STOMP, rt.store, rt.sc, rt.log)
 		ps.stomp = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.STOMP != nil {
 				srv.SetMocks(c.STOMP.Mocks)
@@ -363,7 +393,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.CoAP != nil && p.CoAP.Enabled {
 		srv := coapserver.New(p.CoAP, rt.store, rt.sc, rt.log)
 		ps.coap = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.CoAP != nil {
 				srv.SetMocks(c.CoAP.Mocks)
@@ -375,7 +405,7 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	if p.SIP != nil && p.SIP.Enabled {
 		srv := sipserver.New(p.SIP, rt.store, rt.sc, rt.log)
 		ps.sip = srv
-		launch(ctx, errCh, srv.Start)
+		rt.launch(ctx, errCh, srv.Start)
 		ps.reloaders = append(ps.reloaders, func(c *config.ProtocolsConfig) {
 			if c.SIP != nil {
 				srv.SetMocks(c.SIP.Mocks)
@@ -387,7 +417,12 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	return ps
 }
 
-func runServers(cfg *config.Config, watch, frozen bool) error {
+// runServers serves loaded until a signal or a server's error, then stops
+// the servers and closes loaded — and every config a --watch reload
+// replaced it with — once they have stopped (see loadedConfig).
+func runServers(loaded *loadedConfig, watch, frozen bool) error {
+	cfg := loaded.Config
+	served := newServedConfigs(loaded)
 	store := state.New()
 	engine.SetStore(store) // wires "state"/"state_set" template functions to this store
 	sc := scenarios.New(cfg.Scenarios)
@@ -395,11 +430,25 @@ func runServers(cfg *config.Config, watch, frozen bool) error {
 	wh := webhook.New(500)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+	var running sync.WaitGroup
+	defer func() {
+		// The pack files the servers read go only once they have stopped.
+		cancel()
+		stopped := make(chan struct{})
+		go func() { running.Wait(); close(stopped) }()
+		select {
+		case <-stopped:
+		case <-time.After(serversStopTimeout):
+			fmt.Fprintf(os.Stderr, "warn: servers still running %s after shutdown began\n", serversStopTimeout)
+		}
+		if err := served.closeAll(); err != nil {
+			fmt.Fprintf(os.Stderr, "warn: removing pack snapshots: %v\n", err)
+		}
+	}()
 
 	errCh := make(chan error, 20)
 
-	rt := serverRuntime{store: store, sc: sc, log: log, wh: wh}
+	rt := serverRuntime{store: store, sc: sc, log: log, wh: wh, running: &running}
 	ps := startProtocols(ctx, errCh, &cfg.Protocols, rt, "")
 	httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv := ps.http, ps.ws, ps.grpc, ps.graphql, ps.tcp, ps.redis, ps.smtp, ps.mqtt, ps.nats, ps.snmp, ps.dns, ps.amqp, ps.kafka, ps.ldap, ps.imap, ps.ftp, ps.memcached, ps.stomp, ps.coap, ps.sip
 
@@ -460,7 +509,7 @@ func runServers(cfg *config.Config, watch, frozen bool) error {
 		apiSrv.AttachUI(assets.DistFS())
 	}
 
-	go func() { errCh <- apiSrv.Start(ctx) }()
+	rt.launch(ctx, errCh, apiSrv.Start)
 	fmt.Printf("→ Management API    on http://localhost:%d/api\n", cfg.Mockly.API.Port)
 	if cfg.Mockly.UI.Enabled {
 		fmt.Printf("→ Web UI            on http://localhost:%d\n", cfg.Mockly.API.Port)
@@ -473,10 +522,13 @@ func runServers(cfg *config.Config, watch, frozen bool) error {
 		defer func() { cancel(); <-watchStopped }()
 		go func() {
 			defer close(watchStopped)
-			applyReload := func(newCfg *config.Config) {
+			applyReload := func(newCfg *loadedConfig) {
 				for _, reload := range reloaders {
-					reload(newCfg)
+					reload(newCfg.Config)
 				}
+				// The servers now read newCfg's files; the replaced
+				// config's go after the grace period.
+				served.swap(newCfg)
 			}
 			if err := watchConfig(ctx, cfgFile, cfg, frozen, applyReload); err != nil {
 				fmt.Fprintln(os.Stderr, "error: config watcher stopped:", err)

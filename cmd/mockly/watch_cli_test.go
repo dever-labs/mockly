@@ -16,6 +16,9 @@ import (
 // see TestRunAsCLI.
 const cliArgsEnv = "MOCKLY_TEST_CLI_ARGS"
 
+// reloadGraceEnv, when set in the child, is its reloadGrace (a duration).
+const reloadGraceEnv = "MOCKLY_TEST_RELOAD_GRACE"
+
 // TestRunAsCLI is not a test: started with cliArgsEnv set (a JSON list of
 // arguments) it runs the real CLI and exits with its exit code. It lets a
 // test run `mockly start` — which only ends on a signal — as a child
@@ -29,6 +32,13 @@ func TestRunAsCLI(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &args); err != nil {
 		t.Fatal(err)
 	}
+	if grace := os.Getenv(reloadGraceEnv); grace != "" {
+		d, err := time.ParseDuration(grace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloadGrace = d
+	}
 	os.Exit(run(args, os.Stderr))
 }
 
@@ -37,6 +47,7 @@ type cliProcess struct {
 	t              *testing.T
 	stdout, stderr string        // files the child's output goes to
 	exited         chan struct{} // closed once the child has exited
+	cmd            *exec.Cmd
 }
 
 func startCLI(t *testing.T, args ...string) *cliProcess {
@@ -64,6 +75,7 @@ func startCLI(t *testing.T, args ...string) *cliProcess {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	p.cmd = cmd
 	go func() {
 		defer close(p.exited)
 		_ = cmd.Wait()
@@ -98,6 +110,28 @@ func (p *cliProcess) waitFor(want ...string) bool {
 		}
 		if time.Now().After(deadline) {
 			p.t.Fatalf("mockly never printed %q\nstdout: %s\nstderr: %s", want, readFile(p.t, p.stdout), readFile(p.t, p.stderr))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitForCount waits until the child has printed want n times (stdout and
+// stderr together).
+func (p *cliProcess) waitForCount(want string, n int) {
+	p.t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		printed := readFile(p.t, p.stdout) + readFile(p.t, p.stderr)
+		if strings.Count(printed, want) >= n {
+			return
+		}
+		select {
+		case <-p.exited:
+			p.t.Fatalf("mockly exited before printing %q %d times\nstdout: %s\nstderr: %s", want, n, readFile(p.t, p.stdout), readFile(p.t, p.stderr))
+		default:
+		}
+		if time.Now().After(deadline) {
+			p.t.Fatalf("mockly printed %q fewer than %d times\nstdout: %s\nstderr: %s", want, n, readFile(p.t, p.stdout), readFile(p.t, p.stderr))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

@@ -185,7 +185,7 @@ func TestWatchDoesNotApplyAReloadThatChangesListeners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if why := restartNeeded(running, reloaded); !strings.Contains(why, "no longer used: http listener \"pack-b\" on :9000, http on :8080") || !strings.Contains(why, "new: http on :9000") {
+	if why := restartNeeded(running, reloaded.Config); !strings.Contains(why, "no longer used: http listener \"pack-b\" on :9000, http on :8080") || !strings.Contains(why, "new: http on :9000") {
 		t.Fatalf("restartNeeded = %q", why)
 	}
 	if why := restartNeeded(running, running); why != "" {

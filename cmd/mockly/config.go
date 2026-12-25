@@ -92,6 +92,7 @@ a CI step or pre-commit hook.`,
 			if err != nil {
 				return fmt.Errorf("config %q: %w", path, err)
 			}
+			defer proj.Close() //nolint:errcheck // nothing is served from it
 			cfg := proj.cfg
 			errs := config.Validate(cfg)
 			if len(errs) > 0 {

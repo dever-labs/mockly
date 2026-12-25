@@ -15,9 +15,27 @@ import (
 )
 
 // start loads the fixture's effective config the way `mockly start` does.
+// The project is closed when the test ends.
 func (f *packFixture) start(opts pack.InstallOptions) (*config.Config, error) {
 	f.t.Helper()
-	return loadEffectiveConfig(context.Background(), f.cfgPath, opts)
+	proj, err := loadEffectiveProject(context.Background(), f.cfgPath, opts)
+	if err != nil {
+		return nil, err
+	}
+	f.t.Cleanup(func() { proj.Close() }) //nolint:errcheck,gosec // test
+	return proj.cfg, nil
+}
+
+// loadEffectiveConfig is loadEffectiveProject for tests that only look at
+// the config: the project is closed before it returns, so the pack files of
+// a --frozen-lockfile load are gone by then.
+func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOptions) (*config.Config, error) {
+	proj, err := loadEffectiveProject(ctx, path, opts)
+	if err != nil {
+		return nil, err
+	}
+	proj.Close() //nolint:errcheck,gosec // test
+	return proj.cfg, nil
 }
 
 func (f *packFixture) mustStart(opts pack.InstallOptions) *config.Config {

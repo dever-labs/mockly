@@ -79,7 +79,7 @@ func TestReloadRefusedWhenItNeedsARestart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v\n%s", err, yaml)
 		}
-		return cfg
+		return cfg.Config
 	}
 	running := load(restartBase)
 

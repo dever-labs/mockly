@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -49,23 +51,112 @@ func init() {
 // every reload is held to the same standard as the start was: the lock must
 // still cover packs: exactly, and each cached pack is re-verified against
 // the digests it pins.
-func reloadConfig(path string, frozen bool) (*config.Config, error) {
+//
+// The result owns the files its packs are loaded from (see loadedConfig) and
+// must be closed once nothing reads them; on an error there is nothing to
+// close.
+func reloadConfig(path string, frozen bool) (*loadedConfig, error) {
 	opts := pack.InstallOptions{Offline: true}
 	if frozen {
 		opts.Mode = pack.ModeFrozen
 	}
-	cfg, err := loadEffectiveConfig(context.Background(), path, opts)
+	proj, err := loadEffectiveProject(context.Background(), path, opts)
 	if err != nil {
 		return nil, err
 	}
-	if errs := config.Validate(cfg); len(errs) > 0 {
+	if errs := config.Validate(proj.cfg); len(errs) > 0 {
+		proj.Close() //nolint:errcheck,gosec // already failing
 		msg := fmt.Sprintf("%d validation error(s)", len(errs))
 		for _, e := range errs {
 			msg += "\n  - " + e.Error()
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
-	return cfg, nil
+	return &loadedConfig{Config: proj.cfg, proj: proj}, nil
+}
+
+// loadedConfig is an effective config together with what owns the pack
+// files it names. Under --frozen-lockfile those are private snapshots
+// (pack.ModeFrozen) that exist only while the config's project is open, and
+// a running instance reads some of them for as long as it serves the config
+// — every HTTP body.file and body.dir of a pack mock is read per request.
+// So a config is closed only when nothing serves it any more: at shutdown,
+// after the servers have stopped, or a while after a reload replaced it
+// (see servedConfigs).
+type loadedConfig struct {
+	*config.Config
+	proj *packProject // nil for a config that was not loaded from a project
+}
+
+// Close gives up the config's pack files. Safe on nil and more than once.
+func (l *loadedConfig) Close() error {
+	if l == nil {
+		return nil
+	}
+	return l.proj.Close()
+}
+
+// reloadGrace is how long the files of a config a reload replaced are kept
+// after the swap: a request that matched one of its mocks just before has
+// that long to read the mock's body file (bodies are read right after the
+// match, before any delay). A variable so tests can shorten it.
+var reloadGrace = time.Minute
+
+// servedConfigs owns the configs an instance serves: the current one, and
+// those a reload replaced, each until reloadGrace after it was replaced.
+type servedConfigs struct {
+	mu       sync.Mutex
+	current  *loadedConfig
+	retiring map[*loadedConfig]*time.Timer
+	closed   bool
+}
+
+func newServedConfigs(current *loadedConfig) *servedConfigs {
+	return &servedConfigs{current: current, retiring: map[*loadedConfig]*time.Timer{}}
+}
+
+// swap makes next the current config (it has just been applied to the
+// servers) and closes the one it replaces after reloadGrace.
+func (s *servedConfigs) swap(next *loadedConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		next.Close() //nolint:errcheck,gosec // shutting down: nothing serves it
+		return
+	}
+	old := s.current
+	s.current = next
+	if old == nil || old == next {
+		return
+	}
+	s.retiring[old] = time.AfterFunc(reloadGrace, func() {
+		s.mu.Lock()
+		_, still := s.retiring[old]
+		delete(s.retiring, old)
+		s.mu.Unlock()
+		if still {
+			if err := old.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "warn: removing the pack snapshots of a replaced config: %v\n", err)
+			}
+		}
+	})
+}
+
+// closeAll closes every config, the current one included. For when the
+// servers have stopped; later swaps close what they are given.
+func (s *servedConfigs) closeAll() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	err := s.current.Close()
+	for old, timer := range s.retiring {
+		timer.Stop()
+		if cerr := old.Close(); err == nil {
+			err = cerr
+		}
+		delete(s.retiring, old)
+	}
+	return err
 }
 
 // listening lists what a config makes Mockly listen on: every enabled
@@ -114,8 +205,20 @@ func appliedByReload(path string) bool {
 // its reloadable lists (TLS, FTP passive ports, HTTP listeners, a GraphQL
 // path, SNMP users, AMQP topology, ...). Found by reflection, so a setting
 // added to a protocol is covered without a change here.
+//
+// A path into a pack's private snapshot (--frozen-lockfile: a TLS cert/key
+// rewritten to its absolute path in the pack) is recorded by the pack
+// content it names rather than by where that copy happens to be, since
+// every load makes a new copy: see snapshotPath.
 func serverSettings(cfg *config.Config) map[string]string {
 	out := map[string]string{}
+	defer func() {
+		if re := snapshotPath(); re != nil {
+			for k, v := range out {
+				out[k] = re.ReplaceAllString(v, "<pack snapshot sha256:$1>")
+			}
+		}
+	}()
 	flattenSettings(out, "mockly", reflect.ValueOf(cfg.Mockly))
 	if len(cfg.Scenarios) > 0 {
 		out["scenarios"] = settingValue(reflect.ValueOf(cfg.Scenarios))
@@ -201,6 +304,28 @@ func flattenSettings(out map[string]string, path string, v reflect.Value) {
 }
 
 var jsonMarshaler = reflect.TypeFor[json.Marshaler]()
+
+// snapshotPath matches, in a JSON-encoded setting, the directory of a
+// pack's private snapshot (<snapshots>/<id>/<n>-<sha256>/content, see
+// pack.SnapshotsRoot), capturing the sha256 of the pack's tarball. nil if
+// the cache root can't be found.
+func snapshotPath() *regexp.Regexp {
+	root, err := pack.SnapshotsRoot()
+	if err != nil {
+		return nil
+	}
+	quoted, err := json.Marshal(filepath.Clean(root))
+	if err != nil {
+		return nil
+	}
+	sep := regexp.QuoteMeta(strings.Trim(string(mustJSON(string(filepath.Separator))), `"`))
+	return regexp.MustCompile(regexp.QuoteMeta(strings.Trim(string(quoted), `"`)) + sep + `[0-9a-f]+` + sep + `[0-9]+-([0-9a-f]{64})` + sep + `content`)
+}
+
+func mustJSON(v any) []byte {
+	data, _ := json.Marshal(v)
+	return data
+}
 
 func settingValue(v reflect.Value) string {
 	if data, err := json.Marshal(v.Interface()); err == nil {
@@ -459,7 +584,12 @@ func (st *watchState) listBodyDir(root string) string {
 // other content, than at the last look. Plain writes to other files
 // (another program's output, an editor's or a lock's temp file) are
 // ignored. Rapid bursts of events (common with editor saves) are debounced.
-func watchConfig(ctx context.Context, cfgPath string, running *config.Config, frozen bool, apply func(*config.Config)) error {
+//
+// apply is handed every reloaded config it is to serve, and owns it from
+// then on: it must Close it once nothing reads its pack files (see
+// loadedConfig and servedConfigs). A reloaded config that is not applied is
+// closed here.
+func watchConfig(ctx context.Context, cfgPath string, running *config.Config, frozen bool, apply func(*loadedConfig)) error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return fmt.Errorf("starting config watcher: %w", err)
@@ -518,7 +648,8 @@ func watchConfig(ctx context.Context, cfgPath string, running *config.Config, fr
 			fmt.Fprintf(os.Stderr, "error: config reload failed, keeping previous config: %v\n", err)
 			return
 		}
-		if why := started.restartNeeded(cfg); why != "" {
+		if why := started.restartNeeded(cfg.Config); why != "" {
+			cfg.Close() //nolint:errcheck,gosec // never served
 			fmt.Fprintf(os.Stderr, "error: config reload not applied, keeping previous config: the change needs a restart, because %s\n", why)
 			return
 		}

@@ -53,7 +53,8 @@ func startWatching(t *testing.T, path string, frozen bool) *watchRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return startWatchingFrom(t, path, running, frozen)
+	t.Cleanup(func() { running.Close() }) //nolint:errcheck,gosec // test
+	return startWatchingFrom(t, path, running.Config, frozen)
 }
 
 // startWatchingFrom is startWatching for an instance that runs running.
@@ -85,9 +86,12 @@ func startWatchingFrom(t *testing.T, path string, running *config.Config, frozen
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		_ = watchConfig(ctx, path, running, frozen, func(cfg *config.Config) {
-			w.last.Store(cfg)
+		served := newServedConfigs(nil)
+		defer served.closeAll() //nolint:errcheck // test
+		_ = watchConfig(ctx, path, running, frozen, func(cfg *loadedConfig) {
+			w.last.Store(cfg.Config)
 			w.applied.Add(1)
+			served.swap(cfg)
 		})
 	}()
 	var once sync.Once

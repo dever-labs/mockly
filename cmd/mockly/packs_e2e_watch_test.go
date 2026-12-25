@@ -37,7 +37,7 @@ func TestE2EWatchReloadDoesNotMoveASourceToAnotherServer(t *testing.T) {
 	if r := reloaded.Protocols.Redis; r == nil || r.Port != ports[1] || len(reloaded.PackServers) != 1 || reloaded.PackServers[0].Source != f.host+"/team/a" {
 		t.Fatalf("after the swap: redis %+v, pack servers %+v", r, reloaded.PackServers)
 	}
-	if why := restartNeeded(running, reloaded); why == "" {
+	if why := restartNeeded(running, reloaded.Config); why == "" {
 		t.Errorf("the reload would be applied in place: the Redis server on :%d, started for %s/team/a, would get the mocks of team/b (now Config.Protocols.Redis), and team/a's would be served nowhere",
 			ports[0], f.host)
 	}

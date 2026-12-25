@@ -66,3 +66,79 @@ func TestFailingCommandPrintsItsErrorOnce(t *testing.T) {
 		t.Fatalf("--help: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }
+
+// runCLI runs the whole CLI as main does and returns its exit code, stdout,
+// and everything it put on stderr.
+func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var buf bytes.Buffer
+	out, direct := captureOutput(t, func() { code = run(args, &buf) })
+	return code, out, direct + buf.String()
+}
+
+// TestUsageMistakesFoundByACommandShowItsUsage is the regression test for
+// the usage text going missing for the mistakes a command finds in its own
+// RunE (flags that belong together, a value our code rejects): only what
+// cobra itself rejects was still shown with the usage.
+func TestUsageMistakesFoundByACommandShowItsUsage(t *testing.T) {
+	dir := t.TempDir()
+	withPacks := filepath.Join(dir, "with-packs.yaml")
+	writeTestFile(t, withPacks, "packs:\n  - ref: reg.example/team/api:1.0.0\n")
+	for name, tc := range map[string]struct {
+		args    []string
+		wantErr string
+		usage   string
+	}{
+		"pack without -t":           {[]string{"pack", dir}, "-t/--tag is required", "mockly pack <source-dir> [flags]"},
+		"pack with a bad -t":        {[]string{"pack", dir, "-t", "not a ref"}, "not a ref", "mockly pack <source-dir> [flags]"},
+		"pack -t with a fragment":   {[]string{"pack", dir, "-t", "reg.example/team/api:1.0.0#m"}, "#mock-id", "mockly pack <source-dir> [flags]"},
+		"new from an unknown":       {[]string{"new", filepath.Join(dir, "p"), "--from-preset", "no-such-preset"}, "no-such-preset", "mockly new <dir> [flags]"},
+		"fault half a delay range":  {[]string{"fault", "set", "--delay-min", "1s"}, "--delay-min and --delay-max must be set together", "mockly fault set [flags]"},
+		"fault bad --delay":         {[]string{"fault", "set", "--delay", "abc"}, "time: invalid duration", "mockly fault set [flags]"},
+		"fault bad --delay-max":     {[]string{"fault", "set", "--delay-min", "1s", "--delay-max", "abc"}, "time: invalid duration", "mockly fault set [flags]"},
+		"add http bad --status":     {[]string{"add", "http", "--status", "abc"}, `invalid status code "abc"`, "mockly add http [flags]"},
+		"add http bad --delay":      {[]string{"add", "http", "--delay", "abc"}, "time: invalid duration", "mockly add http [flags]"},
+		"add page without a source": {[]string{"add", "page"}, "exactly one of --file or --dir is required", "mockly add page [flags]"},
+		"fetch --save without refs": {[]string{"fetch", "--save"}, "--save needs at least one <ref>", "mockly fetch [<ref> ...] [flags]"},
+		"update a bad ref":          {[]string{"-c", withPacks, "update", "not a ref"}, "not a ref", "mockly update [<ref> ...] [flags]"},
+		"fetch a bad ref":           {[]string{"-c", filepath.Join(dir, "mockly.yaml"), "fetch", "not a ref"}, "not a ref", "mockly fetch [<ref> ...] [flags]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, tc.args...)
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1", code)
+			}
+			if strings.Count(stderr, "Error: ") != 1 || !strings.HasPrefix(stderr, "Error: ") || strings.Count(stderr, tc.wantErr) != 1 {
+				t.Errorf("stderr = %q, want one \"Error: ...\" line first, saying %q once", stderr, tc.wantErr)
+			}
+			if strings.Count(stderr, "Usage:") != 1 || !strings.Contains(stderr, "Usage:\n  "+tc.usage) || stdout != "" {
+				t.Errorf("want the usage of %q once, on stderr; stdout = %q stderr = %q", tc.usage, stdout, stderr)
+			}
+		})
+	}
+}
+
+// TestUnknownCommandPointsAtHelp is the regression test for an unknown
+// command losing its "Run 'mockly --help' for usage." line.
+func TestUnknownCommandPointsAtHelp(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "frobnicate")
+	want := "Error: unknown command \"frobnicate\" for \"mockly\"\nRun 'mockly --help' for usage.\n"
+	if code != 1 || stdout != "" || stderr != want {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, want)
+	}
+	// A near miss keeps cobra's suggestion, and still gets the pointer.
+	code, _, stderr = runCLI(t, "statu")
+	if code != 1 || strings.Count(stderr, "Error: ") != 1 || !strings.Contains(stderr, "Did you mean this?") || !strings.HasSuffix(stderr, "Run 'mockly --help' for usage.\n") {
+		t.Fatalf("near miss: code = %d, stderr = %q", code, stderr)
+	}
+	// The pointer is for commands that do not exist only: a failing command
+	// and a usage mistake do not get it.
+	for _, args := range [][]string{
+		{"config", "validate", filepath.Join(t.TempDir(), "nope.yaml")},
+		{"config", "validate", "--nope"},
+	} {
+		if _, _, stderr := runCLI(t, args...); strings.Contains(stderr, "--help' for usage") {
+			t.Errorf("%v: stderr = %q, want no pointer at --help", args, stderr)
+		}
+	}
+}

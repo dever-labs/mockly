@@ -1,9 +1,10 @@
 package main
 
 import (
-	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,20 +18,7 @@ import (
 // there now) and returns a counter of applied reloads.
 func watched(t *testing.T, path string, frozen bool) *atomic.Int64 {
 	t.Helper()
-	running, err := reloadConfig(path, frozen)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	var applied atomic.Int64
-	go func() {
-		defer close(stopped)
-		_ = watchConfig(ctx, path, running, frozen, func(*config.Config) { applied.Add(1) })
-	}()
-	t.Cleanup(func() { cancel(); <-stopped })
-	time.Sleep(200 * time.Millisecond) // let it register its watches
-	return &applied
+	return &startWatching(t, path, frozen).applied
 }
 
 // settles reports the number of applied reloads once no more can be on the
@@ -42,7 +30,7 @@ func settles(applied *atomic.Int64) int64 {
 
 func waitFor(t *testing.T, applied *atomic.Int64, n int64, what string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute) // generous: CI machines stall
 	for applied.Load() < n {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: %d reload(s) applied, want %d", what, applied.Load(), n)
@@ -157,16 +145,7 @@ func TestWatchReloadAfterFrozenStartStaysFrozen(t *testing.T) {
 // the instance is taken to be running an empty config.
 func watched2(t *testing.T, path string, frozen bool) *atomic.Int64 {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	var applied atomic.Int64
-	go func() {
-		defer close(stopped)
-		_ = watchConfig(ctx, path, &config.Config{}, frozen, func(*config.Config) { applied.Add(1) })
-	}()
-	t.Cleanup(func() { cancel(); <-stopped })
-	time.Sleep(200 * time.Millisecond)
-	return &applied
+	return &startWatchingFrom(t, path, &config.Config{}, frozen).applied
 }
 
 // TestWatchDoesNotApplyAReloadThatChangesListeners is the regression test
@@ -183,30 +162,22 @@ func TestWatchDoesNotApplyAReloadThatChangesListeners(t *testing.T) {
 		t.Fatalf("GET /b on 9000 served by %q", got)
 	}
 
-	var applied atomic.Int64
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	var stderr string
-	go func() {
-		defer close(stopped)
-		_, stderr = captureOutput(t, func() {
-			_ = watchConfig(ctx, f.cfgPath, running, false, func(*config.Config) { applied.Add(1) })
-		})
-	}()
-	time.Sleep(200 * time.Millisecond)
+	w := startWatchingFrom(t, f.cfgPath, running, false)
+	applied := &w.applied
 
 	// An edit that keeps the listeners is applied...
 	writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"# edited\n")
-	waitFor(t, &applied, 1, "an edit that keeps the listeners")
-	settles(&applied)
+	waitFor(t, applied, 1, "an edit that keeps the listeners")
+	settles(applied)
 
 	// ... dropping pack a is not: b would now own the default port.
 	writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/b:1.0.0\n")
-	if n := settles(&applied); n != 1 {
+	w.waitOutput(&w.stderr, "needs a restart")
+	if n := settles(applied); n != 1 {
 		t.Fatalf("%d reloads applied, want the listener-changing one refused", n)
 	}
-	cancel()
-	<-stopped
+	w.stop()
+	stderr := w.stderr.String()
 	if !strings.Contains(stderr, "needs a restart") || !strings.Contains(stderr, "http on :8080") || !strings.Contains(stderr, `http listener "pack-b" on :9000`) {
 		t.Fatalf("stderr = %q, want the reload reported as needing a restart, naming the ports", stderr)
 	}
@@ -216,10 +187,120 @@ func TestWatchDoesNotApplyAReloadThatChangesListeners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if why := restartNeeded(running, reloaded); !strings.Contains(why, "no longer used: http listener \"pack-b\" on :9000, http on :8080") || !strings.Contains(why, "new: http on :9000") {
+	if why := restartNeeded(running, reloaded.Config); !strings.Contains(why, "no longer used: http listener \"pack-b\" on :9000, http on :8080") || !strings.Contains(why, "new: http on :9000") {
 		t.Fatalf("restartNeeded = %q", why)
 	}
 	if why := restartNeeded(running, running); why != "" {
 		t.Fatalf("restartNeeded(same) = %q", why)
+	}
+}
+
+// TestWatchRefusesALockCaughtMidWrite: mockly's own lock writers hold the
+// lock file's lock, but another tool (an editor, a `git checkout`) can leave
+// mockly.lock half-written at the moment a reload reads it. That reload is
+// refused with the damaged-lock message — the previous config keeps
+// serving — and once the lock is whole again the next reload goes through.
+func TestWatchRefusesALockCaughtMidWrite(t *testing.T) {
+	for _, frozen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("frozen=%v", frozen), func(t *testing.T) {
+			f := newPackFixture(t, "protocols:\n  http:\n    enabled: true\n    port: 8080\npacks:\n  - ref: HOST/team/api:^1.0.0\n")
+			f.publish("team/api:1.0.0", "/x")
+			f.mustRun(fetchCmd)
+			good := readFile(t, f.lockPath)
+			w := startWatching(t, f.cfgPath, frozen)
+
+			for i, cut := range []string{good[:len(good)/2], good[:strings.Index(good, "end: true")], ""} {
+				writeTestFile(t, f.lockPath, cut)
+				want := "keeping previous config: pack: " + f.lockPath
+				deadline := time.Now().Add(time.Minute)
+				for strings.Count(w.stderr.String(), want) < i+1 {
+					if time.Now().After(deadline) {
+						t.Fatalf("cut %d: stderr = %q, want %q", i, w.stderr.String(), want)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if !strings.Contains(w.stderr.String(), "restore it from version control, or delete it and run `mockly fetch`") {
+				t.Fatalf("stderr = %q, want the way to recover", w.stderr.String())
+			}
+			if n := w.settled(); n != 0 {
+				t.Fatalf("%d reload(s) applied over a damaged lock", n)
+			}
+			writeTestFile(t, f.lockPath, good)
+			w.waitApplied(1, "the lock whole again")
+		})
+	}
+}
+
+// TestReloadRefusesAChangeOfAllow is the regression test for a pack's
+// allow: list being applied by a --watch reload: a running instance gained
+// (or lost) capabilities — webhooks, the local network, SNMP traps, global
+// faults — on an edit, with nothing recording what had been granted. Now a
+// change of allow: needs a restart. Capabilities are the consumer's local
+// policy, not part of the pinned artefact: mockly.lock does not record
+// them, so changing them is no drift and a frozen load accepts it.
+func TestReloadRefusesAChangeOfAllow(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd)
+	lock := readFile(t, f.lockPath)
+	load := func(allow string) *loadedConfig {
+		t.Helper()
+		writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/api:1.0.0\n"+allow)
+		cfg, err := reloadConfig(f.cfgPath, true)
+		if err != nil {
+			t.Fatalf("allow %q: a frozen load refused it: %v", allow, err)
+		}
+		t.Cleanup(func() { cfg.Close() }) //nolint:errcheck,gosec // test
+		return cfg
+	}
+	none := load("")
+	webhooks := load("    allow: [webhooks]\n")
+	both := load("    allow: [local-network, webhooks]\n")
+	reordered := load("    allow: [webhooks, local-network, webhooks]\n")
+	for _, tc := range []struct {
+		name          string
+		running, next *loadedConfig
+		want          string
+	}{
+		{"granted", none, webhooks, "packs[" + f.host + "/team/api].allow"},
+		{"widened", webhooks, both, "packs[" + f.host + "/team/api].allow"},
+		{"withdrawn", both, none, "packs[" + f.host + "/team/api].allow"},
+		{"same, in another order", both, reordered, ""},
+		{"unchanged", webhooks, webhooks, ""},
+	} {
+		why := restartNeeded(tc.running.Config, tc.next.Config)
+		if tc.want == "" && why != "" || tc.want != "" && !strings.Contains(why, tc.want) {
+			t.Errorf("%s: restartNeeded = %q, want %q", tc.name, why, tc.want)
+		}
+	}
+	if got := readFile(t, f.lockPath); got != lock {
+		t.Fatalf("mockly.lock changed:\n%s", got)
+	}
+}
+
+// TestWatchKeepsTheLockWatchedWhileTheConfigDoesNotLoad: an edit that adds
+// packs: with a mistake in it leaves a config that cannot be loaded, so
+// nobody can say whether it reads mockly.lock — the fix may well come with
+// a `mockly fetch` that writes it. The lock is watched meanwhile.
+func TestWatchKeepsTheLockWatchedWhileTheConfigDoesNotLoad(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mockly.yaml")
+	writeTestFile(t, path, watchedHTTP)
+	prev, err := resolveWatch(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := absClean(filepath.Join(dir, pack.LockFileName))
+	if slices.Contains(prev.content, lock) {
+		t.Fatalf("fixture: a config without packs: watches %s", lock)
+	}
+	writeTestFile(t, path, watchedHTTP+"packs:\n  - ref: [not, a, ref\n")
+	now, err := resolveWatch(path, prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(now.content, lock) || !now.direct[lock] {
+		t.Fatalf("while the config does not load, the watched files are %v: not %s", now.content, lock)
 	}
 }

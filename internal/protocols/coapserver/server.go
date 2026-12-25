@@ -95,6 +95,7 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 				Method:     method,
 				Path:       path,
 				PathParams: pathParams,
+				Namespace:  mock.Source,
 			}
 			resp.Payload = engine.Render(resp.Payload, reqCtx)
 		}
@@ -135,7 +136,10 @@ func parseCoAPPacket(data []byte) (string, string, uint16, []byte, []byte) {
 		delta := int(head >> 4)
 		length := int(head & 0x0f)
 		if idx+length > len(data) {
-			return coapMethod(code), strings.Join(pathParts, "/"), msgID, token, nil
+			// A truncated option: the path read so far, with its leading
+			// "/" like any other — the matcher only ever sees paths that
+			// start with one.
+			return coapMethod(code), "/" + strings.Join(pathParts, "/"), msgID, token, nil
 		}
 		optNum := lastOpt + delta
 		val := data[idx : idx+length]
@@ -205,7 +209,7 @@ func (s *Server) matchMock(method, path string) (config.CoAPMock, bool, map[stri
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

@@ -53,13 +53,13 @@ func addHTTPCmd() *cobra.Command {
 
 			statusCode := 200
 			if _, err := fmt.Sscan(status, &statusCode); err != nil {
-				return fmt.Errorf("invalid status code %q: %w", status, err)
+				return usageErrorf(cmd, "invalid status code %q: %w", status, err)
 			}
 
 			var delay config.Duration
 			if delayStr != "" {
 				if err := delay.UnmarshalText([]byte(delayStr)); err != nil {
-					return err
+					return asUsageError(cmd, err)
 				}
 			}
 
@@ -110,7 +110,7 @@ func addPageCmd() *cobra.Command {
 		Short: "Add an HTML page mock (from a file or a folder of static assets) at runtime",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if (file == "") == (dir == "") {
-				return fmt.Errorf("exactly one of --file or --dir is required")
+				return usageErrorf(cmd, "exactly one of --file or --dir is required")
 			}
 			cfg, _ := config.Load(cfgFile)
 			apiAddr := fmt.Sprintf("http://localhost:%d", cfg.Mockly.API.Port)

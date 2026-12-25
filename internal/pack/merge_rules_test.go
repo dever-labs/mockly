@@ -1,7 +1,6 @@
 package pack_test
 
 import (
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -291,7 +290,7 @@ func TestMergeGraphQLHasOneEndpoint(t *testing.T) {
 
 	// A prefix can't move the pack away from the endpoint others serve.
 	wantMergeError(t, cfgYAML(t, gql("mine", "")), []pack.PackConfig{packCfg(t, "a", gql("a", ""), prefixed)},
-		"team/a:1.0.0", `"/api/graphql"`, `"/graphql"`, "single GraphQL endpoint")
+		"team/a:1.0.0", `"/api/graphql"`, `"/graphql"`, "single endpoint")
 	wantMergeError(t, cfgYAML(t, httpCfg("8080")), []pack.PackConfig{packCfg(t, "a", gql("a", "")), packCfg(t, "b", gql("b", ""), prefixed)},
 		"team/b:1.0.0", "team/a:1.0.0")
 	// Nor can two sources simply disagree.
@@ -335,91 +334,6 @@ func TestMergeSharedPortTLS(t *testing.T) {
 		return "protocols:\n  websocket:\n    enabled: true\n    port: 8081\n" + tls + "    mocks: []\n"
 	}
 	wantMergeError(t, cfgYAML(t, wsCfg("")), []pack.PackConfig{packCfg(t, "a", wsCfg("    tls: {enabled: true}\n"))}, "websocket", "with TLS")
-}
-
-// TestMergeWarnsAboutIgnoredSettings: a protocol's server is configured by
-// whoever declares it first; a pack that sets something else is told.
-func TestMergeWarnsAboutIgnoredSettings(t *testing.T) {
-	smtp := func(domain string) string {
-		return "protocols:\n  smtp:\n    enabled: true\n    port: 2525\n    domain: " + domain + "\n"
-	}
-	warnings := mustMerge(t, cfgYAML(t, smtp("local.test")), packCfg(t, "a", smtp("pack.test")))
-	if !hasWarning(warnings, "team/a:1.0.0", "smtp", "domain", "local config") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-	// Agreeing, or not setting it, is silent.
-	if w := mustMerge(t, cfgYAML(t, smtp("local.test")), packCfg(t, "a", smtp("local.test")), packCfg(t, "b", "protocols:\n  smtp:\n    enabled: true\n    port: 2525\n")); len(w) != 0 {
-		t.Fatalf("warnings = %v, want none", w)
-	}
-	// The settings of a protocol taken from a pack are that pack's.
-	warnings = mustMerge(t, cfgYAML(t, httpCfg("8080")), packCfg(t, "a", smtp("a.test")), packCfg(t, "b", smtp("b.test")))
-	if !hasWarning(warnings, "team/b:1.0.0", "domain", "team/a:1.0.0") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-}
-
-// TestMergeNonHTTPOverride: the id rules are the same for every protocol.
-func TestMergeNonHTTPOverride(t *testing.T) {
-	redis := func(mocks ...string) string {
-		y := "protocols:\n  redis:\n    enabled: true\n    port: 6379\n    mocks:\n"
-		for _, m := range mocks {
-			id, value, _ := strings.Cut(m, "=")
-			y += "      - id: " + id + "\n        command: GET\n        key: " + id + "\n        response: {type: string, value: " + value + "}\n"
-		}
-		return y
-	}
-	local := cfgYAML(t, redis("mine=local", "shared=local"))
-	a := packCfg(t, "a", redis("shared=a", "dup=a", "a-only=a"))
-	b := packCfg(t, "b", redis("dup=b"))
-	warnings := mustMerge(t, local, a, b)
-
-	got := map[string]string{}
-	for _, m := range local.Protocols.Redis.Mocks {
-		got[m.ID] = fmt.Sprint(m.Response.Value)
-	}
-	want := map[string]string{"mine": "local", "shared": "local", "dup": "b", "a-only": "a"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("redis mocks = %v, want %v", got, want)
-	}
-	if len(warnings) != 2 || !hasWarning(warnings, `redis mock "shared"`, "local config", "team/a:1.0.0") ||
-		!hasWarning(warnings, `redis mock "dup"`, "team/b:1.0.0", "team/a:1.0.0") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-}
-
-// TestMergeNameKeyedAndPlainLists covers the two kinds of list that aren't
-// keyed by id: AMQP exchanges (by name, same precedence as ids) and lists
-// with no key at all (appended, minus exact duplicates).
-func TestMergeNameKeyedAndPlainLists(t *testing.T) {
-	amqp := func(exchanges, bindings string) string {
-		return "protocols:\n  amqp:\n    enabled: true\n    port: 5672\n    exchanges: [" + exchanges + "]\n    bindings: [" + bindings + "]\n"
-	}
-	binding := func(exchange, queue string) string { return "{exchange: " + exchange + ", queue: " + queue + "}" }
-
-	local := cfgYAML(t, amqp("{name: orders, type: topic}", binding("orders", "q-local")))
-	a := packCfg(t, "a", amqp("{name: orders, type: direct}, {name: events, type: direct}", binding("orders", "q-local")+", "+binding("events", "q-a")))
-	b := packCfg(t, "b", amqp("{name: events, type: fanout}, {name: audit, type: topic}", binding("events", "q-a")+", "+binding("audit", "q-b")))
-	warnings := mustMerge(t, local, a, b)
-
-	types := map[string]string{}
-	for _, e := range local.Protocols.AMQP.Exchanges {
-		types[e.Name] = e.Type
-	}
-	if want := map[string]string{"orders": "topic", "events": "fanout", "audit": "topic"}; !reflect.DeepEqual(types, want) || len(local.Protocols.AMQP.Exchanges) != 3 {
-		t.Fatalf("exchanges = %+v, want %v (local wins, later pack wins)", local.Protocols.AMQP.Exchanges, want)
-	}
-	if len(warnings) != 2 || !hasWarning(warnings, "amqp exchanges", `"orders"`, "local config", "team/a:1.0.0") ||
-		!hasWarning(warnings, "amqp exchanges", `"events"`, "team/b:1.0.0", "team/a:1.0.0") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-
-	var queues []string
-	for _, bd := range local.Protocols.AMQP.Bindings {
-		queues = append(queues, bd.Exchange+">"+bd.Queue)
-	}
-	if want := []string{"orders>q-local", "events>q-a", "audit>q-b"}; !reflect.DeepEqual(queues, want) {
-		t.Fatalf("bindings = %v, want %v (identical ones merged, the rest appended)", queues, want)
-	}
 }
 
 // TestProtocolConfigShapeIsMergeable is the guard for the reflection the

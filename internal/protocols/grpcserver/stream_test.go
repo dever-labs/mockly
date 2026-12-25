@@ -336,7 +336,7 @@ func TestGRPCServer_ServerStream_KeepOpen_PushAndClose(t *testing.T) {
 		t.Errorf("want protocol=grpc mockID=keep-open-list, got %+v", info[0])
 	}
 
-	n, err := srv.PushStream("", "keep-open-list", `{"n":2}`)
+	n, err := srv.PushStream("", "", "keep-open-list", `{"n":2}`)
 	if err != nil || n != 1 {
 		t.Fatalf("PushStream: n=%d err=%v", n, err)
 	}
@@ -345,7 +345,7 @@ func TestGRPCServer_ServerStream_KeepOpen_PushAndClose(t *testing.T) {
 		t.Errorf("pushed message: n = %v, want 2", body["n"])
 	}
 
-	if _, err := srv.CloseStream("", "keep-open-list", ""); err != nil {
+	if _, err := srv.CloseStream("", "", "keep-open-list", ""); err != nil {
 		t.Fatalf("CloseStream: %v", err)
 	}
 	var trailing []byte
@@ -377,7 +377,7 @@ func TestGRPCServer_ServerStream_KeepOpen_CloseWithError(t *testing.T) {
 	_ = recvJSON(t, stream)
 
 	waitForStreamCount(t, srv, 1)
-	if _, err := srv.CloseStream("", "keep-open-list-err", "boom"); err != nil {
+	if _, err := srv.CloseStream("", "", "keep-open-list-err", "boom"); err != nil {
 		t.Fatalf("CloseStream: %v", err)
 	}
 
@@ -420,7 +420,7 @@ func TestGRPCServer_BidiStream_KeepOpen_SurvivesHalfCloseAndPushes(t *testing.T)
 	}
 	waitForStreamCount(t, srv, 1)
 
-	n, err := srv.PushStream("", "keep-open-echo", `{"n":2}`)
+	n, err := srv.PushStream("", "", "keep-open-echo", `{"n":2}`)
 	if err != nil || n != 1 {
 		t.Fatalf("PushStream: n=%d err=%v", n, err)
 	}
@@ -429,7 +429,7 @@ func TestGRPCServer_BidiStream_KeepOpen_SurvivesHalfCloseAndPushes(t *testing.T)
 		t.Errorf("pushed message: n = %v, want 2", body["n"])
 	}
 
-	if _, err := srv.CloseStream("", "keep-open-echo", ""); err != nil {
+	if _, err := srv.CloseStream("", "", "keep-open-echo", ""); err != nil {
 		t.Fatalf("CloseStream: %v", err)
 	}
 	var trailing []byte
@@ -512,7 +512,7 @@ func TestGRPCServer_BidiStream_KeepOpen_CloseWithoutHalfCloseReleasesRecvGorouti
 		// Deliberately do NOT call CloseSend: the client stays connected,
 		// so the recv goroutine remains blocked inside RecvMsg when the
 		// admin API closes the call out from under it.
-		if _, err := srv.CloseStream("", mockID, ""); err != nil {
+		if _, err := srv.CloseStream("", "", mockID, ""); err != nil {
 			t.Fatalf("round %d: CloseStream: %v", i, err)
 		}
 

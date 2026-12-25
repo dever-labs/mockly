@@ -41,14 +41,31 @@ func TestCheckPathPrefix(t *testing.T) {
 
 func TestDisplayPath(t *testing.T) {
 	for _, tc := range []struct{ prefix, path, regex, want string }{
+		// Without a prefix: the pattern as written.
 		{"", "/users/{id}", "", "/users/{id}"},
+		{"", "/", "", "/"},
+		{"", "/x/*", "", "/x/*"},
+		{"", "re:^/x$", "", "re:^/x$"},
 		{"", "", "^/x$", "re:^/x$"},
+		{"", "/ignored", "^/x$", "re:^/x$"}, // path_regex wins over path
+		{"", "*", "", "*"},
+		{"", "", "", "*"}, // an empty pattern matches everything: not shown as nothing
+		// Under a prefix.
 		{"/pay", "/users/{id}", "", "/pay/users/{id}"},
+		{"/pay", "/x/*", "", "/pay/x/*"},
+		{"/pay", "/*", "", "/pay/*"},
+		{"/pay", "/a/*/b", "", "/pay/a/*/b"},
 		{"/pay", "/", "", "/pay"},
 		{"/pay", "", "", "/pay/*"},
-		{"/pay", "*", "", "/pay/*"},
+		{"/pay", "*", "", "/pay/*"}, // never "/pay*": "/payments" is outside the prefix
 		{"/pay", "re:^/x$", "", "/pay + re:^/x$"},
 		{"/pay", "", "/status$", "/pay + re:/status$"},
+		{"/pay", "/ignored", "/status$", "/pay + re:/status$"},
+		// No leading "/": what follows a prefix always has one, so such a
+		// pattern is not glued on ("/payusers" would be another path).
+		{"/pay", "users", "", "/pay + users"},
+		{"/pay", "*/x", "", "/pay + */x"},
+		{"/api/v2", "/x", "", "/api/v2/x"},
 	} {
 		r := HTTPRequest{PathPrefix: tc.prefix, Path: tc.path, PathRegex: tc.regex}
 		if got := r.DisplayPath(); got != tc.want {

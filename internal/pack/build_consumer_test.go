@@ -3,6 +3,7 @@ package pack_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -158,7 +159,7 @@ func TestCheckLoadableRefusesTarballConsumersCannotLoad(t *testing.T) {
 		want       []string
 	}{
 		"invalid config":             {dup, []string{"this pack would fail to load for consumers", `duplicate mock id "dup"`, "team/api:1.0.0"}},
-		"footprint not its config's": {httpCfg("8080", httpMock("a", "/a", "a")), []string{"this pack would fail to load for consumers", "declares a footprint that is not the one its mock config has", "declared nothing", "actual http on 8080"}},
+		"footprint not its config's": {httpCfg("8080", httpMock("a", "/a", "a")), []string{"this pack would fail to load for consumers", "does not declare everything its mock config binds: http on port 8080", "declared nothing", "actual http on 8080"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// entriesWithChecksums writes a manifest with an empty footprint.
@@ -199,7 +200,12 @@ func TestBuildRequiresAnExactVersion(t *testing.T) {
 			}
 		}
 	}
-	for _, tag := range []string{"1.0.0", "2.3.0-rc.1", "1.0.0+build.5"} {
+	// Build metadata is not part of a pack version (two spellings of one
+	// version): refused by the tag grammar, before anything is built.
+	if _, err := pack.Build(dir, pack.Reference{Host: "reg.example", Namespace: "team", Name: "kc", Tag: "1.0.0+build.5"}, pack.BuildOptions{DryRun: true}); err == nil || !strings.Contains(err.Error(), "build metadata") {
+		t.Fatalf("tag 1.0.0+build.5: err = %v, want build metadata refused", err)
+	}
+	for _, tag := range []string{"1.0.0", "2.3.0-rc.1"} {
 		if _, err := pack.Build(dir, mustRef(t, "reg.example/team/kc:"+tag), pack.BuildOptions{DryRun: true}); err != nil {
 			t.Fatalf("tag %q: %v", tag, err)
 		}
@@ -233,4 +239,141 @@ func TestBuildEnforcesTarballSizeLimit(t *testing.T) {
 	if _, err := pack.Build(dir, ref, pack.BuildOptions{DryRun: true}); err != nil {
 		t.Fatalf("a tarball of exactly the limit: %v", err)
 	}
+}
+
+// TestBuiltFootprintSurvivesTheStrictReader is the regression test for the
+// strict manifest reader skipping an endpoint's passive_ports: every pack
+// with an FTP server was built with the range in its footprint, read back
+// without it, and then refused by Build's own CheckLoadable (and by every
+// consumer) as declaring less than its config binds. What Build writes must
+// read back as written, for every protocol with something besides a port.
+func TestBuiltFootprintSurvivesTheStrictReader(t *testing.T) {
+	dir := packSource(t, map[string]string{"mockly.yaml": `protocols:
+  ftp:
+    enabled: true
+    port: 2121
+    passive_port_start: 40000
+  coap:
+    enabled: true
+    port: 5683
+    mocks:
+      - {id: temp, method: GET, path: /sensors/temp, response: {code: "2.05", payload: "21"}}
+  graphql:
+    enabled: true
+    port: 4000
+    path: /gql
+  grpc:
+    enabled: true
+    port: 9000
+`})
+	res, err := pack.Build(dir, mustRef(t, "reg.example/team/ftp-coap:1.0.0"), pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "p.tar.gz")})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if ftp := res.Manifest.Footprint["ftp"]; len(ftp) != 1 || ftp[0].PassivePorts == nil || *ftp[0].PassivePorts != (pack.PortRange{From: 40000, To: 40999}) {
+		t.Fatalf("fixture: the built ftp footprint is %+v, want the passive range 40000-40999", ftp)
+	}
+	info, err := pack.InspectArchiveFile(res.TarballPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(info.Manifest.Footprint, res.Manifest.Footprint) {
+		t.Fatalf("footprint read back = %+v\nwant as built %+v", info.Manifest.Footprint, res.Manifest.Footprint)
+	}
+	if _, err := pack.CheckLoadable(res.TarballPath); err != nil {
+		t.Fatalf("a consumer would refuse the pack: %v", err)
+	}
+}
+
+// TestBuildDescribesOnlyWhatItBundles: the manifest's footprint, the mock
+// summaries and the warnings come from the files that are bundled, not from
+// the author's directory. Here mockly.yaml includes "more/*.yaml" and the
+// directory has more/b.yaml (a Redis server) that pack.yaml does not
+// bundle: a consumer gets no Redis, so neither does the manifest.
+func TestBuildDescribesOnlyWhatItBundles(t *testing.T) {
+	dir := packSource(t, map[string]string{
+		"pack.yaml":   "description: d\ninclude:\n  - more/a.yaml\n",
+		"mockly.yaml": "include: [\"more/*.yaml\"]\n" + httpCfg("8080", httpMock("a", "/a", "a")),
+		"more/a.yaml": "protocols:\n  http:\n    mocks:\n      - id: from-a\n        request: {method: GET, path: /from-a}\n        response: {status: 200}\n",
+		"more/b.yaml": "protocols:\n  redis:\n    enabled: true\n    port: 6379\n    mocks:\n      - {id: not-bundled, command: GET, key: k, response: {type: string, value: v}}\n" +
+			"  http:\n    record: {enabled: true, target: \"http://upstream.example\"}\n",
+	})
+	res, err := pack.Build(dir, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "p.tar.gz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := res.Manifest.Footprint["redis"]; ok {
+		t.Errorf("footprint = %+v: it declares the Redis server of a file that is not bundled", res.Manifest.Footprint)
+	}
+	var ids []string
+	for _, m := range res.Info.Mocks {
+		ids = append(ids, m.ID)
+	}
+	if strings.Join(ids, " ") != "a from-a" {
+		t.Errorf("info.json mocks = %v, want a and from-a", ids)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("warnings = %q, about a file that is not bundled", res.Warnings)
+	}
+}
+
+// TestBuildBundlesTheBytesItChecked: once the staged copies are checked and
+// loaded the source directory is not read again; a file edited after that
+// point does not reach the tarball, which holds what was checked.
+func TestBuildBundlesTheBytesItChecked(t *testing.T) {
+	src := sampleSource(t)
+	victim := filepath.Join(src, "fixtures", "a.json")
+	before := readFileT(t, victim)
+	defer pack.SetStagedHook(func() {
+		if err := os.WriteFile(victim, []byte(strings.Repeat("x", len(before))), 0o644); err != nil {
+			t.Error(err)
+		}
+	})()
+	out := filepath.Join(t.TempDir(), "p.tar.gz")
+	if _, err := pack.Build(src, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: out}); err != nil {
+		t.Fatalf("an edit after the check failed the build: %v", err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := pack.ReadArchive(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(a.Files["fixtures/a.json"]); got != before {
+		t.Fatalf("bundled fixtures/a.json = %q, want the checked %q", got, before)
+	}
+}
+
+// TestBuildFailsWhenTheConsumerCheckFails: the finished tarball is put
+// through CheckLoadable, and a failure there fails the build and removes
+// the tarball. (Here the check cannot even make its directory.)
+func TestBuildFailsWhenTheConsumerCheckFails(t *testing.T) {
+	src := sampleSource(t)
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer pack.SetBuildOutputHook(func(string) {
+		for _, v := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(v, filepath.Join(notADir, "tmp"))
+		}
+	})()
+	out := filepath.Join(t.TempDir(), "p.tar.gz")
+	if _, err := pack.Build(src, mustRef(t, "reg.example/team/api:1.0.0"), pack.BuildOptions{OutputPath: out}); err == nil {
+		t.Fatal("the build succeeded without its consumer check")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("the tarball was left behind (stat: %v)", err)
+	}
+}
+
+func readFileT(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

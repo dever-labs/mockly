@@ -149,7 +149,7 @@ func (s *Server) matchMock(data []byte) (config.TCPMock, bool) {
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
 		if m.State != nil {
-			if val, _ := s.store.Get(m.State.Key); val != m.State.Value {
+			if !engine.MatchState(m.State, s.store, m.Source) {
 				continue
 			}
 		}

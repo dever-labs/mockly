@@ -21,6 +21,16 @@ var rngMu sync.Mutex
 // BuildFuncMap returns the complete set of template functions available in
 // mock response bodies. Functions are safe for concurrent use.
 func BuildFuncMap() template.FuncMap {
+	return BuildFuncMapFor("")
+}
+
+// BuildFuncMapFor is BuildFuncMap for the templates of one source: "" for
+// the local config, a pack's reference for that pack's mocks. Every function
+// that reads or writes something that outlives a request — the state store,
+// the sequence counters, the JWT signing keys — works on that source's own
+// namespace, so a pack's templates share none of it with the local config's
+// or another pack's (see RequestContext.Namespace).
+func BuildFuncMapFor(ns string) template.FuncMap {
 	return template.FuncMap{
 		// ── time ────────────────────────────────────────────────────────────
 		"now":      func() string { return time.Now().UTC().Format(time.RFC3339) },
@@ -45,20 +55,26 @@ func BuildFuncMap() template.FuncMap {
 		"fake": fnFake, // fake "name|email|phone|company|city|country|zip|ip|ipv6|url|username|useragent|word|sentence"
 
 		// ── sequences ────────────────────────────────────────────────────────
-		"seq": fnSeq, // seq "counter_name" → 1, 2, 3, ...
+		"seq": func(name string) int64 { return fnSeq(ns, name) }, // seq "counter_name" → 1, 2, 3, ...
 
 		// ── text ─────────────────────────────────────────────────────────────
 		"lorem": fnLorem, // lorem N
 
 		// ── runtime state store ─────────────────────────────────────────────
-		"state":         fnStateGet,    // state "key" → stored value, or ""
-		"state_set":     fnStateSet,    // state_set "key" "value"
-		"state_set_ttl": fnStateSetTTL, // state_set_ttl "key" "value" TTL_SECONDS
+		"state":     func(key string) string { return fnStateGet(ns, key) },               // state "key" → stored value, or ""
+		"state_set": func(key, value string) string { return fnStateSet(ns, key, value) }, // state_set "key" "value"
+		"state_set_ttl": func(key, value string, ttlSeconds int) (string, error) { // state_set_ttl "key" "value" TTL_SECONDS
+			return fnStateSetTTL(ns, key, value, ttlSeconds)
+		},
 
 		// ── JWT / JWKS signing (OIDC presets) ───────────────────────────────
-		"dict":      fnDict,     // dict "k1" v1 "k2" v2 ... → map for jwt_sign
-		"jwt_sign":  fnJWTSign,  // jwt_sign (dict ...) "key-id" → signed RS256 JWT
-		"jwks_json": fnJWKSJSON, // jwks_json "key-id" [...] → JWKS JSON for the given key id(s)
+		"dict": fnDict, // dict "k1" v1 "k2" v2 ... → map for jwt_sign
+		"jwt_sign": func(claims map[string]interface{}, kid string, alg ...string) (string, error) { // jwt_sign (dict ...) "key-id" → signed RS256 JWT
+			return fnJWTSign(ns, claims, kid, alg...)
+		},
+		"jwks_json": func(kids ...string) (string, error) { // jwks_json "key-id" [...] → JWKS JSON for the given key id(s)
+			return fnJWKSJSON(ns, kids...)
+		},
 	}
 }
 
@@ -309,12 +325,17 @@ func fnFake(kind string) (string, error) {
 // Sequences
 // ---------------------------------------------------------------------------
 
-// seqCounters maps counter name → *atomic.Int64 for lock-free per-counter increments.
-var seqCounters sync.Map // map[string]*atomic.Int64
+// seqCounters maps namespace and counter name → *atomic.Int64 for lock-free
+// per-counter increments.
+var seqCounters sync.Map // map[nsKey]*atomic.Int64
+
+// nsKey is a name within the namespace of one source ("" is the local
+// config's; see BuildFuncMapFor).
+type nsKey struct{ ns, name string }
 
 // fnSeq returns the next value of a named monotonic counter (starts at 1).
-func fnSeq(name string) int64 {
-	v, _ := seqCounters.LoadOrStore(name, &atomic.Int64{})
+func fnSeq(ns, name string) int64 {
+	v, _ := seqCounters.LoadOrStore(nsKey{ns, name}, &atomic.Int64{})
 	return v.(*atomic.Int64).Add(1)
 }
 

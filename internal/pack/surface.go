@@ -157,19 +157,25 @@ func regexShapes(expr string) []pathShape {
 	return []pathShape{literalShape(segs[:len(segs)-1], true)} // the last one may go on
 }
 
-// chiShapes returns the shapes of a WebSocket mock path, which is a chi
-// routing pattern: "{name}" / "{name:regex}" match one segment and a final
-// "*" matches the rest. Anything else unusual counts as "any segment".
-func chiShapes(pattern string) []pathShape {
-	s := literalShape(strings.Split(pattern, "/"), false)
-	if last := len(s.segs) - 1; last > 0 && s.segs[last] == "*" {
-		s.segs, s.wild, s.open = s.segs[:last], s.wild[:last], true
+// wsShapes returns the shape of a WebSocket mock path, a routing pattern of
+// the chi router (see config.SimpleWebSocketPath). Only what can be stated
+// exactly is modelled: a plain segment matches itself, a bare "{name}" one
+// segment, a final "*" segment everything after it. From the first segment
+// that is anything else — a "{name:regex}" parameter, a "*" or braces inside
+// a segment — the shape is open: such a segment can match across "/", so
+// the pattern is taken to match everything under the segments before it.
+// (A pack may only use the exact kind; a local config may use any.)
+func wsShapes(pattern string) []pathShape {
+	if !strings.HasPrefix(pattern, "/") {
+		return nil // never served; config.Validate reports it
 	}
-	for i, seg := range s.segs {
-		s.wild[i] = strings.ContainsAny(seg, "{}*")
-	}
-	if s.segs[0] != "" {
-		return nil
+	s := pathShape{segs: []string{""}, wild: []bool{false}}
+	for _, seg := range config.SplitWebSocketPath(pattern) {
+		if !seg.Simple || seg.Rest {
+			s.open = true
+			break
+		}
+		s.segs, s.wild = append(s.segs, seg.Text), append(s.wild, seg.Param)
 	}
 	return []pathShape{s}
 }
@@ -286,12 +292,13 @@ func operationNamesOverlap(a, b string) bool {
 	return strings.HasPrefix(pa, pb) || strings.HasPrefix(pb, pa)
 }
 
-// claims lists the surfaces the mocks of one source claim, for the protocols
-// that route by path/method/operation. Ports and HTTP listeners are those of
-// the merged config (merged), which every source has been lined up with.
-func claims(p *config.ProtocolsConfig, merged *config.ProtocolsConfig, skip map[string]bool) []surfaceClaim {
+// claims lists the surfaces the mocks of one source claim on the shared
+// protocols' servers of the merged config (merged), whose ports and HTTP
+// listeners every source has been lined up with. include says which of the
+// source's protocols are served there.
+func claims(p *config.ProtocolsConfig, merged *config.ProtocolsConfig, include func(proto string) bool) []surfaceClaim {
 	var out []surfaceClaim
-	if h := p.HTTP; h != nil && h.Enabled && !skip["http"] {
+	if h := p.HTTP; h != nil && h.Enabled && include("http") {
 		ports := httpListenerPorts(merged.HTTP)
 		for _, mock := range h.Mocks {
 			port, ok := ports[mock.Listener]
@@ -302,26 +309,31 @@ func claims(p *config.ProtocolsConfig, merged *config.ProtocolsConfig, skip map[
 			out = append(out, pathClaim("http", port, mock.ID, r.PathPrefix, r.Path, r.PathRegex))
 		}
 	}
-	if c := p.CoAP; c != nil && c.Enabled && !skip["coap"] {
+	if c := p.CoAP; c != nil && c.Enabled && include("coap") {
 		for _, mock := range c.Mocks {
 			out = append(out, pathClaim("coap", merged.CoAP.Port, mock.ID, mock.PathPrefix, mock.Path, mock.PathRegex))
 		}
 	}
-	if ws := p.WebSocket; ws != nil && ws.Enabled && !skip["websocket"] {
+	if ws := p.WebSocket; ws != nil && ws.Enabled && include("websocket") {
 		for _, mock := range ws.Mocks {
-			out = append(out, surfaceClaim{proto: "websocket", port: merged.WebSocket.Port, id: mock.ID, what: mock.Path, shapes: chiShapes(mock.Path)})
+			out = append(out, surfaceClaim{proto: "websocket", port: merged.WebSocket.Port, id: mock.ID, what: mock.Path, shapes: wsShapes(mock.Path)})
 		}
 	}
-	if g := p.GRPC; g != nil && g.Enabled && !skip["grpc"] {
+	if g := p.GRPC; g != nil && g.Enabled && include("grpc") {
 		for _, svc := range g.Services {
 			for _, mock := range svc.Mocks {
-				if mock.Method != "" {
-					out = append(out, surfaceClaim{proto: "grpc", port: merged.GRPC.Port, id: mock.ID, what: mock.Method, method: mock.Method})
+				// A mock without a method answers nothing today; it is
+				// claimed as "*" all the same, so that it can never come
+				// to answer something unchecked. (A pack may not have one.)
+				method := mock.Method
+				if method == "" {
+					method = "*"
 				}
+				out = append(out, surfaceClaim{proto: "grpc", port: merged.GRPC.Port, id: mock.ID, what: method, method: method})
 			}
 		}
 	}
-	if gq := p.GraphQL; gq != nil && gq.Enabled && !skip["graphql"] {
+	if gq := p.GraphQL; gq != nil && gq.Enabled && include("graphql") {
 		for _, mock := range gq.Mocks {
 			what := strings.TrimSpace(mock.OperationType + " " + mock.OperationName)
 			if what == "" {
@@ -363,31 +375,27 @@ func conflictError(a, b surfaceClaim, aSource, bSource, example string) error {
 	if aSource != originLocal && bSource != originLocal {
 		packs = "one of the packs"
 	}
+	own := fmt.Sprintf("a port_offset (it then gets a %s server of its own)", a.proto)
+	if a.proto == "http" {
+		own = "a port_offset (it then gets a port of its own)"
+	}
 	var advice string
 	switch a.proto {
-	case "http":
-		advice = fmt.Sprintf("give %s a path_prefix (its mocks then answer only under that prefix) or a port_offset (it then gets a port of its own)", packs)
+	case "http", "websocket", "coap":
+		advice = fmt.Sprintf("give %s a path_prefix (its mocks then answer only under that prefix) or %s", packs, own)
 		if a.prefix != "" || b.prefix != "" {
-			advice = fmt.Sprintf("choose a path_prefix that no other source serves anything under, or give %s a port_offset (it then gets a port of its own)", packs)
+			advice = fmt.Sprintf("choose a path_prefix that no other source serves anything under, or give %s %s", packs, own)
 		}
-	case "websocket", "coap":
-		advice = fmt.Sprintf("give %s a path_prefix (its mocks then answer only under that prefix)", packs)
-		if a.prefix != "" || b.prefix != "" {
-			advice = "choose a path_prefix that no other source serves anything under"
-		}
+	default:
+		advice = fmt.Sprintf("give %s %s", packs, own)
 	}
 	for _, c := range []surfaceClaim{a, b} {
-		if c.unbound && advice != "" {
+		if c.unbound {
 			advice = fmt.Sprintf("%q is a regex or match-all, which answers paths the other source may rely on; ", c.what) + advice
 			break
 		}
 	}
-	override := "give the two mocks the same id so that one replaces the other (the local config's wins, else the later pack's)"
-	if advice != "" {
-		advice += ", or " + override
-	} else {
-		advice = override + " — a pack's " + a.proto + " " + kind + "s cannot be remapped"
-	}
+	advice += ", or give the two mocks the same id so that one replaces the other (the local config's wins, else the later pack's)"
 	return fmt.Errorf("pack: %s conflict on port %d: %s. Two sources may not answer the same requests: %s",
 		a.proto, a.port, msg, advice)
 }

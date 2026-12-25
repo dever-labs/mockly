@@ -39,27 +39,31 @@ func getStore() *state.Store {
 	return sharedStore.Load()
 }
 
+// The functions below take the namespace of the template's source first (""
+// for the local config, a pack's reference for a pack's mocks): each source
+// has a state store of its own, see state.Store.Namespace.
+
 // fnStateGet returns the value stored under key, or "" if absent/expired.
-func fnStateGet(key string) string {
-	v, _ := getStore().Get(key)
+func fnStateGet(ns, key string) string {
+	v, _ := getStore().Namespace(ns).Get(key)
 	return v
 }
 
 // fnStateSet writes value under key with no expiry and returns "" (empty
 // string), so it can be used in a template purely for its side effect, e.g.
 // {{- state_set "login:nonce" .query.nonce -}}.
-func fnStateSet(key, value string) string {
-	getStore().Set(key, value)
+func fnStateSet(ns, key, value string) string {
+	getStore().Namespace(ns).Set(key, value)
 	return ""
 }
 
 // fnStateSetTTL writes value under key, expiring after ttlSeconds — e.g. for
 // short-lived values such as an OAuth2 authorization code's associated
 // nonce, which only needs to survive until the matching /token exchange.
-func fnStateSetTTL(key, value string, ttlSeconds int) (string, error) {
+func fnStateSetTTL(ns, key, value string, ttlSeconds int) (string, error) {
 	if ttlSeconds <= 0 {
 		return "", fmt.Errorf("state_set_ttl: ttlSeconds must be > 0, got %d", ttlSeconds)
 	}
-	getStore().SetTTL(key, value, time.Duration(ttlSeconds)*time.Second)
+	getStore().Namespace(ns).SetTTL(key, value, time.Duration(ttlSeconds)*time.Second)
 	return "", nil
 }

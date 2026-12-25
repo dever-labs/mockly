@@ -1,8 +1,6 @@
 package pack
 
 import (
-	"encoding/json"
-	"fmt"
 	"sort"
 	"time"
 )
@@ -76,39 +74,6 @@ func (ix *Index) normalize() error {
 	}
 	ix.Latest = latest
 	return nil
-}
-
-func parseIndex(data []byte) (*Index, error) {
-	var ix Index
-	if err := json.Unmarshal(data, &ix); err != nil {
-		return nil, fmt.Errorf("pack: parsing %s: %w", IndexFileName, err)
-	}
-	if ix.SchemaVersion != SchemaVersion {
-		return nil, fmt.Errorf("pack: %s has unsupported schema_version %d (expected %d)", IndexFileName, ix.SchemaVersion, SchemaVersion)
-	}
-	return &ix, nil
-}
-
-func parseInfo(data []byte) (*Info, error) {
-	var in Info
-	if err := json.Unmarshal(data, &in); err != nil {
-		return nil, fmt.Errorf("pack: parsing %s: %w", infoFileName, err)
-	}
-	if in.SchemaVersion != SchemaVersion {
-		return nil, fmt.Errorf("pack: %s has unsupported schema_version %d (expected %d)", infoFileName, in.SchemaVersion, SchemaVersion)
-	}
-	return &in, nil
-}
-
-func parseManifest(data []byte) (*Manifest, error) {
-	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("pack: parsing %s: %w", manifestFileName, err)
-	}
-	if m.SchemaVersion != SchemaVersion {
-		return nil, fmt.Errorf("pack: %s has unsupported schema_version %d (expected %d)", manifestFileName, m.SchemaVersion, SchemaVersion)
-	}
-	return &m, nil
 }
 
 // MergeIndex combines a registry's own index with an upstream one (a

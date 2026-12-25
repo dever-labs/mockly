@@ -374,8 +374,8 @@ func TestLayoutPublishLeavesACompleteReadableVersionDir(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if strings.Join(names, " ") != "1.0.0 index.json" {
-		t.Fatalf("pack dir holds %v, want just the version and the index (no temp leftovers)", names)
+	if strings.Join(names, " ") != ".publish.lock 1.0.0 index.json" {
+		t.Fatalf("pack dir holds %v, want just the version, the index and the write lock (no temp leftovers)", names)
 	}
 	// A static file server running as another user must be able to read it.
 	if fi, _ := os.Stat(filepath.Join(dir, "1.0.0")); fi.Mode().Perm() != 0o755 {
@@ -728,10 +728,11 @@ func TestLayoutImportIsAsStrictAsPublish(t *testing.T) {
 		if ix := readIndex(t, l, "team/api"); ix.Latest != ref.Tag {
 			t.Fatalf("index not repaired: %+v", ix)
 		}
-		// Nothing is left behind next to the version directory.
+		// Nothing is left behind next to the version directory (but the
+		// pack's lock file, which stays).
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), ".") {
+			if strings.HasPrefix(e.Name(), ".") && e.Name() != pack.PackLockName {
 				t.Errorf("leftover temp entry %s", e.Name())
 			}
 		}

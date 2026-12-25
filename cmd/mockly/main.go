@@ -34,9 +34,23 @@ type usageError struct {
 func (e *usageError) Error() string { return e.err.Error() }
 func (e *usageError) Unwrap() error { return e.err }
 
+// asUsageError marks err as a mistake in how cmd was invoked. It is for the
+// mistakes a command only finds in its RunE — flags that must (or must not)
+// be given together, a flag or argument value our own code rejects — which
+// cobra's flag and argument checks never see.
+func asUsageError(cmd *cobra.Command, err error) error {
+	return &usageError{cmd: cmd, err: err}
+}
+
+// usageErrorf is asUsageError(cmd, fmt.Errorf(format, a...)).
+func usageErrorf(cmd *cobra.Command, format string, a ...any) error {
+	return asUsageError(cmd, fmt.Errorf(format, a...))
+}
+
 // run executes the CLI and returns its exit code. A failing command prints
 // its error exactly once, as "Error: ...", to stderr; the usage text follows
-// only for a usageError. (Cobra's own printing — the error, then the full
+// only for a usageError, and a pointer at --help for a command that does not
+// exist (there is no command whose usage to print). (Cobra's own printing — the error, then the full
 // usage, for every failure — is switched off: it buried the message of an
 // ordinary failure, such as a pack conflict, under a screen of flags, and
 // main then printed the error a second time.)
@@ -52,6 +66,9 @@ func run(args []string, stderr io.Writer) int {
 	var usage *usageError
 	if errors.As(err, &usage) {
 		fmt.Fprintf(stderr, "\n%s", usage.cmd.UsageString())
+	} else if _, _, findErr := root.Find(args); findErr != nil {
+		// No command was run: args name one that does not exist.
+		fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", root.CommandPath())
 	}
 	var coded *exitCodeError
 	if errors.As(err, &coded) {

@@ -173,7 +173,7 @@ func TestSubscription_NextMessagesThenComplete(t *testing.T) {
 	// management API's stream-close path, however, does notify the
 	// client with a "complete" message, since the client didn't ask for
 	// it.
-	if n, err := srv.CloseStream("", "order-updates-sub", ""); err != nil || n != 1 {
+	if n, err := srv.CloseStream("", "", "order-updates-sub", ""); err != nil || n != 1 {
 		t.Fatalf("CloseStream() = (%d, %v), want (1, nil)", n, err)
 	}
 	msg3 := readWSMessage(t, conn)
@@ -363,7 +363,7 @@ func TestSubscription_NaturalCompletionReleasesContext(t *testing.T) {
 		// "complete" would, scoped to this round's own mock id so it
 		// can't race with the previous round's not-yet-unregistered
 		// connection.
-		if n, err := srv.CloseStream("", mockID, ""); err != nil || n != 1 {
+		if n, err := srv.CloseStream("", "", mockID, ""); err != nil || n != 1 {
 			t.Fatalf("round %d: CloseStream() = (%d, %v), want (1, nil)", i, n, err)
 		}
 		if done := readWSMessage(t, conn); done.Type != "complete" {
@@ -428,7 +428,7 @@ func TestSubscription_PushStreamDeliversAdHocEvent(t *testing.T) {
 	// The configured stream is exhausted, but the subscription stays open;
 	// an ad-hoc push (as the management API would issue) should be
 	// delivered as an extra "next" message, on top of what was configured.
-	if n, err := srv.PushStream("", "push-sub", `{"data":{"n":2}}`); err != nil || n != 1 {
+	if n, err := srv.PushStream("", "", "push-sub", `{"data":{"n":2}}`); err != nil || n != 1 {
 		t.Fatalf("PushStream() = (%d, %v), want (1, nil)", n, err)
 	}
 	msg := readWSMessage(t, conn)
@@ -454,7 +454,7 @@ func TestSubscription_PushStreamRejectsInvalidJSON(t *testing.T) {
 		t.Fatalf("configured event: type = %q, want next", msg.Type)
 	}
 
-	if _, err := srv.PushStream("", "push-bad", "not json"); err == nil {
+	if _, err := srv.PushStream("", "", "push-bad", "not json"); err == nil {
 		t.Error("PushStream() with invalid JSON, want error")
 	}
 }
@@ -471,7 +471,7 @@ func TestSubscription_CloseStreamWithErrorSendsErrorMessage(t *testing.T) {
 		t.Fatalf("configured event: type = %q, want next", msg.Type)
 	}
 
-	if n, err := srv.CloseStream("", "close-err-sub", "upstream disconnected"); err != nil || n != 1 {
+	if n, err := srv.CloseStream("", "", "close-err-sub", "upstream disconnected"); err != nil || n != 1 {
 		t.Fatalf("CloseStream() = (%d, %v), want (1, nil)", n, err)
 	}
 	msg := readWSMessage(t, conn)

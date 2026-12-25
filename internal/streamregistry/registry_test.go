@@ -41,7 +41,7 @@ func TestRegistry_PushByConnectionID(t *testing.T) {
 	c, pushed, _ := newTestConn("c1", "http", "m1")
 	defer r.Register(c)()
 
-	sent, err := r.Push("c1", "", `{"n":1}`)
+	sent, err := r.Push("c1", "", "", `{"n":1}`)
 	if err != nil || sent != 1 {
 		t.Fatalf("Push() = (%d, %v), want (1, nil)", sent, err)
 	}
@@ -59,7 +59,7 @@ func TestRegistry_PushByMockID_FansOutToAllMatching(t *testing.T) {
 	defer r.Register(c2)()
 	defer r.Register(c3)()
 
-	sent, err := r.Push("", "shared-mock", `{"n":1}`)
+	sent, err := r.Push("", "", "shared-mock", `{"n":1}`)
 	if err != nil || sent != 2 {
 		t.Fatalf("Push() = (%d, %v), want (2, nil)", sent, err)
 	}
@@ -73,10 +73,10 @@ func TestRegistry_PushByMockID_FansOutToAllMatching(t *testing.T) {
 
 func TestRegistry_PushUnknownTarget(t *testing.T) {
 	r := New()
-	if _, err := r.Push("missing", "", "x"); err == nil {
+	if _, err := r.Push("missing", "", "", "x"); err == nil {
 		t.Error("Push() to unknown connection id, want error")
 	}
-	if _, err := r.Push("", "missing", "x"); err == nil {
+	if _, err := r.Push("", "", "missing", "x"); err == nil {
 		t.Error("Push() to unknown mock id, want error")
 	}
 }
@@ -94,7 +94,7 @@ func TestRegistry_PushPartialFailureReturnsFirstError(t *testing.T) {
 	}
 	defer r.Register(failConn)()
 
-	sent, err := r.Push("", "m", "x")
+	sent, err := r.Push("", "", "m", "x")
 	if sent != 1 {
 		t.Errorf("sent = %d, want 1 (the one that succeeded)", sent)
 	}
@@ -111,7 +111,7 @@ func TestRegistry_CloseConnByID(t *testing.T) {
 	c, _, closed := newTestConn("c1", "grpc", "m1")
 	defer r.Register(c)()
 
-	n, err := r.CloseConn("c1", "", "boom")
+	n, err := r.CloseConn("c1", "", "", "boom")
 	if err != nil || n != 1 {
 		t.Fatalf("CloseConn() = (%d, %v), want (1, nil)", n, err)
 	}
@@ -127,7 +127,7 @@ func TestRegistry_CloseConnByMockFansOut(t *testing.T) {
 	defer r.Register(c1)()
 	defer r.Register(c2)()
 
-	n, err := r.CloseConn("", "m", "")
+	n, err := r.CloseConn("", "", "m", "")
 	if err != nil || n != 2 {
 		t.Fatalf("CloseConn() = (%d, %v), want (2, nil)", n, err)
 	}

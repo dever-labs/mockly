@@ -249,7 +249,7 @@ func (s *Server) serveServerStream(stream grpc.ServerStream, mock config.GRPCMoc
 		return nil
 	}
 
-	pushCh, closeCh, unregister := s.registerStream(mock.ID)
+	pushCh, closeCh, unregister := s.registerStream(mock.Source, mock.ID)
 	defer unregister()
 
 	idx := 0
@@ -347,7 +347,7 @@ func (s *Server) serveBidiStream(stream grpc.ServerStream, mock config.GRPCMock,
 		return nil
 	}
 
-	pushCh, closeCh, unregister := s.registerStream(mock.ID)
+	pushCh, closeCh, unregister := s.registerStream(mock.Source, mock.ID)
 	defer unregister()
 
 	type recvResult struct {
@@ -433,12 +433,12 @@ func (s *Server) serveBidiStream(stream grpc.ServerStream, mock config.GRPCMock,
 // registerStream registers a new streamregistry.Connection for mockID,
 // returning channels fed by the registry's Push/Close closures and an
 // unregister func the caller must defer.
-func (s *Server) registerStream(mockID string) (pushCh chan string, closeCh chan string, unregister func()) {
+func (s *Server) registerStream(source, mockID string) (pushCh chan string, closeCh chan string, unregister func()) {
 	pushCh = make(chan string, 16)
 	closeCh = make(chan string, 1)
 	connID := fmt.Sprintf("grpc-%p", pushCh)
 	unregister = s.streams.Register(&streamregistry.Connection{
-		Info: streamregistry.Info{ID: connID, Protocol: "grpc", MockID: mockID, StartedAt: time.Now()},
+		Info: streamregistry.Info{ID: connID, Protocol: "grpc", MockID: mockID, Source: source, StartedAt: time.Now()},
 		Push: func(data string) error {
 			select {
 			case pushCh <- data:
@@ -470,20 +470,20 @@ func (s *Server) ListStreams() []streamregistry.Info {
 // configured GRPCStreamMessage.Response values are marshalled) — it is not
 // templated. Only calls made with GRPCMock.keep_open: true can be
 // targeted; others return on their own once Stream is sent.
-func (s *Server) PushStream(connID, mockID, data string) (int, error) {
+func (s *Server) PushStream(connID, source, mockID, data string) (int, error) {
 	trimmed := strings.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
 		return 0, fmt.Errorf("data must be a JSON object: %q", data)
 	}
-	return s.streams.Push(connID, mockID, data)
+	return s.streams.Push(connID, source, mockID, data)
 }
 
 // CloseStream ends either one specific streaming call (connID) or every
 // currently open call serving mockID. If errMsg is non-empty the call ends
 // with a codes.Aborted status carrying errMsg; otherwise it ends with
 // codes.OK.
-func (s *Server) CloseStream(connID, mockID, errMsg string) (int, error) {
-	return s.streams.CloseConn(connID, mockID, errMsg)
+func (s *Server) CloseStream(connID, source, mockID, errMsg string) (int, error) {
+	return s.streams.CloseConn(connID, source, mockID, errMsg)
 }
 
 

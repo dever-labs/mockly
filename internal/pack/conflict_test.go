@@ -103,45 +103,43 @@ func TestCheckConflictsGraphQLSinglePath(t *testing.T) {
 		t.Errorf("prefixed vs earlier pack: err = %v", err)
 	}
 	// Two sources that simply use different paths.
-	if err := pack.CheckConflicts(gql("/graphql"), one("", gql("/gql"))); err == nil || !strings.Contains(err.Error(), "single GraphQL endpoint") {
+	if err := pack.CheckConflicts(gql("/graphql"), one("", gql("/gql"))); err == nil || !strings.Contains(err.Error(), "single endpoint") || !strings.Contains(err.Error(), "port_offset") {
 		t.Errorf("different paths: err = %v", err)
 	}
 }
 
-// TestPortMismatchAdviceIsSomethingThatWorks is the regression test for the
-// "use port_offset to line the ports up" advice, which is impossible to
-// follow when the pack's port is the higher one: offsets can't be negative.
-func TestPortMismatchAdviceIsSomethingThatWorks(t *testing.T) {
+// TestCheckConflictsExclusiveProtocols: for a protocol whose matching is not
+// modelled, one server serves one source. The pre-check already refuses two
+// sources on one port — before anything is downloaded — and lets the same
+// protocol through on different ports, where each source gets its own server.
+func TestCheckConflictsExclusiveProtocols(t *testing.T) {
 	redis := func(port int) pack.Footprint { return pack.Footprint{"redis": {{Port: port}}} }
 
-	// The pack is below the local port: an offset on the pack does it, and
-	// the message gives the number (on top of any offset it already has).
-	err := pack.CheckConflicts(redis(6400), []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6379), PortOffset: 1}})
-	if err == nil || !strings.Contains(err.Error(), "set port_offset: 21 on h/a:1") {
-		t.Errorf("pack below local: err = %v, want the offset that lines them up", err)
+	err := pack.CheckConflicts(redis(6379), []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6379)}})
+	for _, want := range []string{"redis conflict on port 6379", "local config", "h/a:1", "one source only", "port_offset", "HTTP, WebSocket, gRPC, GraphQL and CoAP"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("local + pack on one port: err = %v, want it to mention %q", err, want)
+		}
 	}
-	// The pack is above the local port: no offset can bring it down.
-	err = pack.CheckConflicts(redis(6379), []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6400)}})
-	if err == nil || !strings.Contains(err.Error(), "cannot move a pack's ports down") || !strings.Contains(err.Error(), "protocols.redis.port in the local config to 6400") ||
-		strings.Contains(err.Error(), "set port_offset") {
-		t.Errorf("pack above local: err = %v, want advice to move the local port", err)
+	err = pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6379)}, {Ref: "h/b:1", Footprint: redis(6378), PortOffset: 1}})
+	if err == nil || !strings.Contains(err.Error(), "h/a:1") || !strings.Contains(err.Error(), "h/b:1") {
+		t.Fatalf("two packs on one port: err = %v", err)
 	}
-	// Two packs, the later one above: raise the earlier pack instead.
-	err = pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6379)}, {Ref: "h/b:1", Footprint: redis(6400)}})
-	if err == nil || !strings.Contains(err.Error(), "raise the port_offset of h/a:1 by 21") {
-		t.Errorf("later pack above earlier: err = %v, want advice to offset the earlier pack", err)
+	// Following the advice works: another port, another server.
+	if err := pack.CheckConflicts(redis(6379), []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6379), PortOffset: 1}, {Ref: "h/b:1", Footprint: redis(6379), PortOffset: 2}}); err != nil {
+		t.Fatalf("each source on its own port: %v", err)
 	}
-
-	// The merge words it the same way.
-	local := cfgYAML(t, "protocols:\n  redis:\n    enabled: true\n    port: 6379\n")
-	p := packCfg(t, "a", "protocols:\n  redis:\n    enabled: true\n    port: 6400\n")
-	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err == nil || !strings.Contains(err.Error(), "protocols.redis.port in the local config to 6400") {
-		t.Errorf("merge, pack above local: err = %v", err)
+	// A protocol the pre-check has never heard of is exclusive too.
+	novel := pack.Footprint{"quic-thing": {{Port: 9}}}
+	if err := pack.CheckConflicts(novel, []pack.PackFootprint{{Ref: "h/a:1", Footprint: novel}}); err == nil {
+		t.Fatal("an unknown protocol was shared between two sources")
 	}
-	local = cfgYAML(t, "protocols:\n  redis:\n    enabled: true\n    port: 6400\n")
-	p = packCfg(t, "a", "protocols:\n  redis:\n    enabled: true\n    port: 6379\n")
-	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err == nil || !strings.Contains(err.Error(), "set port_offset: 21 on reg.example/team/a:1.0.0") {
-		t.Errorf("merge, pack below local: err = %v", err)
+	// The five modelled protocols share a port.
+	for _, proto := range pack.SharedProtocols() {
+		fp := pack.Footprint{proto: {{Port: 7000}}}
+		if err := pack.CheckConflicts(fp, []pack.PackFootprint{{Ref: "h/a:1", Footprint: fp}}); err != nil {
+			t.Errorf("%s shared: %v", proto, err)
+		}
 	}
 }
 
@@ -151,5 +149,51 @@ func TestCheckConflictsPortOffsetOverflow(t *testing.T) {
 	err := pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/a:1", PortOffset: 600, Footprint: pack.Footprint{"http": {{Port: 8080}, {Port: 65000}}}}})
 	if err == nil || !strings.Contains(err.Error(), "h/a:1") || !strings.Contains(err.Error(), "http port 65000 to 65600") || !strings.Contains(err.Error(), "port_offset 600") {
 		t.Fatalf("err = %v, want the overflowing port named", err)
+	}
+}
+
+// TestCheckConflictsPassivePortRange: port_offset moves the FTP passive range
+// along with the FTP port, which the pre-check could not see — an offset that
+// pushes the range off the end of the port space was only reported after the
+// pack had been downloaded.
+func TestCheckConflictsPassivePortRange(t *testing.T) {
+	ftp := pack.Footprint{"ftp": {{Port: 2121, PassivePorts: &pack.PortRange{From: 50000, To: 50999}}}}
+
+	err := pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp, PortOffset: 15536}})
+	if err == nil {
+		t.Fatal("an offset moving the passive range past port 65535 was accepted")
+	}
+	for _, want := range []string{"h/f:1", "ftp passive port range", "50000", "65536", "port_offset 15536"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to mention %q", err, want)
+		}
+	}
+	if err := pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp, PortOffset: 15535}}); err != nil {
+		t.Errorf("an offset moving the range to start at 65535: %v", err)
+	}
+
+	// The FTP server takes the first free port of its range for each data
+	// connection, so a server inside the range is not a bind conflict: the
+	// default gRPC port lies in the default passive range.
+	grpc := pack.Footprint{"grpc": {{Port: 50051}}}
+	both := pack.Footprint{"grpc": grpc["grpc"], "ftp": ftp["ftp"]}
+	for name, tc := range map[string]struct {
+		local pack.Footprint
+		packs []pack.PackFootprint
+	}{
+		"in one config":            {both, []pack.PackFootprint{{Ref: "h/a:1", Footprint: both, PortOffset: 10}}},
+		"pack server in local's":   {ftp, []pack.PackFootprint{{Ref: "h/g:1", Footprint: grpc}}},
+		"local server in a pack's": {grpc, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp}}},
+		"two packs' ranges":        {pack.Footprint{}, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp}, {Ref: "h/f:2", Footprint: ftp, PortOffset: 1}}},
+	} {
+		if err := pack.CheckConflicts(tc.local, tc.packs); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// A footprint's GraphQL endpoint with an empty path is at the default.
+	gq := func(paths ...string) pack.Footprint { return pack.Footprint{"graphql": {{Port: 8081, Paths: paths}}} }
+	if err := pack.CheckConflicts(gq("/graphql"), []pack.PackFootprint{{Ref: "h/q:1", Footprint: gq("")}, {Ref: "h/q:2", Footprint: gq()}}); err != nil {
+		t.Errorf("default GraphQL path written three ways: %v", err)
 	}
 }

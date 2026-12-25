@@ -37,11 +37,27 @@ func CheckPathPrefix(prefix string) error {
 	return nil
 }
 
-// DisplayPath renders where an HTTP mock answers, for listings and messages:
-// its path pattern (or "re:<path_regex>"), under its PathPrefix if it has
-// one. A pattern that is a regex or match-all is shown next to the prefix
-// rather than glued to it, since it is matched against what follows the
-// prefix: "/pay + re:^/status$", "/pay/*".
+// DisplayPath renders where an HTTP mock answers, for listings and messages.
+// It is the one place that does: the management API serves it as a mock's
+// "effective_path" and the UI shows that, rather than each of them putting
+// prefix and pattern together their own way.
+//
+// What is shown follows what engine.MatchRequestPath does with the mock's
+// path fields, so that it never suggests a path the mock does not answer:
+//
+//   - without a PathPrefix it is the path pattern as written, "re:<regex>"
+//     for a path_regex, and "*" for an empty pattern (which, like "*",
+//     matches every path);
+//   - under a PathPrefix, the pattern is matched against what follows the
+//     prefix, which always starts with "/". A pattern that starts with "/"
+//     is therefore shown glued to the prefix ("/pay" + "/users/{id}" is
+//     "/pay/users/{id}", "/pay" + "/x/*" is "/pay/x/*"), "/" alone as the
+//     prefix itself ("/pay"; the mock answers "/pay" and "/pay/"), and a
+//     match-all ("" or "*") as "/pay/*", never "/pay*": "/payments" is
+//     outside the prefix;
+//   - anything else under a prefix — a regex, or a pattern without a leading
+//     "/" — is shown next to the prefix rather than glued to it, since gluing
+//     would read as a different path: "/pay + re:^/status$".
 func (r HTTPRequest) DisplayPath() string {
 	return displayPath(r.PathPrefix, r.Path, r.PathRegex)
 }
@@ -53,17 +69,21 @@ func (m CoAPMock) DisplayPath() string {
 
 func displayPath(prefix, pattern, regex string) string {
 	if regex != "" {
+		// path_regex takes priority over path, as in MatchRequestPath.
 		pattern = "re:" + regex
 	}
+	matchAll := pattern == "" || pattern == "*"
 	switch {
+	case prefix == "" && matchAll:
+		return "*"
 	case prefix == "":
 		return pattern
-	case pattern == "" || pattern == "*":
+	case matchAll:
 		return prefix + "/*"
-	case strings.HasPrefix(pattern, "re:"):
-		return prefix + " + " + pattern
 	case pattern == "/":
 		return prefix
+	case strings.HasPrefix(pattern, "/"):
+		return prefix + pattern
 	}
-	return prefix + pattern
+	return prefix + " + " + pattern
 }

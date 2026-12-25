@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -19,10 +20,11 @@ import (
 //   - it is read with config.LoadSandboxed: "${VAR}" never sees the user's
 //     environment, and includes stay inside the pack;
 //   - every file it references (openapi/asyncapi/proto specs, TLS
-//     cert/key) must be a relative path to a file bundled in the pack —
-//     never an absolute path or one that climbs out of it — and is rebased
-//     onto the pack's cache directory (HTTP body files are already confined
-//     to the pack by the loader);
+//     cert/key) must be a file bundled in the pack, named relative to the
+//     entrypoint's directory — never an absolute path, one that climbs out
+//     of the pack, or one through a symlink (see packFile; HTTP body files
+//     are already confined to the directory of the file naming them by the
+//     loader);
 //   - settings that write to the user's disk are dropped: HTTP record mode
 //     and a NATS JetStream store_dir;
 //   - a pack can't declare packs: of its own (no transitive packs);
@@ -46,15 +48,19 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 	}
 
 	var warnings []string
-	if h := cfg.Protocols.HTTP; h != nil && h.Record != nil && h.Record.Enabled {
-		h.Record = nil
-		warnings = append(warnings, fmt.Sprintf("pack %s: ignoring http.record (a pack can't enable record mode)", label))
+	if h := cfg.Protocols.HTTP; h != nil && h.Record != nil {
+		if h.Record.Enabled {
+			warnings = append(warnings, fmt.Sprintf("pack %s: ignoring http.record (a pack can't enable record mode)", label))
+		}
+		h.Record = nil // also when disabled: nothing of it is a pack's to set
 	}
 	if n := cfg.Protocols.NATS; n != nil && n.JetStream != nil && n.JetStream.StoreDir != "" {
 		n.JetStream.StoreDir = ""
 		warnings = append(warnings, fmt.Sprintf("pack %s: ignoring nats.jetstream.store_dir (pack JetStream storage is ephemeral)", label))
 	}
 
+	// Every file reference is relative to the entrypoint's directory, as it
+	// is for the same config run with `mockly start -c` (see packFile).
 	var refErr error
 	visitStrings(reflect.ValueOf(&cfg.Protocols).Elem(), func(field string, s *string) {
 		if refErr != nil || *s == "" {
@@ -62,12 +68,13 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		}
 		switch field {
 		case "OpenAPI", "AsyncAPI", "Proto":
-			// Must be bundled; configgen resolves it against the pack dir.
-			if !validPackPath(*s) {
-				refErr = fmt.Errorf("pack %s: %q must be a relative path inside the pack", label, *s)
+			// Left as written: configgen resolves it against the same
+			// directory packFile does.
+			if _, err := packFile(p, *s); err != nil {
+				refErr = fmt.Errorf("pack %s: %s: %w", label, strings.ToLower(field), err)
 			}
 		case "CertFile", "KeyFile":
-			abs, err := bundledFile(p, *s)
+			abs, err := packFile(p, *s)
 			if err != nil {
 				refErr = fmt.Errorf("pack %s: tls %s: %w", label, field, err)
 				return
@@ -79,7 +86,7 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		return nil, nil, refErr
 	}
 
-	genWarnings, err := configgen.Resolve(cfg, p.Dir)
+	genWarnings, err := configgen.Resolve(cfg, filepath.Dir(p.EntrypointPath()))
 	for _, w := range genWarnings {
 		warnings = append(warnings, fmt.Sprintf("pack %s: %s", label, w))
 	}
@@ -106,38 +113,58 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 		}
 		return nil, nil, errors.New(msg)
 	}
+	if err := checkPackRules(cfg, label); err != nil {
+		return nil, nil, err
+	}
 	return cfg, warnings, nil
 }
 
-// checkFootprint requires the footprint a pack's manifest declares to be the
-// footprint of the config the pack really contains (computed by the function
-// Build uses, on the config as a consumer loads it). The conflict pre-check
-// runs on the manifest's footprint before anything is downloaded; a manifest
-// that understates it would defer a port clash to a bind error at startup, or
-// slip a protocol past the check altogether.
-func checkFootprint(m *Manifest, cfg *config.Config, label string) error {
+// checkFootprint requires a pack's manifest to declare everything the config
+// the pack really contains binds. The conflict pre-check runs on the
+// manifest's footprint before anything is downloaded; a manifest that
+// understates it would defer a port clash to a bind error at startup, or slip
+// a protocol past the check altogether. See compareFootprints for exactly
+// what is compared — not the output of ComputeFootprint as a whole, so that a
+// pack is not tied to the version of Mockly that built it.
+//
+// A manifest that declares more than the config binds is accepted, with a
+// warning: the pre-check then only reserves too much for the pack.
+func checkFootprint(m *Manifest, cfg *config.Config, label string) (warnings []string, err error) {
 	actual := ComputeFootprint(cfg)
-	if sameFootprint(m.Footprint, actual) {
-		return nil
+	missing, extra := compareFootprints(m.Footprint, actual)
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("pack %s: its manifest.json does not declare everything its mock config binds: %s (declared %s, actual %s); "+
+			"the port pre-check relies on the manifest, so the pack is refused — it was not built by `mockly pack`, or was altered afterwards",
+			label, strings.Join(missing, "; "), footprintString(m.Footprint), footprintString(actual))
 	}
-	return fmt.Errorf("pack %s: its manifest.json declares a footprint that is not the one its mock config has (declared %s, actual %s); "+
-		"the port pre-check relies on the manifest, so the pack is refused — it was not built by this version's `mockly pack`, or was altered afterwards",
-		label, footprintString(m.Footprint), footprintString(actual))
+	if len(extra) > 0 {
+		warnings = append(warnings, fmt.Sprintf("pack %s: its manifest.json declares %s, which its mock config does not bind; the port pre-check reserves it for the pack all the same",
+			label, strings.Join(extra, "; ")))
+	}
+	return warnings, nil
 }
 
-// footprintString renders a footprint compactly, for error messages.
+// footprintString renders what a footprint binds compactly, for error
+// messages.
 func footprintString(fp Footprint) string {
 	var parts []string
 	for _, protocol := range sortedProtocols(fp) {
-		var ports []string
-		for _, ep := range fp[protocol] {
-			s := fmt.Sprint(ep.Port)
-			if n := len(ep.Paths) + len(ep.Services); n > 0 {
-				s += fmt.Sprintf(" (%d path(s))", n)
-			}
-			ports = append(ports, s)
+		b := bindingsOf(protocol, fp[protocol])
+		if len(b.ports) == 0 {
+			continue
 		}
-		parts = append(parts, protocol+" on "+strings.Join(ports, ", "))
+		ports := make([]string, len(b.ports))
+		for i, port := range b.ports {
+			ports[i] = fmt.Sprint(port)
+			if path, ok := b.graphQLPaths[port]; ok {
+				ports[i] += " at " + path
+			}
+		}
+		s := protocol + " on " + strings.Join(ports, ", ")
+		for _, r := range b.passive {
+			s += fmt.Sprintf(" (passive ports %d-%d)", r.From, r.To)
+		}
+		parts = append(parts, s)
 	}
 	if len(parts) == 0 {
 		return "nothing"
@@ -155,7 +182,8 @@ func footprintString(fp Footprint) string {
 // immutable and a pack nobody can load burns its tag.
 //
 // The returned warnings are LoadPackConfig's (settings a consumer's Mockly
-// will ignore).
+// will ignore) and checkFootprint's (a manifest declaring more than the pack
+// binds).
 func CheckLoadable(tarballPath string) (warnings []string, err error) {
 	tmp, err := os.MkdirTemp("", "mockly-pack-check-")
 	if err != nil {
@@ -170,7 +198,9 @@ func CheckLoadable(tarballPath string) (warnings []string, err error) {
 	label := info.Manifest.Name + ":" + info.Manifest.Tag
 	cfg, warnings, err := LoadPackConfig(&CachedPack{Dir: dir, Manifest: info.Manifest}, label)
 	if err == nil {
-		err = checkFootprint(info.Manifest, cfg, label)
+		var fw []string
+		fw, err = checkFootprint(info.Manifest, cfg, label)
+		warnings = append(warnings, fw...)
 	}
 	if err != nil {
 		return nil, notLoadableError(err)
@@ -185,16 +215,45 @@ func notLoadableError(err error) error {
 		"and \"${VAR}\" is only filled from the config's own vars: map or a \"${VAR:-default}\" — never from the environment)", err, PackFileName)
 }
 
-// bundledFile resolves a pack-relative file reference to an absolute path,
-// requiring it to exist inside the pack. A TLS cert/key that doesn't exist
-// would otherwise be generated and written there — into the immutable cache.
-func bundledFile(p *CachedPack, rel string) (string, error) {
-	if !validPackPath(rel) {
-		return "", fmt.Errorf("%q must be a relative path inside the pack", rel)
+// packFile resolves a file a pack's config references (an openapi/asyncapi/
+// proto spec, a TLS cert/key) to the absolute path of a file bundled in the
+// pack.
+//
+// The reference is relative to the directory of the pack's entrypoint — what
+// the config loader does for a local config's spec references and HTTP body
+// files, so a config means the same in a pack as under `mockly start -c`,
+// wherever in the pack it lives. (A local config's TLS paths are relative to
+// the working directory instead, which means nothing for a pack: they follow
+// the same rule here.) It may use ".." to reach a file elsewhere in the pack,
+// but must stay inside the pack root: an absolute path, one that climbs out
+// of the pack, or one that passes through a symlink is refused.
+//
+// The file must exist. A TLS cert/key that doesn't would otherwise be
+// generated and written there — into the immutable cache.
+func packFile(p *CachedPack, ref string) (string, error) {
+	if path.IsAbs(ref) || filepath.IsAbs(ref) || filepath.VolumeName(ref) != "" || strings.Contains(ref, `\`) {
+		return "", fmt.Errorf("%q must be a relative path inside the pack", ref)
 	}
-	abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
-	if fi, err := os.Stat(abs); err != nil || !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%q is not bundled in the pack (add it to pack.yaml include:)", rel)
+	rel := path.Join(path.Dir(p.Manifest.Entrypoint), ref)
+	if rel == ".." || strings.HasPrefix(rel, "../") || !validPackPath(rel) {
+		return "", fmt.Errorf("%q must be a relative path inside the pack (it is relative to the directory of the pack's entrypoint, %s)", ref, p.Manifest.Entrypoint)
+	}
+	notBundled := fmt.Errorf("%q is not bundled in the pack: there is no file %s in it (a path is relative to the directory of the pack's entrypoint, %s; add the file to pack.yaml include:)",
+		ref, rel, p.Manifest.Entrypoint)
+	abs := p.Dir
+	var fi os.FileInfo
+	for _, part := range strings.Split(rel, "/") {
+		abs = filepath.Join(abs, part)
+		var err error
+		if fi, err = os.Lstat(abs); err != nil {
+			return "", notBundled
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%q passes through a symbolic link, which a pack can't contain", ref)
+		}
+	}
+	if !fi.Mode().IsRegular() {
+		return "", notBundled
 	}
 	return abs, nil
 }

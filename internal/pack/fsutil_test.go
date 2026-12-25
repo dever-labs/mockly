@@ -145,7 +145,7 @@ func TestWriteFileAtomicReadOnlyFilesystemDirectory(t *testing.T) {
 // write.
 func TestWriteFileAtomicWritableFileInUnwritableDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs directory permissions that bind (not Windows, not root)")
+		t.Skipf("SKIPPED: this test needs a directory that can't be written to, and directory permissions don't bind here (%s, uid %d); the same failure is injected by TestWriteFileAtomicReadOnlyFilesystemDirectory", runtime.GOOS, os.Geteuid())
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "mockly.lock")
@@ -188,7 +188,7 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 	link := filepath.Join(dir, "mockly.lock")
 	hop := filepath.Join(dir, "hop")
 	if err := os.Symlink("hop", link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
+		t.Skipf("SKIPPED: this test needs symbolic links, which can't be created here (%v); writing through links is not covered on this platform", err)
 	}
 	if err := os.Symlink(filepath.Join("real", "target.lock"), hop); err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 
 func TestWriteFileAtomicPermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permission bits")
+		t.Skip("SKIPPED: this test is about POSIX permission bits, which Windows does not have; nothing to cover there")
 	}
 	dir := t.TempDir()
 	mode := func(path string) os.FileMode {
@@ -327,7 +327,7 @@ func TestWriteFileAtomicHardLinks(t *testing.T) {
 	other := filepath.Join(dir, "other-link")
 	writeFile(t, path, "same")
 	if err := os.Link(path, other); err != nil {
-		t.Skipf("hard links unavailable: %v", err)
+		t.Skipf("SKIPPED: this test needs hard links, which can't be created here (%v); what a write does to a hard-linked file is not covered on this filesystem", err)
 	}
 	sameFile := func() bool {
 		a, err := os.Stat(path)

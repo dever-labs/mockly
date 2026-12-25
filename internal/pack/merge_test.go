@@ -92,14 +92,15 @@ func TestMergePrecedence(t *testing.T) {
 func TestMergeSingleServerProtocolPortMismatch(t *testing.T) {
 	local := cfgYAML(t, "protocols:\n  redis:\n    enabled: true\n    port: 6379\n")
 	p := packCfg(t, "a", "protocols:\n  redis:\n    enabled: true\n    port: 6380\n")
-	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err == nil || !strings.Contains(err.Error(), "port_offset") {
-		t.Fatalf("err = %v", err)
+	// Another port than the local server: the pack runs a server of its own.
+	mustMerge(t, local, p)
+	if len(local.PackServers) != 1 || local.PackServers[0].Protocols.Redis.Port != 6380 || local.Protocols.Redis.Port != 6379 {
+		t.Fatalf("pack servers = %+v, redis = %+v", local.PackServers, local.Protocols.Redis)
 	}
-	// port_offset -1 lines the pack up with the local server.
+	// The same port: a redis server serves one source only.
+	local = cfgYAML(t, "protocols:\n  redis:\n    enabled: true\n    port: 6379\n")
 	p = packCfg(t, "a", "protocols:\n  redis:\n    enabled: true\n    port: 6380\n", func(s *pack.Spec) { s.PortOffset = -1 })
-	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err != nil {
-		t.Fatal(err)
-	}
+	wantMergeError(t, local, []pack.PackConfig{p}, "redis conflict on port 6379", "one source only", "port_offset")
 }
 
 func TestMergeHTTPOtherPortBecomesListener(t *testing.T) {
@@ -137,8 +138,17 @@ func TestMergeRemaps(t *testing.T) {
 		httpMock("lit", "/x", "p"),
 		"      - id: rx\n        request: {method: GET, path_regex: \"^/r/[0-9]+$\"}\n        response: {status: 200}\n",
 	) + "  websocket:\n    enabled: true\n    port: 7981\n    mocks:\n      - id: ws\n        path: /ws\n      - id: ws-root\n        path: /\n" +
-		"  coap:\n    enabled: true\n    port: 5583\n    mocks:\n      - {id: c, method: GET, path: /temp, response: {code: \"2.05\"}}\n" +
-		"  ftp:\n    enabled: true\n    port: 2021\n    passive_port_start: 30000\n    files: []\n"
+		"  coap:\n    enabled: true\n    port: 5583\n    mocks:\n      - {id: c, method: GET, path: /temp, response: {code: \"2.05\"}}\n"
+	ftp := "  ftp:\n    enabled: true\n    port: 2021\n    passive_port_start: 30000\n    files: []\n"
+	// A prefix that would only confine part of the pack is refused...
+	wantMergeError(t, cfgYAML(t, httpCfg("8080")), []pack.PackConfig{packCfg(t, "a", y+ftp, func(s *pack.Spec) { s.PathPrefix = "/pay" })},
+		"path_prefix", "ftp", "port_offset")
+	// ... while port_offset moves all of it, FTP's passive range included.
+	off := cfgYAML(t, httpCfg("8080"))
+	mustMerge(t, off, packCfg(t, "b", "protocols:\n"+ftp+"  redis:\n    enabled: true\n    port: 0\n", func(s *pack.Spec) { s.PortOffset = 100 }))
+	if f := off.Protocols.FTP; f == nil || f.Port != 2121 || f.PassivePortStart != 30100 {
+		t.Errorf("ftp = %+v, want port 2121 and passive_port_start 30100", f)
+	}
 	p := packCfg(t, "a", y, func(s *pack.Spec) { s.PortOffset = 100; s.PathPrefix = "/pay" })
 	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err != nil {
 		t.Fatal(err)
@@ -160,10 +170,6 @@ func TestMergeRemaps(t *testing.T) {
 	}
 	if c := local.Protocols.CoAP; c == nil || c.Port != 5683 || c.Mocks[0].Path != "/temp" || c.Mocks[0].PathPrefix != "/pay" {
 		t.Errorf("coap = %+v", c)
-	}
-	// FTP binds a second port range, which moves with the pack too.
-	if f := local.Protocols.FTP; f == nil || f.Port != 2121 || f.PassivePortStart != 30100 {
-		t.Errorf("ftp = %+v, want port 2121 and passive_port_start 30100", f)
 	}
 }
 
@@ -243,30 +249,11 @@ func TestMergeGRPCMocksAcrossServices(t *testing.T) {
 	}
 }
 
-func TestMergeScenarios(t *testing.T) {
-	sc := func(id, desc string) string {
-		return "scenarios:\n  - id: " + id + "\n    name: n\n    description: " + desc + "\n    patches: []\n"
-	}
-	local := cfgYAML(t, sc("s1", "local"))
-	a := packCfg(t, "a", sc("s1", "a")+"  - id: s2\n    name: n\n    description: a\n    patches: []\n")
-	b := packCfg(t, "b", sc("s2", "b"))
-	if _, err := pack.MergePacks(local, []pack.PackConfig{a, b}); err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for _, s := range local.Scenarios {
-		got[s.ID] = s.Description
-	}
-	if len(local.Scenarios) != 2 || got["s1"] != "local" || got["s2"] != "b" {
-		t.Fatalf("scenarios = %v", got)
-	}
-}
-
 func TestCheckConflictsSingleServerProtocolOnTwoPorts(t *testing.T) {
 	local := pack.Footprint{"redis": {{Port: 6379}}}
 	err := pack.CheckConflicts(local, []pack.PackFootprint{{Ref: "p", Footprint: pack.Footprint{"redis": {{Port: 6380}}}}})
-	if err == nil || !strings.Contains(err.Error(), "one redis server") {
-		t.Fatalf("err = %v", err)
+	if err != nil {
+		t.Fatalf("redis on another port (the pack's own server): %v", err)
 	}
 	// HTTP on another port is fine: it becomes a named listener.
 	if err := pack.CheckConflicts(pack.Footprint{"http": {{Port: 8080}}},

@@ -1,14 +1,9 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
-	"time"
-
-	"github.com/dever-labs/mockly/internal/config"
 )
 
 func TestReloadConfig_ValidYAML_ReturnsConfig(t *testing.T) {
@@ -79,32 +74,10 @@ protocols:
         response: { status: 200 }
 `)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	var mu sync.Mutex
-	var applied int
-	var lastMockIDs []string
-	done := make(chan struct{}, 10)
-
-	apply := func(cfg *config.Config) {
-		mu.Lock()
-		applied++
-		lastMockIDs = nil
-		if cfg.Protocols.HTTP != nil {
-			for _, m := range cfg.Protocols.HTTP.Mocks {
-				lastMockIDs = append(lastMockIDs, m.ID)
-			}
-		}
-		mu.Unlock()
-		done <- struct{}{}
-	}
-
-	go func() { _ = watchConfig(ctx, path, mustLoad(t, path), false, apply) }()
-
-	// Give the watcher a moment to register its fsnotify.Add before
-	// editing the file, avoiding a race where the write happens first.
-	time.Sleep(200 * time.Millisecond)
+	// startWatching returns once the watcher is watching, and makes the
+	// test wait, at its end, until watchConfig has returned: only then is
+	// nothing of the watcher left running or printing.
+	w := startWatching(t, path, false)
 
 	if err := os.WriteFile(path, []byte(`
 protocols:
@@ -119,19 +92,9 @@ protocols:
 		t.Fatal(err)
 	}
 
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for watchConfig to apply the reloaded config")
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if applied == 0 {
-		t.Fatal("apply was never called")
-	}
-	if len(lastMockIDs) != 1 || lastMockIDs[0] != "v2" {
-		t.Fatalf("lastMockIDs = %v, want [v2]", lastMockIDs)
+	cfg := w.waitApplied(1, "edit of the config")
+	if mocks := cfg.Protocols.HTTP.Mocks; len(mocks) != 1 || mocks[0].ID != "v2" {
+		t.Fatalf("applied mocks = %+v, want [v2]", mocks)
 	}
 }
 
@@ -148,43 +111,15 @@ protocols:
         response: { status: 200 }
 `)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	var mu sync.Mutex
-	applied := 0
-	apply := func(cfg *config.Config) {
-		mu.Lock()
-		applied++
-		mu.Unlock()
-	}
-
-	go func() { _ = watchConfig(ctx, path, mustLoad(t, path), false, apply) }()
-	time.Sleep(200 * time.Millisecond)
+	w := startWatching(t, path, false)
 
 	if err := os.WriteFile(path, []byte("this: [is not: valid yaml"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Give the watcher time to notice, debounce, and attempt (and fail)
-	// the reload; there's no success signal to wait on since apply must
-	// never fire, so a fixed wait is used instead.
-	time.Sleep(1 * time.Second)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if applied != 0 {
-		t.Fatalf("apply was called %d time(s) for invalid YAML, want 0", applied)
+	w.waitOutput(&w.stderr, "error: config reload failed, keeping previous config:")
+	if n := w.settled(); n != 0 {
+		t.Fatalf("apply was called %d time(s) for invalid YAML, want 0", n)
 	}
-}
-
-// mustLoad loads the config a watched instance is started with.
-func mustLoad(t *testing.T, path string) *config.Config {
-	t.Helper()
-	cfg, err := reloadConfig(path, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg
 }
 
 func writeFile(t *testing.T, dir, name, content string) string {

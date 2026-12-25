@@ -30,7 +30,7 @@ import (
 var regexCache sync.Map // map[string]*regexp.Regexp
 
 // templateCache caches parsed templates by template string.
-var templateCache sync.Map // map[string]*template.Template
+var templateCache sync.Map // map[nsKey]*template.Template
 
 // CachedRegex returns a cached *regexp.Regexp for pattern, compiling on first use.
 // Exported so protocol servers can share the same cache without reimporting regexp.
@@ -52,22 +52,25 @@ func compiledRegex(pattern string) (*regexp.Regexp, error) {
 }
 
 // cachedTemplate returns a cached *template.Template for tmpl, parsing it on first use.
-func cachedTemplate(tmpl string) (*template.Template, error) {
-	if v, ok := templateCache.Load(tmpl); ok {
+// Templates are cached per namespace: the functions a template calls are
+// bound to the namespace of its source (see BuildFuncMapFor).
+func cachedTemplate(ns, tmpl string) (*template.Template, error) {
+	key := nsKey{ns, tmpl}
+	if v, ok := templateCache.Load(key); ok {
 		return v.(*template.Template), nil
 	}
-	t, err := template.New("response").Funcs(BuildFuncMap()).Parse(tmpl)
+	t, err := template.New("response").Funcs(BuildFuncMapFor(ns)).Parse(tmpl)
 	if err != nil {
 		return nil, err
 	}
-	templateCache.Store(tmpl, t)
+	templateCache.Store(key, t)
 	return t, nil
 }
 
 // htmlTemplateCache caches parsed html/template.Templates by template
 // string, mirroring templateCache. Kept separate because html/template and
 // text/template are distinct types.
-var htmlTemplateCache sync.Map // map[string]*htmltemplate.Template
+var htmlTemplateCache sync.Map // map[nsKey]*htmltemplate.Template
 
 // cachedHTMLTemplate returns a cached *htmltemplate.Template for tmpl,
 // parsing it on first use. html/template shares text/template's {{ }}
@@ -76,22 +79,29 @@ var htmlTemplateCache sync.Map // map[string]*htmltemplate.Template
 // text/html responses so request-derived data (query/headers/body/path
 // params) reflected into a templated HTML body can't inject markup or
 // script into the page.
-func cachedHTMLTemplate(tmpl string) (*htmltemplate.Template, error) {
-	if v, ok := htmlTemplateCache.Load(tmpl); ok {
+func cachedHTMLTemplate(ns, tmpl string) (*htmltemplate.Template, error) {
+	key := nsKey{ns, tmpl}
+	if v, ok := htmlTemplateCache.Load(key); ok {
 		return v.(*htmltemplate.Template), nil
 	}
-	t, err := htmltemplate.New("response").Funcs(BuildFuncMap()).Parse(tmpl)
+	t, err := htmltemplate.New("response").Funcs(BuildFuncMapFor(ns)).Parse(tmpl)
 	if err != nil {
 		return nil, err
 	}
-	htmlTemplateCache.Store(tmpl, t)
+	htmlTemplateCache.Store(key, t)
 	return t, nil
 }
 
 // MatchResult is the result of matching a request against a set of mocks.
 type MatchResult struct {
-	Matched    bool
-	MockID     string
+	Matched bool
+	MockID  string
+	// Index is the matched mock's position in the list HTTPMatch was given,
+	// and Source its source ("" for the local config, else a pack). Ids are
+	// only unique within a source, so the mock is found by Index, and
+	// anything kept per mock is keyed by Source and MockID.
+	Index      int
+	Source     string
 	Body       string
 	Headers    map[string]string
 	Status     int
@@ -115,7 +125,7 @@ func HTTPMatch(
 	// and auth checks (which have always been single-value; repeated-value
 	// matching is opt-in via matchQuery below and doesn't affect these).
 	querySingle := firstQueryValues(query)
-	for _, m := range mocks {
+	for i, m := range mocks {
 		if !matchMethod(m.Request.Method, method) {
 			continue
 		}
@@ -144,7 +154,7 @@ func HTTPMatch(
 		if len(m.Request.BodyXML) > 0 && !matchBodyXML(m.Request.BodyXML, body) {
 			continue
 		}
-		if !matchState(m.State, store) {
+		if !MatchState(m.State, store, m.Source) {
 			continue
 		}
 		if m.Request.Auth != nil && !matchAuth(m.Request.Auth, headers, querySingle) {
@@ -158,6 +168,7 @@ func HTTPMatch(
 			Headers:    headers,
 			Body:       body,
 			PathParams: pathParams,
+			Namespace:  m.Source,
 		}
 
 		rendered, bodyContentType := RenderHTTPBody(m.Response.Body, req, getHeader(m.Response.Headers, "Content-Type"))
@@ -182,6 +193,8 @@ func HTTPMatch(
 		return MatchResult{
 			Matched:    true,
 			MockID:     m.ID,
+			Index:      i,
+			Source:     m.Source,
 			Body:       rendered,
 			Headers:    renderedHeaders,
 			Status:     status,
@@ -301,7 +314,7 @@ func HTTPDiagnose(
 			}
 			depth++
 
-			if !matchState(m.State, store) {
+			if !MatchState(m.State, store, m.Source) {
 				reason = "state condition not satisfied"
 				break evaluate
 			}
@@ -967,11 +980,16 @@ func matchBodyXML(want map[string]string, body string) bool {
 	return true
 }
 
-func matchState(cond *config.StateCondition, store *state.Store) bool {
+// MatchState reports whether a mock's state: condition holds. source is the
+// mock's Source: the condition is read from that source's own namespace of
+// the store ("" — the local config — is the store itself), so a pack's mocks
+// neither see nor depend on state another source wrote. A nil condition or
+// store always holds.
+func MatchState(cond *config.StateCondition, store *state.Store, source string) bool {
 	if cond == nil || store == nil {
 		return true
 	}
-	v, _ := store.Get(cond.Key)
+	v, _ := store.Namespace(source).Get(cond.Key)
 	return v == cond.Value
 }
 
@@ -1112,6 +1130,11 @@ type RequestContext struct {
 	Headers    map[string]string
 	Body       string
 	PathParams map[string]string
+	// Namespace is the source of the mock being rendered: "" for the local
+	// config, the pack's reference (the mock's Source) for a pack's mock.
+	// The template functions with lasting effect — state, state_set,
+	// state_set_ttl, seq, jwt_sign, jwks_json — work on that namespace only.
+	Namespace string
 }
 
 // buildTemplateContext assembles the data map passed to both the
@@ -1176,7 +1199,7 @@ func renderTemplate(tmpl string, req RequestContext) (string, error) {
 	if !strings.Contains(tmpl, "{{") {
 		return tmpl, nil
 	}
-	t, err := cachedTemplate(tmpl)
+	t, err := cachedTemplate(req.Namespace, tmpl)
 	if err != nil {
 		return "", fmt.Errorf("parsing template: %w", err)
 	}
@@ -1196,7 +1219,7 @@ func renderTemplateHTML(tmpl string, req RequestContext) (string, error) {
 	if !strings.Contains(tmpl, "{{") {
 		return tmpl, nil
 	}
-	t, err := cachedHTMLTemplate(tmpl)
+	t, err := cachedHTMLTemplate(req.Namespace, tmpl)
 	if err != nil {
 		return "", fmt.Errorf("parsing template: %w", err)
 	}

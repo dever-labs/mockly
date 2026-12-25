@@ -115,13 +115,13 @@ func TestStore_PatchFor_WhenActive(t *testing.T) {
 	s := scenarios.New([]config.Scenario{sc})
 
 	// Not active yet — no patch
-	if p := s.PatchFor("m1"); p != nil {
+	if p := s.PatchFor("", "m1"); p != nil {
 		t.Fatal("expected nil patch when scenario not active")
 	}
 
 	s.Activate("s1")
 
-	p := s.PatchFor("m1")
+	p := s.PatchFor("", "m1")
 	if p == nil {
 		t.Fatal("expected patch for m1 after activation")
 	}
@@ -135,7 +135,7 @@ func TestStore_PatchFor_WhenActive(t *testing.T) {
 		t.Errorf("unexpected delay: %v", p.Delay)
 	}
 
-	p2 := s.PatchFor("m2")
+	p2 := s.PatchFor("", "m2")
 	if p2 == nil || p2.Status != 429 {
 		t.Fatalf("unexpected patch for m2: %v", p2)
 	}
@@ -144,7 +144,7 @@ func TestStore_PatchFor_WhenActive(t *testing.T) {
 func TestStore_PatchFor_UnknownMock(t *testing.T) {
 	s := scenarios.New([]config.Scenario{{ID: "s1", Patches: []config.MockPatch{{MockID: "m1"}}}})
 	s.Activate("s1")
-	if p := s.PatchFor("nonexistent"); p != nil {
+	if p := s.PatchFor("", "nonexistent"); p != nil {
 		t.Fatal("expected nil for unknown mock")
 	}
 }
@@ -360,6 +360,28 @@ func TestStore_New_AutoIDForEmptyID(t *testing.T) {
 	}
 }
 
+// TestStore_IDlessLocalScenariosAreKeptApart: two local scenarios without an
+// id (and one created through Set) each get an id of their own; none
+// replaces another. A constant fresh id would keep only the last.
+func TestStore_IDlessLocalScenariosAreKeptApart(t *testing.T) {
+	s := scenarios.New([]config.Scenario{{Name: "first"}, {Name: "second"}})
+	created := s.Set(config.Scenario{Name: "third"})
+	all := s.All()
+	if len(all) != 3 {
+		t.Fatalf("want 3 scenarios, got %d: %+v", len(all), all)
+	}
+	ids, names := map[string]bool{}, map[string]bool{}
+	for _, sc := range all {
+		ids[sc.ID], names[sc.Name] = true, true
+	}
+	if len(ids) != 3 || !names["first"] || !names["second"] || !names["third"] {
+		t.Fatalf("scenarios = %+v, want first, second and third with ids of their own", all)
+	}
+	if got, ok := s.Get(created.ID); !ok || got.Name != "third" {
+		t.Fatalf("Get(%q) = %+v, %v", created.ID, got, ok)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // PatchFor — active scenario that was deleted from the store
 // ---------------------------------------------------------------------------
@@ -375,7 +397,7 @@ func TestStore_PatchFor_DeletedWhileActive(t *testing.T) {
 	s.Delete("ghost")
 
 	// PatchFor should safely skip the stale active ID and return nil.
-	patch := s.PatchFor("m1")
+	patch := s.PatchFor("", "m1")
 	if patch != nil {
 		t.Errorf("expected nil patch for deleted scenario, got %+v", patch)
 	}

@@ -81,3 +81,49 @@ func TestFootprintJSONDeterministic(t *testing.T) {
 		t.Errorf("footprint JSON = %s, want %s", b, want)
 	}
 }
+
+// TestComputeFootprintIncludesFTPPassiveRange: port_offset moves
+// protocols.ftp.passive_port_start too, so the range belongs to what a pack
+// binds. The manifest stays readable by a Mockly that doesn't know the field,
+// and a footprint without one reads as before.
+func TestComputeFootprintIncludesFTPPassiveRange(t *testing.T) {
+	ftp := func(start int) pack.Footprint {
+		return pack.ComputeFootprint(&config.Config{Protocols: config.ProtocolsConfig{
+			FTP:   &config.FTPConfig{Enabled: true, Port: 2121, PassivePortStart: start},
+			Redis: &config.RedisConfig{Enabled: true, Port: 6379},
+		}})
+	}
+	fp := ftp(50000)
+	want := pack.Footprint{
+		"ftp":   {{Port: 2121, PassivePorts: &pack.PortRange{From: 50000, To: 50999}}},
+		"redis": {{Port: 6379}},
+	}
+	if !reflect.DeepEqual(fp, want) {
+		t.Fatalf("footprint = %+v, want %+v", fp, want)
+	}
+	raw, err := json.Marshal(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), `{"ftp":[{"port":2121,"passive_ports":{"from":50000,"to":50999}}],"redis":[{"port":6379}]}`; got != want {
+		t.Fatalf("json = %s, want %s", got, want)
+	}
+	var back pack.Footprint
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, want) {
+		t.Fatalf("round trip = %+v (%v)", back, err)
+	}
+
+	// The range ends at the last port there is; no range when the server
+	// uses OS-assigned ports.
+	if r := ftp(65000)["ftp"][0].PassivePorts; r == nil || r.From != 65000 || r.To != 65535 {
+		t.Errorf("passive range from 65000 = %+v, want 65000-65535", r)
+	}
+	if r := ftp(0)["ftp"][0].PassivePorts; r != nil {
+		t.Errorf("passive range without passive_port_start = %+v, want none", r)
+	}
+	// Disabled: not in the footprint at all.
+	off := pack.ComputeFootprint(&config.Config{Protocols: config.ProtocolsConfig{FTP: &config.FTPConfig{Port: 2121, PassivePortStart: 50000}}})
+	if len(off) != 0 {
+		t.Errorf("disabled ftp footprint = %+v", off)
+	}
+}

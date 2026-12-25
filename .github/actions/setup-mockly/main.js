@@ -169,7 +169,12 @@ async function main() {
   const logPath = path.join(tempDir, 'mockly.log');
   const logFd = fs.openSync(logPath, 'a');
 
-  const child = spawn(destPath, ['start', '-c', config, '--api-port', String(apiPort)], {
+  // `mockly start -c <file>` fails if the file does not exist. The default
+  // config name is only passed when the file is there, so a repository
+  // without a mockly.yaml still gets an instance with the built-in defaults;
+  // a config the workflow names itself must exist.
+  const configArgs = config === 'mockly.yaml' && !fs.existsSync(config) ? [] : ['-c', config];
+  const child = spawn(destPath, ['start', ...configArgs, '--api-port', String(apiPort)], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
   });

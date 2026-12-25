@@ -85,6 +85,31 @@ func (s *Server) CallCount(mockID string) int64 {
 	return s.callCounts[mockID]
 }
 
+// CallCountOf is CallCount for the mock with the given id of one source (""
+// for the local config, else a pack; see config.HTTPMock.Source).
+func (s *Server) CallCountOf(source, mockID string) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.callCounts[callKey(source, mockID)]
+}
+
+// callKey is the key of anything kept per mock: the id alone for a local
+// mock, as before packs existed, and "<source>\x00<id>" for a pack's.
+func callKey(source, id string) string {
+	if source == "" {
+		return id
+	}
+	return source + "\x00" + id
+}
+
+// ResetCallCount zeroes the call counter of the mock with the given id of
+// one source ("" for the local config).
+func (s *Server) ResetCallCount(source, mockID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.callCounts, callKey(source, mockID))
+}
+
 // ResetCallCounts zeroes all call counters.
 func (s *Server) ResetCallCounts() {
 	s.mu.Lock()
@@ -316,7 +341,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusNotFound
 	respBody := `{"error":"no mock matched"}`
 	respHdrs := map[string]string{"Content-Type": "application/json"}
-	matchedID := ""
+	matchedID, matchedSource := "", ""
 	delay := time.Duration(0)
 	var stream *config.HTTPStream
 	var reqCtx engine.RequestContext
@@ -341,7 +366,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		status = result.Status
 		respBody = result.Body
 		respHdrs = result.Headers
-		matchedID = result.MockID
+		matchedID, matchedSource = result.MockID, result.Source
 		delay = result.Delay
 		stream = result.Stream
 
@@ -352,21 +377,23 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 			Headers:    hdrs,
 			Body:       string(body),
 			PathParams: result.PathParams,
+			Namespace:  result.Source,
 		}
 
 		// Increment call counter and select sequence response if configured.
+		// Counters are kept per source and id: two sources may use the same
+		// id (ids are only unique within a source).
+		countKey := callKey(result.Source, matchedID)
 		s.mu.Lock()
-		s.callCounts[matchedID]++
-		callN := s.callCounts[matchedID] // 1-based
+		s.callCounts[countKey]++
+		callN := s.callCounts[countKey] // 1-based
 		s.mu.Unlock()
 
-		// Find the matched mock for sequence + per-mock fault.
+		// The matched mock, for sequence + per-mock fault: the very mock
+		// HTTPMatch matched, not the first one with its id.
 		var matchedMock *config.HTTPMock
-		for i := range mocks {
-			if mocks[i].ID == matchedID {
-				matchedMock = &mocks[i]
-				break
-			}
+		if result.Index >= 0 && result.Index < len(mocks) {
+			matchedMock = &mocks[result.Index]
 		}
 
 		// Fire any outbound webhooks configured on this mock. Dispatch is
@@ -451,12 +478,12 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Apply the first active scenario patch for this mock (if any).
-		if patch := s.scenarios.PatchFor(matchedID); patch != nil {
+		if patch := s.scenarios.PatchFor(result.Source, matchedID); patch != nil {
 			stream = nil
 			if patch.Disabled {
 				status = http.StatusNotFound
 				respBody = `{"error":"mock disabled by active scenario"}`
-				matchedID = ""
+				matchedID, matchedSource = "", ""
 				delay = 0
 			} else {
 				if patch.Status != 0 {
@@ -492,7 +519,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 			mf := matchedMock.Fault
 			delay += s.scenarios.ResolveDelay(mf.Delay.Duration, mf.DelayRange)
 			switch {
-			case mf.RateLimit != nil && s.scenarios.RateLimited("http:mock:"+matchedMock.ID, mf.RateLimit.RequestsPerSecond):
+			case mf.RateLimit != nil && s.scenarios.RateLimited("http:mock:"+callKey(matchedMock.Source, matchedMock.ID), mf.RateLimit.RequestsPerSecond):
 				stream = nil
 				status = mf.RateLimit.OverLimitStatus
 				if status == 0 {
@@ -573,22 +600,23 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 
 	if stream != nil && len(stream.Events) > 0 {
-		s.writeStream(w, r, w.Header().Get("Content-Type"), stream, reqCtx, matchedID)
+		s.writeStream(w, r, w.Header().Get("Content-Type"), stream, reqCtx, matchedSource, matchedID)
 	} else {
 		_, _ = fmt.Fprint(w, respBody)
 	}
 
 	s.log.Log(logger.Entry{
-		Protocol:   "http",
-		Method:     r.Method,
-		Path:       r.URL.Path,
-		Status:     status,
-		Duration:   time.Since(start).Milliseconds(),
-		Headers:    hdrs,
-		Body:       string(body),
-		MatchedID:  matchedID,
-		PathParams: result.PathParams,
-		NearMisses: toLoggerNearMisses(nearMisses),
+		Protocol:      "http",
+		Method:        r.Method,
+		Path:          r.URL.Path,
+		Status:        status,
+		Duration:      time.Since(start).Milliseconds(),
+		Headers:       hdrs,
+		Body:          string(body),
+		MatchedID:     matchedID,
+		MatchedSource: matchedSource,
+		PathParams:    result.PathParams,
+		NearMisses:    toLoggerNearMisses(nearMisses),
 	})
 }
 
@@ -615,7 +643,18 @@ func (s *Server) recordAndServe(w http.ResponseWriter, r *http.Request, listener
 	// on the upstream response above; skip appending a duplicate in that
 	// case so the recorded set (and save_to file) stays de-duplicated.
 	if !s.hasEquivalentMockLocked(mock.Listener, mock.Request) {
-		s.mocks = append(s.mocks, mock)
+		// A recorded mock is a local one: it goes after the other local
+		// mocks and before the packs' (the order of a merged config).
+		at := len(s.mocks)
+		for i := range s.mocks {
+			if s.mocks[i].Source != "" {
+				at = i
+				break
+			}
+		}
+		mocks := make([]config.HTTPMock, 0, len(s.mocks)+1)
+		mocks = append(append(append(mocks, s.mocks[:at]...), mock), s.mocks[at:]...)
+		s.mocks = mocks
 	}
 	s.mu.Unlock()
 
@@ -944,7 +983,7 @@ func truncateResponse(w http.ResponseWriter, status int, headers map[string]stri
 // raw, possibly-unset configured header value — so the SSE/HTML detection
 // below always reflects what's really on the wire, instead of a stale
 // snapshot that happens to coincide with it.
-func (s *Server) writeStream(w http.ResponseWriter, r *http.Request, contentType string, stream *config.HTTPStream, reqCtx engine.RequestContext, matchedID string) {
+func (s *Server) writeStream(w http.ResponseWriter, r *http.Request, contentType string, stream *config.HTTPStream, reqCtx engine.RequestContext, matchedSource, matchedID string) {
 	fl, _ := w.(http.Flusher)
 	isSSE := strings.Contains(strings.ToLower(contentType), "text/event-stream")
 	isHTML := engine.IsHTMLContentType(contentType)
@@ -991,7 +1030,7 @@ func (s *Server) writeStream(w http.ResponseWriter, r *http.Request, contentType
 	closeCh := make(chan string, 1)
 	connID := fmt.Sprintf("http-%p", r)
 	unregister := s.streams.Register(&streamregistry.Connection{
-		Info: streamregistry.Info{ID: connID, Protocol: "http", MockID: matchedID, StartedAt: time.Now()},
+		Info: streamregistry.Info{ID: connID, Protocol: "http", MockID: matchedID, Source: matchedSource, StartedAt: time.Now()},
 		Push: func(data string) error {
 			select {
 			case pushCh <- data:
@@ -1054,20 +1093,20 @@ func (s *Server) ListStreams() []streamregistry.Info {
 
 // PushStream delivers data as an ad-hoc chunk to either one specific
 // streaming connection (connID) or every currently open connection serving
-// mockID, in addition to whatever that connection's configured stream
-// events already send. data is written verbatim (SSE-framed if the
+// the mock with id mockID of source ("" for the local config), in addition
+// to whatever that connection's configured stream events already send. data is written verbatim (SSE-framed if the
 // response's Content-Type is text/event-stream, raw otherwise) — it is not
 // templated, and may be any text, not just JSON. Only connections opened
 // with stream.keep_open: true can be targeted; others end on their own
 // once their configured events are sent.
-func (s *Server) PushStream(connID, mockID, data string) (int, error) {
-	return s.streams.Push(connID, mockID, data)
+func (s *Server) PushStream(connID, source, mockID, data string) (int, error) {
+	return s.streams.Push(connID, source, mockID, data)
 }
 
 // CloseStream ends either one specific streaming connection (connID) or
 // every currently open connection serving mockID. If errMsg is non-empty,
 // one final SSE "error" event carrying errMsg is written before the
 // response ends.
-func (s *Server) CloseStream(connID, mockID, errMsg string) (int, error) {
-	return s.streams.CloseConn(connID, mockID, errMsg)
+func (s *Server) CloseStream(connID, source, mockID, errMsg string) (int, error) {
+	return s.streams.CloseConn(connID, source, mockID, errMsg)
 }

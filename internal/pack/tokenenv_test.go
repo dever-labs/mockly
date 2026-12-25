@@ -212,3 +212,47 @@ func TestHostFromTokenEnvVarRejectsNonCanonicalNames(t *testing.T) {
 		}
 	}
 }
+
+// TestHostFromTokenEnvVarRejectsShortIPv6Names: a name that starts like an
+// IPv6 literal's ("_" and 32 hex digits) but is shorter is not a token
+// variable — and must not be sliced as if it were long enough.
+func TestHostFromTokenEnvVarRejectsShortIPv6Names(t *testing.T) {
+	const prefix = "MOCKLY_REGISTRY_TOKEN_"
+	full := "_" + strings.Repeat("0", 31) + "1" // ::1
+	if host, err := pack.HostFromTokenEnvVar(prefix + full); err != nil || host != "[::1]" {
+		t.Fatalf("HostFromTokenEnvVar(%s) = %q, %v", prefix+full, host, err)
+	}
+	for cut := 0; cut < len(full); cut++ {
+		name := prefix + full[:cut]
+		if host, err := pack.HostFromTokenEnvVar(name); err == nil {
+			t.Errorf("HostFromTokenEnvVar(%q) = %q, want an error", name, host)
+		}
+	}
+	for _, name := range []string{prefix + "_AB", prefix + "_", prefix + "__", prefix + "_" + strings.Repeat("G", 32)} {
+		if host, err := pack.HostFromTokenEnvVar(name); err == nil {
+			t.Errorf("HostFromTokenEnvVar(%q) = %q, want an error", name, host)
+		}
+	}
+}
+
+// TestTokenAndHostAreTrimmed: white space around a token in the environment
+// (a trailing newline from `export X=$(cat token)` or a CI secret) is not
+// part of the token, and around a host is not part of the host.
+func TestTokenAndHostAreTrimmed(t *testing.T) {
+	t.Setenv(pack.TokenEnvVar("reg.example"), "  s3cret\n")
+	if got := pack.TokenFromEnv("reg.example"); got != "s3cret" {
+		t.Errorf("TokenFromEnv = %q, want the token without the white space around it", got)
+	}
+	t.Setenv(pack.TokenEnvVar("blank.example"), " \t\n")
+	if got := pack.TokenFromEnv("blank.example"); got != "" {
+		t.Errorf("a token of white space only = %q, want none", got)
+	}
+	for _, spelled := range []string{" reg.example", "reg.example\n", "\tReg.Example. "} {
+		if got, err := pack.CanonicalHost(spelled); err != nil || got != "reg.example" {
+			t.Errorf("CanonicalHost(%q) = %q, %v", spelled, got, err)
+		}
+		if got := pack.TokenFromEnv(spelled); got != "s3cret" {
+			t.Errorf("TokenFromEnv(%q) = %q", spelled, got)
+		}
+	}
+}

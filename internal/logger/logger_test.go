@@ -498,3 +498,37 @@ func TestByMockID_ProtocolScoped(t *testing.T) {
 		t.Fatalf("after clearing http: %+v", got)
 	}
 }
+
+// A subscriber's cancel may be called more than once (a deferred cancel
+// after an explicit one): the second call does nothing — it neither closes
+// the channel again (a panic) nor touches another subscriber.
+func TestLogger_SecondCancelIsANoOp(t *testing.T) {
+	l := logger.New(10)
+	ch, cancel := l.Subscribe("a")
+	other, cancelOther := l.Subscribe("a") // the same id: kept apart
+	defer cancelOther()
+	cancel()
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("the second cancel panicked: %v", r)
+			}
+		}()
+		cancel()
+	}()
+	if _, open := <-ch; open {
+		t.Fatal("the cancelled subscriber's channel is still open")
+	}
+	if n := l.SubscriberCount(); n != 1 {
+		t.Fatalf("%d subscribers, want the other one still registered", n)
+	}
+	l.Log(logger.Entry{Protocol: "http", Path: "/x"})
+	select {
+	case e := <-other:
+		if e.Path != "/x" {
+			t.Fatalf("the other subscriber got %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the other subscriber got nothing after the first one cancelled twice")
+	}
+}

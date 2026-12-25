@@ -72,18 +72,17 @@ func (l *Logger) Log(e Entry) {
 	if len(l.entries) > l.maxEntries {
 		l.entries = l.entries[len(l.entries)-l.maxEntries:]
 	}
-	subs := make([]chan Entry, 0, len(l.subscribers))
+	// Broadcast while still holding the lock. The sends never block (a
+	// full subscriber drops the entry), and a subscriber's cancel takes the
+	// same lock to unregister and close its channel, so no send can reach
+	// a closed channel.
 	for _, ch := range l.subscribers {
-		subs = append(subs, ch)
-	}
-	l.mu.Unlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- e:
 		default:
 		}
 	}
+	l.mu.Unlock()
 }
 
 // Entries returns all stored entries (most recent last).
@@ -175,9 +174,13 @@ func (l *Logger) Subscribe(id string) (<-chan Entry, func()) {
 	l.mu.Unlock()
 	cancel := func() {
 		l.mu.Lock()
-		delete(l.subscribers, id)
-		l.mu.Unlock()
-		close(ch)
+		defer l.mu.Unlock()
+		// Close only if still registered: once removed under the lock,
+		// Log can no longer send to it. A second cancel is a no-op.
+		if cur, ok := l.subscribers[id]; ok && cur == ch {
+			delete(l.subscribers, id)
+			close(ch)
+		}
 	}
 	return ch, cancel
 }

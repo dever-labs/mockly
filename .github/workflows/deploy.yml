@@ -50,6 +50,9 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The Helm the homelab's Flux helm-controller is built with (v1.7.1, Flux
+  # v2.10.0: helm.sh/helm/v4 v4.3.1). Keep ci.yml's HELM_VERSION the same.
+  HELM_VERSION: v4.3.1
   IMAGE: ghcr.io/dever-labs/mockly
   CHART: mockly-registry
   CHART_PATH: helm/mockly-registry
@@ -108,6 +111,8 @@ jobs:
 
       - name: Setup Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
 
       - name: Helm lint
         run: |
@@ -253,6 +258,8 @@ jobs:
 
       - name: Setup Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
 
       - name: Log in to GHCR
         run: |
@@ -420,6 +427,8 @@ jobs:
 
       - name: Setup Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
 
       - name: Package and render as the release would
         env:

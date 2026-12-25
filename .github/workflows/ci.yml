@@ -29,6 +29,9 @@ permissions: {}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The Helm the homelab's Flux helm-controller is built with (v1.7.1, Flux
+  # v2.10.0: helm.sh/helm/v4 v4.3.1). Keep deploy.yml's HELM_VERSION the same.
+  HELM_VERSION: v4.3.1
 
 jobs:
   # ─── Unit + Integration tests ───────────────────────────────────────────────
@@ -237,6 +240,10 @@ jobs:
   # helm/mockly-registry: `helm lint --strict` and `helm template | kubeconform`
   # for every values file in the chart's ci/ directory, the guards, and the chart
   # contract deploy.yml relies on. Same script as `make helm-check`.
+  #
+  # publish-release needs this job, so a release is not published with a chart
+  # that fails its checks. The job has no `if:` and so always runs; it must end
+  # in success for anything to be published.
   helm-chart:
     name: Helm chart
     runs-on: ubuntu-latest
@@ -250,20 +257,29 @@ jobs:
           ref: ${{ inputs.tag }}
           persist-credentials: false
 
-      # A re-publish (workflow_dispatch) of a tag from before the chart existed
-      # has nothing to check.
+      # The chart and its check script must be there. One exception: a re-publish
+      # by hand (workflow_dispatch) of a tag from before the chart existed, where
+      # neither is in the tree. Anything in between (a chart without the script,
+      # a script that is not executable) fails, on every event.
       - name: Is there a chart at this ref?
         id: chart
         run: |
-          if [ -x scripts/helm-check.sh ] && [ -f helm/mockly-registry/Chart.yaml ]; then
+          if [ -f helm/mockly-registry/Chart.yaml ] && [ -x scripts/helm-check.sh ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ ! -e helm/mockly-registry ] && [ ! -e scripts/helm-check.sh ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::this tag is from before the Helm chart existed (no helm/mockly-registry, no scripts/helm-check.sh); nothing to check"
           else
-            echo "::notice::no Helm chart at this ref; nothing to check"
+            echo "::error::helm/mockly-registry/Chart.yaml or an executable scripts/helm-check.sh is missing; the chart cannot be checked"
+            ls -l helm/mockly-registry/Chart.yaml scripts/helm-check.sh || true
+            exit 1
           fi
 
       - name: Setup Helm
         if: steps.chart.outputs.present == 'true'
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
 
       - name: Install kubeconform (checksum verified)
         if: steps.chart.outputs.present == 'true'
@@ -427,7 +443,10 @@ jobs:
   # ambiently available during ordinary push/PR runs.
   publish-release:
     name: Publish release assets
-    needs: [build, e2e]
+    # helm-chart: the registry chart is released with the image (deploy.yml), so
+    # its checks gate the publish like the tests do. A needed job that failed or
+    # was skipped skips this one.
+    needs: [build, e2e, helm-chart]
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && contains(inputs.targets, 'release-assets'))
     runs-on: ubuntu-latest
     # OpenBao's cd-publish-mockly role is bound to this environment, so only

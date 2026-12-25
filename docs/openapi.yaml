@@ -65,6 +65,8 @@ tags:
     description: Request/response log access and streaming
   - name: Call Verification
     description: HTTP mock call counts and wait-for-call helpers
+  - name: Streams
+    description: Open streaming connections (HTTP keep_open, gRPC keep_open, GraphQL subscriptions), ad-hoc push and close
   - name: Webhooks
     description: Outbound webhook attempt history and manual "send now" dispatch
 
@@ -1311,11 +1313,21 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StatusMessage"
+                type: object
+                properties:
+                  sent:
+                    type: string
+                    description: The id of the trap that was sent
         "404":
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          description: SNMP is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   # ---------------------------------------------------------------------------
   # DNS Mocks
@@ -2661,6 +2673,78 @@ paths:
           description: Unknown protocol
 
   # ---------------------------------------------------------------------------
+  # Streams
+  # ---------------------------------------------------------------------------
+  /api/streams:
+    get:
+      tags: [Streams]
+      operationId: listStreams
+      summary: List open streaming connections
+      description: >-
+        Every currently open streaming connection, across HTTP (stream.keep_open),
+        gRPC (keep_open) and GraphQL subscriptions. A connection to a mock pack's
+        mock carries the pack as "source".
+      responses:
+        "200":
+          description: The open connections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StreamInfo"
+
+  /api/streams/push:
+    post:
+      tags: [Streams]
+      operationId: pushStream
+      summary: Push one ad-hoc event into open connections
+      description: >-
+        Delivers "data" as one more event on the connection named by conn_id,
+        or on every open connection of the mock named by mock_id: the local
+        mock with that id, or with ?pack= that pack's mock with that id.
+      parameters:
+        - $ref: "#/components/parameters/pack"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamTargetRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/StreamsReached"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/streams/close:
+    post:
+      tags: [Streams]
+      operationId: closeStream
+      summary: Close open connections
+      description: >-
+        Closes the connection named by conn_id, or every open connection of
+        the mock named by mock_id (the local mock, or with ?pack= that pack's);
+        a non-empty "error" ends it as an error.
+      parameters:
+        - $ref: "#/components/parameters/pack"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamTargetRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/StreamsReached"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------------------
   # Logs
   # ---------------------------------------------------------------------------
   /api/logs:
@@ -2689,8 +2773,9 @@ paths:
               schema:
                 type: array
                 items:
-                  type: object
-                  additionalProperties: true
+                  $ref: "#/components/schemas/LogEntry"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       tags: [Logs]
       operationId: clearLogs
@@ -2729,6 +2814,8 @@ paths:
                     type: integer
                     format: int64
                 required: [count]
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/logs/stream:
     get:
@@ -2769,8 +2856,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: "#/components/schemas/CallSummary"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -2790,7 +2876,13 @@ paths:
         - $ref: "#/components/parameters/pack"
       responses:
         "200":
-          $ref: "#/components/responses/Deleted"
+          description: That mock's calls and count cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessage"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/calls/http:
     delete:
@@ -2839,14 +2931,28 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: "#/components/schemas/CallSummary"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "408":
           description: Timeout waiting for calls
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: timeout waiting for calls
+                  mock_id:
+                    type: string
+                  pack:
+                    type: string
+                    description: The pack addressed with ?pack=, if any
+                  want:
+                    type: integer
+                  got:
+                    type: integer
 
 components:
   parameters:
@@ -2892,6 +2998,21 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+    InternalError:
+      description: The server failed to carry out the request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    StreamsReached:
+      description: How many open connections the request reached
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              reached:
+                type: integer
     PackReadOnly:
       description: >-
         The mock, rule, mailbox, file, trap or scenario comes from a mock
@@ -2945,6 +3066,108 @@ components:
       properties:
         status:
           type: string
+
+    LogEntry:
+      type: object
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        protocol:
+          type: string
+        method:
+          type: string
+        path:
+          type: string
+        status:
+          type: integer
+        duration_ms:
+          type: integer
+          format: int64
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          type: string
+        matched_id:
+          type: string
+          description: The id of the mock the request matched; absent when none did
+        matched_source:
+          type: string
+          description: >-
+            The mock pack the matched mock comes from (host/namespace/name);
+            absent for a local mock. A mock is identified by its id within its
+            source.
+        path_params:
+          type: object
+          additionalProperties:
+            type: string
+        near_misses:
+          type: array
+          items:
+            type: object
+            properties:
+              mock_id:
+                type: string
+              reason:
+                type: string
+
+    CallSummary:
+      type: object
+      properties:
+        mock_id:
+          type: string
+        pack:
+          type: string
+          description: The pack addressed with ?pack=, if any
+        count:
+          type: integer
+          format: int64
+        calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogEntry"
+
+    StreamInfo:
+      type: object
+      properties:
+        id:
+          type: string
+          description: The connection id (conn_id)
+        protocol:
+          type: string
+          enum: [http, grpc, graphql]
+        mock_id:
+          type: string
+        source:
+          type: string
+          description: The mock pack the mock comes from (host/namespace/name); absent for a local mock
+        started_at:
+          type: string
+          format: date-time
+
+    StreamTargetRequest:
+      type: object
+      required: [protocol]
+      properties:
+        protocol:
+          type: string
+          enum: [http, grpc, graphql]
+        conn_id:
+          type: string
+          description: One specific connection
+        mock_id:
+          type: string
+          description: Every open connection of this mock (the local one, or with ?pack= that pack's)
+        data:
+          type: string
+          description: Push only, the payload to deliver
+        error:
+          type: string
+          description: Close only, non-empty ends the connection as an error
 
     StateCondition:
       type: object

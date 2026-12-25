@@ -192,8 +192,12 @@ and start Mockly in strict mode:
 mockly start -c mockly.yaml --frozen-lockfile &
 ```
 
-`--frozen-lockfile` fails when `mockly.lock` is missing or out of sync with
-`packs:`, never resolves a newer version, and re-verifies cached packs. It is
+`--frozen-lockfile` fails when `mockly.lock` is missing, empty, truncated (it
+must end with its `end: true` line) or out of sync with `packs:`, never
+resolves a newer version, and verifies every pack, cached ones included,
+against the digests pinned in the lock. A pack's `allow:` is not part of the
+lock and is not checked. `mockly config validate --frozen-lockfile` makes the
+same checks without downloading anything. It is
 not an offline mode: packs missing from the runner's cache are downloaded, so
 the job needs network access to the registry — and, for a registry that
 requires one, a token in `MOCKLY_REGISTRY_TOKEN_<HOST>`:
@@ -201,7 +205,7 @@ requires one, a token in `MOCKLY_REGISTRY_TOKEN_<HOST>`:
 ```yaml
 env:
   # for packs on mockly-registry.acme.internal
-  MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL: ${{ secrets.MOCKLY_REGISTRY_TOKEN }}
+  MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL: ${{ secrets.MOCKLY_REGISTRY_TOKEN }}
   # optional: a directory your CI caches between runs, keyed on mockly.lock
   MOCKLY_CACHE_DIR: ${{ runner.temp }}/mockly-cache
 ```
@@ -220,7 +224,7 @@ docker run --rm \
   -v "$PWD/mockly.yaml:/config/mockly.yaml:ro" \
   -v "$PWD/mockly.lock:/config/mockly.lock:ro" \
   -v mockly-cache:/cache -e MOCKLY_CACHE_DIR=/cache \
-  -e MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL \
+  -e MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL \
   -p 8080:8080 -p 9091:9091 \
   ghcr.io/dever-labs/mockly:latest \
   start -c /config/mockly.yaml --frozen-lockfile

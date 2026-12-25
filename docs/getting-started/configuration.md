@@ -426,11 +426,16 @@ packs:
   - ref: mockly-registry.acme.internal/payments-team/payments-api:^2.3.0
     path_prefix: /payments     # optional remap
     port_offset: 100           # optional remap
+    allow: [webhooks]          # optional: webhooks, snmp-traps, global-faults, local-network
 ```
 
 `mockly start` resolves, downloads and verifies each pack, pins it in a
 `mockly.lock` next to the config, and merges its mocks in (your own mocks win
-on an id collision). See [Using packs](../packs/using-packs.md).
+on an id collision). A pack's outbound webhooks and SNMP traps are off unless
+its entry allows them, and go to public addresses only unless it also allows
+`local-network`. `allow:` is local policy: `mockly.lock` does not record it
+and `--frozen-lockfile` does not check it. See
+[Using packs](../packs/using-packs.md).
 
 ## Hot-reload with `--watch`
 
@@ -462,7 +467,10 @@ requires a restart.
 With [mock packs](../packs/using-packs.md#-watch-and-packs), a reload re-merges
 the packs from `mockly.lock` and the local cache only: a running Mockly never
 resolves or downloads packs, so adding a pack or changing its tag needs a
-`mockly fetch` (or a restart).
+`mockly fetch` (or a restart). A change to a pack's `allow:` is not applied:
+the reload is refused with `config reload not applied, keeping previous
+config: the change needs a restart, because ...`, and the instance keeps the
+capabilities it started with until it is restarted.
 
 ## TLS
 

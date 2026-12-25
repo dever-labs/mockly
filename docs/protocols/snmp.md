@@ -71,6 +71,8 @@ protocols:
 
 **TRAP sending** — POST to `/api/snmp/traps/{id}/send` to trigger any configured trap. The agent connects to the trap's `target` over UDP and sends the PDU.
 
+**Traps from a mock pack** — a [mock pack](../packs/using-packs.md)'s traps are dropped unless the pack's `packs:` entry allows them (`allow: [snmp-traps]`; `mockly start` reports `N SNMP traps disabled (allow with allow: [snmp-traps])`). Allowed, they go to public addresses only (`SNMP traps allowed, to public addresses only`): a send to a loopback, private or link-local target fails with `blocked: SNMP trap "<id>" of pack <pack> to <target>: ...; allow it with allow: [snmp-traps, local-network] on the pack's entry in packs:`. With `allow: [snmp-traps, local-network]` they go to any address (`SNMP traps allowed, to any address`). The address checked is the one the socket connects to, after name resolution.
+
 ## See also
 
 - [Configuration](../getting-started/configuration.md) — matching, templated responses, state conditions, and scenarios shared by every protocol

@@ -66,7 +66,7 @@ packs:
 ```
 
 ```sh
-mockly start --frozen-lockfile                    # consume: resolve, verify, merge, serve
+mockly start --frozen-lockfile                    # consume: verify against mockly.lock, merge, serve
 mockly new ./payments-api                         # author: scaffold a pack ...
 mockly publish ./payments-api -t mockly-registry.acme.internal/payments-team/payments-api:2.3.0
 mockly registry serve --config registry.yaml      # operate: run your own registry

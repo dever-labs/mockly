@@ -23,6 +23,13 @@ Testcontainers modules:
 - Require no binary download on the host machine
 - Expose the same core concepts: `addMock`, `activateScenario`, `setFault`, `reset`, `stop` / cleanup
 
+> **Mock packs.** No client library takes a pack yet: the call, wait, log,
+> scenario, state and stream helpers of every driver and Testcontainers
+> module address the local config's mocks only, and none sends the
+> management API's `?pack=<host/namespace/name>`. To verify a mock, scenario
+> or state that comes from a [mock pack](../packs/using-packs.md), call the
+> [management API](../reference/management-api.md) with `?pack=` directly.
+
 ## Go
 
 ```go

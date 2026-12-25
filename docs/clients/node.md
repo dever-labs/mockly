@@ -167,6 +167,12 @@ await server.clearCalls('get-orders')
 await server.clearAllCalls()
 ```
 
+These address the local config's mock with that id. Neither this driver nor
+`@dever-labs/mockly-testcontainers` supports `?pack=` yet; a mock from a
+[mock pack](../packs/using-packs.md) is verified through the
+[management API](../reference/management-api.md#call-verification-http)
+directly (`/api/calls/http/<id>?pack=<host/namespace/name>`).
+
 > `clearCalls`/`clearAllCalls` are for clearing call history mid-test without
 > touching mocks, scenarios, or state. If you want a full reset between tests,
 > `server.reset()` already clears recorded calls too — see [Reset and

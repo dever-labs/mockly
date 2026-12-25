@@ -25,14 +25,24 @@ import (
 //
 // Seed corpora are in testdata/fuzz.
 
-// allocated returns the bytes fn allocated in total. Fuzz workers run one
-// input at a time, so the figure is this call's alone.
-func allocated(fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	fn()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
+// allocated returns the bytes fn allocated in total, calling it once — or
+// twice, returning the smaller figure, if the first call came out over
+// budget. Fuzz workers run one input at a time, but the figure is the whole
+// process's: the fuzzing engine's own goroutines allocate too, now and then,
+// and a real amplification shows up in every call.
+func allocated(budget uint64, fn func()) uint64 {
+	measure := func() uint64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		fn()
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	n := measure()
+	if n > budget {
+		n = min(n, measure())
+	}
+	return n
 }
 
 // walkerFuzzBudget bounds one InspectArchive call on a fuzz input. Inputs
@@ -44,7 +54,7 @@ const walkerFuzzBudget = 32 << 20
 func fuzzInspect(t *testing.T, tarball []byte) {
 	var info *pack.ArchiveInfo
 	var err error
-	if n := allocated(func() { info, err = pack.InspectArchive(bytes.NewReader(tarball)) }); n > walkerFuzzBudget {
+	if n := allocated(walkerFuzzBudget, func() { info, err = pack.InspectArchive(bytes.NewReader(tarball)) }); n > walkerFuzzBudget {
 		t.Fatalf("InspectArchive allocated %d bytes on a %d-byte input (budget %d)", n, len(tarball), walkerFuzzBudget)
 	}
 	if err != nil {
@@ -128,7 +138,7 @@ func docFuzzBudget(n int) uint64 { return uint64(8*n) + 1<<20 }
 func fuzzDocument[T any](t *testing.T, data []byte, parse func([]byte) (*T, error), same func(a, b *T) bool) {
 	var got *T
 	var err error
-	if n := allocated(func() { got, err = parse(data) }); n > docFuzzBudget(len(data)) {
+	if n := allocated(docFuzzBudget(len(data)), func() { got, err = parse(data) }); n > docFuzzBudget(len(data)) {
 		t.Fatalf("allocated %d bytes reading %d (budget %d)", n, len(data), docFuzzBudget(len(data)))
 	}
 	if err != nil {

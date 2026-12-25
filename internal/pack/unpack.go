@@ -347,7 +347,7 @@ func walkArchive(r io.Reader, limits archiveLimits, sink entrySink) (*ArchiveInf
 		if hdr.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("pack: tarball entry %q is not a regular file (it is %s)", hdr.Name, tarTypeName(hdr.Typeflag))
 		}
-		name, err := cleanEntryName(hdr.Name)
+		name, err := checkEntryName(hdr.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -475,18 +475,15 @@ func tarTypeName(flag byte) string {
 	return fmt.Sprintf("of tar type %q", flag)
 }
 
-// cleanEntryName normalizes a tar entry name and rejects anything that could
-// escape the extraction directory or that can't be extracted the same way on
-// every platform (see checkPackPath).
-func cleanEntryName(name string) (string, error) {
+// checkEntryName returns a tar entry's name if it is safe to extract: it
+// can't escape the extraction directory, extracts the same way on every
+// platform, and is written in its one clean form (see checkPackPath) — in
+// particular not "a/", "./a" or "a//b". The name is deliberately not cleaned
+// first: tar implementations disagree on whether a regular-file entry named
+// like a directory is a file, a directory or nothing.
+func checkEntryName(name string) (string, error) {
 	if !validPackPath(name) {
 		return "", fmt.Errorf("pack: unsafe tarball entry %q", name)
-	}
-	// One spelling per file. In particular not "a/": tar implementations
-	// disagree on whether a regular-file entry named like a directory is a
-	// file, a directory or nothing.
-	if path.Clean(name) != name {
-		return "", fmt.Errorf("pack: unsafe tarball entry %q: it is not a clean path (no trailing slash, \"./\" or \"//\")", name)
 	}
 	if err := checkPackPath(name); err != nil {
 		return "", fmt.Errorf("pack: unsafe tarball entry %q: %w", name, err)

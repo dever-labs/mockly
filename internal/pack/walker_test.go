@@ -2,6 +2,7 @@ package pack_test
 
 import (
 	"archive/tar"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -291,5 +292,31 @@ func TestLayoutRefusesTheVersionOverTheIndexLimit(t *testing.T) {
 	writeFile(t, filepath.Join(l.Root, "v1/packs/team/api/index.json"), index(pack.MaxIndexVersions-1))
 	if _, err := l.Publish(ref, buildTarball(t, ref, "x"), time.Now()); err != nil {
 		t.Fatalf("one under the limit: %v", err)
+	}
+}
+
+// TestExtendedHeaderAllowanceIsExact: the allowance is a total, counted to
+// the byte. Two 1024-byte extended headers fit 2048 bytes and not 1536,
+// although either alone fits both.
+func TestExtendedHeaderAllowanceIsExact(t *testing.T) {
+	var raw []byte
+	for i, e := range validEntries() {
+		if i < 2 {
+			raw = append(raw, paxHeaderBlock(100)...)
+		}
+		raw = append(raw, rawTarEntry(e.name, tar.TypeReg, int64(len(e.body)), []byte(e.body))...)
+	}
+	if n := len(paxHeaderBlock(100)); n != 1024 {
+		t.Fatalf("the fixture's extended header is %d bytes, not 1024", n)
+	}
+	tb := gzipBytes(t, raw, tarEnd)
+	for limit, ok := range map[int64]bool{2048: true, 2047: false, 1536: false, 1024: false, 1023: false, 0: false} {
+		_, err := pack.InspectArchiveWithHeaderLimit(bytes.NewReader(tb), limit)
+		if ok && err != nil {
+			t.Errorf("allowance %d: %v", limit, err)
+		}
+		if !ok && (err == nil || !strings.Contains(err.Error(), "bytes of extended tar headers")) {
+			t.Errorf("allowance %d: err = %v, want the extended-header limit", limit, err)
+		}
 	}
 }

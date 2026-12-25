@@ -74,11 +74,25 @@ var (
 	// hostnameRe validates a registry hostname: dot-separated labels of
 	// letters, digits and inner hyphens (the Docker domain grammar).
 	hostnameRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
-	// semverRe is the official semver.org 2.0.0 grammar (MAJOR.MINOR.PATCH
-	// with optional -prerelease and +build), at most maxTagLen long.
-	semverRe = cappedRegexp{regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
-		`(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?` +
-		`(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`), maxTagLen}
+	// semverRe is the grammar of a pack version: semver.org 2.0.0
+	// MAJOR.MINOR.PATCH with an optional -prerelease, at most maxTagLen
+	// long, with two restrictions.
+	//
+	// No build metadata ("+build"). Semver says two versions differing only
+	// in build metadata have the same precedence, so "1.0.0" and
+	// "1.0.0+aaa" would be two tags — two directories on a registry, two
+	// different tarballs — that every range and "latest" has to treat as one
+	// version, and which of them a client got would be an accident of
+	// ordering. A pack version is its tag: one spelling per version.
+	//
+	// Bounded numbers. MAJOR, MINOR and PATCH have at most 9 digits and a
+	// numeric prerelease identifier at most 18, so every number fits an
+	// int64 (and the first three an int32) in any implementation; semver
+	// itself puts no bound on them, and "99999999999999999999.0.0" compares
+	// differently depending on who parses it. As in semver, numbers have no
+	// leading zeros.
+	semverRe = cappedRegexp{regexp.MustCompile(`^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})` +
+		`(?:-((?:0|[1-9]\d{0,17}|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d{0,17}|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$`), maxTagLen}
 )
 
 // truncateForError shortens an over-long (rejected) part of a reference so
@@ -147,8 +161,23 @@ func validateHost(host string) error {
 	return nil
 }
 
-// isSemver reports whether s is a valid semver 2.0.0 version.
+// isSemver reports whether s is a valid pack version (see semverRe): what a
+// published tag, a lock's resolved_tag and the base of a range must be.
 func isSemver(s string) bool { return semverRe.MatchString(s) }
+
+var tenDigitsRe = regexp.MustCompile(`\d{10}`)
+
+// tagProblem says what is wrong with a version that isSemver refuses, for
+// the two cases that deserve more than "invalid".
+func tagProblem(version string) string {
+	switch {
+	case strings.Contains(version, "+"):
+		return "build metadata (\"+...\") is not allowed in a pack version: versions differing only in build metadata would be the same version"
+	case tenDigitsRe.MatchString(strings.SplitN(version, "-", 2)[0]):
+		return "a version number may have at most 9 digits"
+	}
+	return ""
+}
 
 // ParseReference parses a Docker/OCI-style pack reference. A missing host is
 // filled from defaultHost(); a missing tag is left empty (meaning latest).
@@ -231,11 +260,17 @@ func validateTag(tag, orig string) error {
 		return nil
 	case strings.HasPrefix(tag, "^"), strings.HasPrefix(tag, "~"):
 		if base := tag[1:]; !isSemver(base) {
+			if why := tagProblem(base); why != "" {
+				return fmt.Errorf("pack: invalid range tag %q in reference %q: %s", tag, orig, why)
+			}
 			return fmt.Errorf("pack: invalid range tag %q in reference %q (expected %c<major.minor.patch>)", tag, orig, tag[0])
 		}
 		return nil
 	default:
 		if !isSemver(tag) {
+			if why := tagProblem(tag); why != "" {
+				return fmt.Errorf("pack: invalid tag %q in reference %q: %s", tag, orig, why)
+			}
 			return fmt.Errorf("pack: invalid tag %q in reference %q (expected exact semver, ^range or ~range)", tag, orig)
 		}
 		return nil

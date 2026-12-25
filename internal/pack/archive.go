@@ -58,6 +58,10 @@ var fixedModTime = time.Unix(0, 0).UTC()
 // the tarball containing manifest.json + info.json + the entrypoint + included
 // files (at their original relative paths) + CHECKSUMS.sha256. No network I/O.
 func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, error) {
+	// ref may have been built by hand rather than parsed.
+	if err := validateTag(ref.Tag, ref.String()); err != nil {
+		return nil, err
+	}
 	pf, err := LoadPackFile(sourceDir)
 	if err != nil {
 		return nil, err

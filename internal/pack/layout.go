@@ -70,6 +70,9 @@ func validatePublishRef(ref Reference) error {
 		return fmt.Errorf("pack: invalid name %q", truncateForError(ref.Name))
 	}
 	if !isSemver(ref.Tag) {
+		if why := tagProblem(ref.Tag); why != "" && len(ref.Tag) <= maxTagLen {
+			return fmt.Errorf("pack: invalid version tag %q: %s", ref.Tag, why)
+		}
 		return fmt.Errorf("pack: publish needs an exact version tag, got %q", truncateForError(ref.Tag))
 	}
 	return nil

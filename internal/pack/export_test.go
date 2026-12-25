@@ -117,3 +117,15 @@ const (
 // JSONEscapedLen exposes the size estimate for a string about to be
 // marshalled.
 var JSONEscapedLen = jsonEscapedLen
+
+// InspectArchiveWithHeaderLimit is InspectArchive with the given allowance
+// for extended tar headers.
+func InspectArchiveWithHeaderLimit(r io.Reader, headerBytes int64) (*ArchiveInfo, error) {
+	limits := defaultArchiveLimits
+	limits.headerBytes = headerBytes
+	return walkArchive(r, limits, nil)
+}
+
+// IsWindowsDeviceName exposes the Windows device-name check for a path
+// segment.
+var IsWindowsDeviceName = isWindowsDeviceName

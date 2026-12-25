@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -18,29 +17,55 @@ const (
 	maxPackPathDepth    = 32
 )
 
-// windowsReservedNames are the device names Windows resolves in every
+// windowsDeviceNames are the device names Windows resolves in every
 // directory, with or without an extension ("NUL", "nul.txt", "COM1.tar.gz").
-var windowsReservedNames = map[string]bool{
-	"CON": true, "PRN": true, "AUX": true, "NUL": true, "CONIN$": true, "CONOUT$": true,
-	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
-	"COM¹": true, "COM²": true, "COM³": true,
-	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
-	"LPT¹": true, "LPT²": true, "LPT³": true,
+// COM0 and LPT0 are reserved though no such device exists, and the digits of
+// COM1-9 / LPT1-9 may also be written as the superscripts ¹ ² ³.
+var windowsDeviceNames = func() map[string]bool {
+	names := map[string]bool{"CON": true, "PRN": true, "AUX": true, "NUL": true, "CONIN$": true, "CONOUT$": true}
+	for _, port := range []string{"COM", "LPT"} {
+		for _, digit := range []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3"} {
+			names[port+digit] = true
+		}
+	}
+	return names
+}()
+
+// isWindowsDeviceName reports whether a path segment names a Windows device:
+// its stem — everything before the first dot, less trailing spaces, in any
+// letter case — is one of windowsDeviceNames. (The characters a pack path
+// may use rule out "$", superscripts and spaces by themselves; the list is
+// complete regardless, so this function is right whatever calls it.)
+func isWindowsDeviceName(segment string) bool {
+	stem, _, _ := strings.Cut(segment, ".")
+	return windowsDeviceNames[strings.ToUpper(strings.TrimRight(stem, " "))]
 }
 
 // metadataNames are the documents every pack carries at its root.
 var metadataNames = []string{manifestFileName, infoFileName, checksumsFileName}
 
+// packPathChars are the characters a path segment in a pack may consist of.
+const packPathChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+=,@"
+
 // checkPackPath reports why a cleaned, slash-separated relative path may not
 // be the name of a file in a pack, or nil. On top of validPackPath (relative,
-// no "..", no backslash) a name must extract to the same file on Linux, macOS
-// and Windows — the cache and the registry may be on any of them:
+// no "..", no backslash) a name must be the same file, spelled the same way,
+// on Linux, macOS and Windows — the cache and the registry may be on any of
+// them:
 //
-//   - valid UTF-8 without control characters, and none of < > : " | ? *
-//     (":" alone would name an NTFS alternate data stream);
-//   - no path segment ending in a dot or a space (Windows strips them), and
-//     none that is a Windows device name (CON, NUL, COM1, ... with or without
-//     an extension);
+//   - only the ASCII letters and digits and . _ - + = , @ in its segments.
+//     That one rule is what makes every other question about a name go
+//     away: no control characters (C0, DEL or C1), no bidirectional or
+//     zero-width format characters that make a name display as another, no
+//     Unicode normalisation (a file named in NFC and one in NFD are one
+//     file on macOS and two on Linux), no case folding beyond A-Z, none of
+//     the characters Windows forbids (< > : " | ? * and space-terminated
+//     names), and nothing a shell or a URL needs quoted. "~" is left out
+//     because Windows aliases long names as 8.3 short names ("MOCKLY~1.YAM")
+//     and a file so named could shadow another;
+//   - no path segment ending in a dot (Windows strips it), and none that is
+//     a Windows device name (CON, NUL, COM1, ... with or without an
+//     extension);
 //   - at most maxPackPathBytes long, maxPackPathDepth segments deep, each
 //     segment at most maxPackSegmentBytes;
 //   - not a letter-case variant of manifest.json, info.json or
@@ -53,18 +78,12 @@ func checkPackPath(name string) error {
 	if !validPackPath(name) {
 		return errors.New(`it must be a relative path without ".." or backslashes`)
 	}
-	if !utf8.ValidString(name) {
-		return errors.New("it is not valid UTF-8")
-	}
 	if len(name) > maxPackPathBytes {
 		return fmt.Errorf("it is %d bytes long, over the %d-byte limit", len(name), maxPackPathBytes)
 	}
 	for _, r := range name {
-		switch {
-		case r < 0x20 || r == 0x7f:
-			return fmt.Errorf("it contains the control character %U", r)
-		case strings.ContainsRune(`<>:"|?*`, r):
-			return fmt.Errorf("it contains %q, which is not allowed in file names on Windows", r)
+		if r != '/' && (r >= utf8.RuneSelf || !strings.ContainsRune(packPathChars, r)) {
+			return fmt.Errorf("it contains %q (%U); file names in a pack may only use the ASCII letters and digits and . _ - + = , @", r, r)
 		}
 	}
 	depth := 0
@@ -80,11 +99,10 @@ func checkPackPath(name string) error {
 		if len(seg) > maxPackSegmentBytes {
 			return fmt.Errorf("its segment %q is %d bytes long, over the %d-byte limit", seg, len(seg), maxPackSegmentBytes)
 		}
-		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
-			return fmt.Errorf("its segment %q ends in a dot or a space, which Windows strips", seg)
+		if strings.HasSuffix(seg, ".") {
+			return fmt.Errorf("its segment %q ends in a dot, which Windows strips", seg)
 		}
-		stem, _, _ := strings.Cut(seg, ".")
-		if windowsReservedNames[strings.ToUpper(strings.TrimRight(stem, " "))] {
+		if isWindowsDeviceName(seg) {
 			return fmt.Errorf("its segment %q is a reserved device name on Windows", seg)
 		}
 	}
@@ -96,33 +114,9 @@ func checkPackPath(name string) error {
 	return nil
 }
 
-// foldKey maps a name to a key that is equal for names differing only in
-// letter case (Unicode simple case folding: each rune is replaced by the
-// smallest member of its fold orbit).
-func foldKey(name string) string {
-	ascii := true
-	for i := 0; i < len(name); i++ {
-		if name[i] >= utf8.RuneSelf {
-			ascii = false
-			break
-		}
-	}
-	if ascii {
-		return strings.ToLower(name)
-	}
-	return strings.Map(func(r rune) rune {
-		lowest := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			lowest = min(lowest, f)
-		}
-		// ASCII letters fold onto themselves in upper case first; keep the
-		// result consistent with the ASCII fast path.
-		if lowest < utf8.RuneSelf {
-			return unicode.ToLower(lowest)
-		}
-		return lowest
-	}, name)
-}
+// foldKey maps a (validated, so ASCII) name to a key that is equal for names
+// differing only in letter case.
+func foldKey(name string) string { return strings.ToLower(name) }
 
 // nameSet collects the file names of one pack and refuses a name that can't
 // coexist with those already in it on some filesystem: a duplicate, a name

@@ -442,6 +442,8 @@ jobs:
   # `packages: write` are only ever granted on a real `release` event, never
   # ambiently available during ordinary push/PR runs.
   publish-release:
+    # deploy.yml looks this job up by this name in the run that built an image
+    # (its step "The build run is this tag's ci.yml run"); change both together.
     name: Publish release assets
     # helm-chart: the registry chart is released with the image (deploy.yml), so
     # its checks gate the publish like the tests do. A needed job that failed or
@@ -457,7 +459,8 @@ jobs:
       contents: write # attach release assets
       packages: write # push the Docker image to ghcr.io
       id-token: write # OpenBao login, to mint the tap/scoop App token
-      actions: write # start deploy.yml (last step)
+    outputs:
+      image_digest: ${{ steps.image.outputs.digest }}
     env:
       GORELEASER_VERSION: "2.18.3"
     steps:
@@ -543,28 +546,96 @@ jobs:
           TAP_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
         run: goreleaser release --clean
 
-      # The image is on GHCR now. deploy.yml signs it, publishes the
-      # mockly-registry Helm chart and opens the prod PR in dever-labs/homelab.
-      # It is started on the tag, not called from here, because the signatures
-      # must carry the identity .../.github/workflows/deploy.yml@refs/tags/vX.Y.Z:
-      # that is what homelab's signature policy and the OpenBao cd-mockly role
-      # trust. (A workflow_dispatch is one of the few events GITHUB_TOKEN may
-      # start.) A failure there never touches the assets published above.
-      - name: Start the registry deploy (deploy.yml on the tag)
+      # The digest of the image that was just pushed, taken here, in the job that
+      # pushed it: deploy.yml signs this digest and nothing else. goreleaser
+      # records it per pushed tag (dist/artifacts.json, from `docker push`); the
+      # registry must serve the same digest for :X.Y.Z and :vX.Y.Z right now.
+      - name: Digest of the image goreleaser pushed
+        id: image
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/dever-labs/mockly
+          version="${TAG#v}"
+          recorded() {
+            jq -r --arg name "$1" '[.[] | select(.type == "Published Docker Image" and .name == $name) | .extra.Digest // empty] | unique | join(" ")' dist/artifacts.json
+          }
+          resolve() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest // empty'; }
+          digest=$(recorded "${image}:${version}")
+          if [ -z "${digest}" ]; then
+            # Tags from before the plain-semver image tag was added (re-published
+            # by workflow_dispatch) push only :vX.Y.Z; they have no registry
+            # deploy either. start-deploy decides: it fails if this tag has a
+            # deploy.yml and no digest came from here.
+            echo "::notice::goreleaser pushed no ${image}:${version} at this tag; no digest is passed on"
+            exit 0
+          fi
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::dist/artifacts.json records '${digest}' for ${image}:${version}, not one digest"; exit 1; }
+          for ref in "${image}:${version}" "${image}:${TAG}"; do
+            got=$(resolve "${ref}") || got=""
+            [ "${got}" = "${digest}" ] \
+              || { echo "::error::${ref} is ${got:-missing} in the registry, but goreleaser pushed ${digest}"; exit 1; }
+            rec=$(recorded "${ref}")
+            [ -z "${rec}" ] || [ "${rec}" = "${digest}" ] \
+              || { echo "::error::goreleaser recorded ${rec} for ${ref}, not ${digest}"; exit 1; }
+          done
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Image"
+            echo
+            echo "\`${image}:${version}\` and \`:${TAG}\` are \`${digest}\`."
+            echo
+            echo "To redo the registry deploy by hand (Actions -> Deploy, on ${TAG}, dry run off):"
+            echo "\`image_digest\` = \`${digest}\`, \`build_run_id\` = \`${GITHUB_RUN_ID}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ─── Start the registry deploy ──────────────────────────────────────────────
+  # The image is on GHCR now. deploy.yml signs it, publishes the mockly-registry
+  # Helm chart and opens the prod PR in dever-labs/homelab. It is started on the
+  # tag, not called from here, because the signatures must carry the identity
+  # .../.github/workflows/deploy.yml@refs/tags/vX.Y.Z: that is what homelab's
+  # signature policy and the OpenBao cd-mockly role trust. (A workflow_dispatch
+  # is one of the few events GITHUB_TOKEN may start.)
+  #
+  # A job of its own, with nothing but `actions: write`: publish-release holds
+  # the release credentials and should not also be able to start workflows, and
+  # if starting the deploy fails, "Re-run failed jobs" repeats only this job,
+  # not goreleaser.
+  start-deploy:
+    name: Start the registry deploy
+    needs: [publish-release]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start deploy.yml
+      contents: read # look for deploy.yml at the tag
+    steps:
+      - name: Start deploy.yml on the tag
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          IMAGE_DIGEST: ${{ needs.publish-release.outputs.image_digest }}
         run: |
           set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::'${TAG}' is not a release tag like v0.18.0"; exit 1; }
           # Tags from before deploy.yml existed (re-published by workflow_dispatch)
-          # have no workflow to start.
-          if ! git cat-file -e "HEAD:.github/workflows/deploy.yml" 2>/dev/null; then
-            echo "::notice::${TAG} has no deploy.yml; the registry deploy is skipped"
-            exit 0
+          # have no workflow to start. Only a clear "not found" counts as that.
+          if ! out=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/deploy.yml?ref=${TAG}" --jq .path 2>&1); then
+            if grep -q "HTTP 404" <<<"${out}"; then
+              echo "::notice::${TAG} has no deploy.yml; the registry deploy is skipped"
+              exit 0
+            fi
+            echo "::error::could not look for deploy.yml at ${TAG}: ${out}"
+            exit 1
           fi
-          gh workflow run deploy.yml --ref "${TAG}" -f dry_run=false -f build_run_id="${GITHUB_RUN_ID}"
-          echo "Started deploy.yml on ${TAG}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml" >> "$GITHUB_STEP_SUMMARY"
+          [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::publish-release passed on no image digest ('${IMAGE_DIGEST}'), so deploy.yml has nothing to sign; see that job's step 'Digest of the image goreleaser pushed'"; exit 1; }
+          gh workflow run deploy.yml --ref "${TAG}" \
+            -f dry_run=false -f image_digest="${IMAGE_DIGEST}" -f build_run_id="${GITHUB_RUN_ID}"
+          echo "Started deploy.yml on ${TAG} for ${IMAGE_DIGEST}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml" >> "$GITHUB_STEP_SUMMARY"
 
   # ─── Publish NuGet package ──────────────────────────────────────────────────
   nuget-publish:

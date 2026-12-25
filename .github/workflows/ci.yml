@@ -233,6 +233,57 @@ jobs:
       - name: Run .NET testcontainers tests
         run: dotnet test clients/dotnet --filter "Category=Integration" -v minimal
 
+  # ─── Helm chart (pack registry) ─────────────────────────────────────────────
+  # helm/mockly-registry: `helm lint --strict` and `helm template | kubeconform`
+  # for every values file in the chart's ci/ directory, the guards, and the chart
+  # contract deploy.yml relies on. Same script as `make helm-check`.
+  helm-chart:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KUBECONFORM_VERSION: "0.8.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      # A re-publish (workflow_dispatch) of a tag from before the chart existed
+      # has nothing to check.
+      - name: Is there a chart at this ref?
+        id: chart
+        run: |
+          if [ -x scripts/helm-check.sh ] && [ -f helm/mockly-registry/Chart.yaml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no Helm chart at this ref; nothing to check"
+          fi
+
+      - name: Setup Helm
+        if: steps.chart.outputs.present == 'true'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+
+      - name: Install kubeconform (checksum verified)
+        if: steps.chart.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base="https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}"
+          curl -sSfL "${base}/kubeconform-linux-amd64.tar.gz" -o kubeconform-linux-amd64.tar.gz
+          curl -sSfL "${base}/CHECKSUMS" -o kubeconform_checksums.txt
+          grep " kubeconform-linux-amd64.tar.gz\$" kubeconform_checksums.txt | sha256sum -c -
+          tar xzf kubeconform-linux-amd64.tar.gz kubeconform
+          sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
+          kubeconform -v
+
+      - name: Lint, render and validate the chart
+        if: steps.chart.outputs.present == 'true'
+        env:
+          REQUIRE_KUBECONFORM: "1"
+        run: ./scripts/helm-check.sh
+
   # ─── Cross-platform binaries, checksums & Docker image (goreleaser) ────────
   # goreleaser (.goreleaser.yaml) cross-compiles all 5 targets, generates
   # checksums.txt, and builds the release Docker image in one pass, replacing

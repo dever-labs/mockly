@@ -1014,3 +1014,43 @@ func TestStartupLogsACorrectedDigest(t *testing.T) {
 		t.Fatalf("index after the restart: %s %s", resp.Status, body)
 	}
 }
+
+// TestStartupRefusesADamagedTarball: a pack.tar.gz replaced behind the
+// registry's back (manifest.json intact) is logged at error level as
+// damaged, the index keeps the published digest, and the tarball is not
+// served: bytes that don't match the manifest never leave the registry.
+func TestStartupRefusesADamagedTarball(t *testing.T) {
+	s := newServer(t, nil)
+	s.publish("team/api:1.0.0", "v1")
+	other := newServer(t, nil)
+	other.publish("team/api:1.0.0", "v2")
+	other.close()
+	s.close()
+	before := readFileT(t, filepath.Join(s.storage, "v1", "packs", "team", "api", "index.json"))
+	replacement := readFileT(t, filepath.Join(other.storage, "v1", "packs", "team", "api", "1.0.0", pack.TarballName))
+	write(t, filepath.Join(s.storage, "v1", "packs", "team", "api", "1.0.0", pack.TarballName), replacement)
+
+	var logs syncBuffer
+	s2 := newServerLogging(t, func(c *registry.Config) { c.Storage, c.LogFormat = s.storage, "json" }, &logs)
+	for _, want := range []string{`"level":"ERROR"`, `"msg":"reconciled pack"`, `"pack":"team/api"`, `"damaged":1`, `"corrected":0`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the startup log has no %s:\n%s", want, logs.String())
+		}
+	}
+	if resp, body := s2.get("/v1/packs/team/api/index.json", ""); resp.StatusCode != 200 || string(body) != before {
+		t.Fatalf("index after the restart: %s %s, want it unchanged", resp.Status, body)
+	}
+	resp, body := s2.get("/v1/packs/team/api/1.0.0/"+pack.TarballName, "")
+	if resp.StatusCode < 500 || string(body) == replacement {
+		t.Fatalf("the damaged tarball: %s, want a 5xx and none of its bytes", resp.Status)
+	}
+}
+
+func readFileT(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}

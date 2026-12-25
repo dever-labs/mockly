@@ -30,9 +30,17 @@ type ReconcileReport struct {
 	// resolves but can't be downloaded, which an operator needs to know.
 	Missing []string
 	// Corrected are the tags whose index entry stated another tarball digest
-	// than the pack.tar.gz in their directory has. The directory is what is
-	// served and what clients verify, so the index was changed to match it.
+	// than the pack.tar.gz in their directory has, where that tarball is
+	// exactly the one (size and digest) the directory's manifest.json names.
+	// The directory vouches for itself, so the index was changed to match it.
 	Corrected []string
+	// Damaged are the tags whose directory holds a pack.tar.gz that is not
+	// the one its own manifest.json names (another size or digest), or whose
+	// manifest.json is unusable or names another pack or tag. Nothing on
+	// disk vouches for those bytes, so the index keeps the digest the tag
+	// was published with, and a registry refuses to serve the tarball until
+	// an operator restores it.
+	Damaged []string
 	// Incomplete are directories under the pack that are neither listed nor
 	// a complete version (leftovers of an interrupted write, or a tarball
 	// that is not the one its manifest.json names). They are left alone; a
@@ -44,7 +52,7 @@ type ReconcileReport struct {
 
 // Notable reports whether there is anything in the report worth logging.
 func (r *ReconcileReport) Notable() bool {
-	return r.IndexProblem != "" || len(r.Added) > 0 || len(r.Missing) > 0 || len(r.Corrected) > 0 || len(r.Incomplete) > 0 || r.Rewritten
+	return r.IndexProblem != "" || len(r.Added) > 0 || len(r.Missing) > 0 || len(r.Corrected) > 0 || len(r.Damaged) > 0 || len(r.Incomplete) > 0 || r.Rewritten
 }
 
 // String renders the report on one line, for a log.
@@ -61,6 +69,9 @@ func (r *ReconcileReport) String() string {
 	}
 	if len(r.Corrected) > 0 {
 		parts = append(parts, "corrected the digest listed for "+strings.Join(r.Corrected, ", "))
+	}
+	if len(r.Damaged) > 0 {
+		parts = append(parts, "damaged (tarball does not match its manifest.json): "+strings.Join(r.Damaged, ", "))
 	}
 	if len(r.Incomplete) > 0 {
 		parts = append(parts, "incomplete directories left alone: "+strings.Join(r.Incomplete, ", "))
@@ -82,10 +93,11 @@ func (r *ReconcileReport) String() string {
 //     that size and digest — that the index doesn't list is added, with the
 //     tarball's modification time as its publish time;
 //   - an index entry stating another digest than its directory's tarball has
-//     is corrected to the tarball's (reported as Corrected): every listed
-//     version's tarball is hashed, which makes a reconcile proportional to
-//     what the pack stores — it runs at startup and on repair, not per
-//     request;
+//     is corrected to the tarball's (reported as Corrected) when that tarball
+//     is the one its manifest.json names; when it is not, the entry is kept
+//     and the version reported as Damaged. Every listed version's tarball is
+//     hashed, which makes a reconcile proportional to what the pack stores —
+//     it runs at startup and on repair, not per request;
 //   - ordering and "latest" are recomputed.
 //
 // It never drops the entry of a version whose directory is complete, and it
@@ -204,12 +216,16 @@ func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *Reconcil
 			report.Missing = append(report.Missing, v.Tag)
 			continue
 		}
-		have, _, err := hashFile(filepath.Join(verDir, TarballName))
-		if err != nil {
-			return nil, nil, err
-		}
-		if have != v.SHA256 {
-			v.SHA256 = have
+		// The directory only overrides the index when it vouches for
+		// itself: a tarball that is not the one its own manifest.json
+		// names was changed (or cut short) behind the registry's back, and
+		// the index's digest is the only record left of what was published.
+		stored, ok := completeVersion(verDir, repo, v.Tag)
+		switch {
+		case !ok:
+			report.Damaged = append(report.Damaged, v.Tag)
+		case stored.SHA256 != v.SHA256:
+			v.SHA256 = stored.SHA256
 			report.Corrected = append(report.Corrected, v.Tag)
 		}
 	}

@@ -211,16 +211,20 @@ index visibly damaged). Each pack that needed it is logged as
 `reconciled pack`, with counts:
 
 ```json
-{"level":"ERROR","msg":"reconciled pack","pack":"team/demo","report":"team/demo: corrected the digest listed for 1.0.0","indexed":0,"missing":0,"corrected":1,"incomplete":0,"index_rewritten":true}
+{"level":"ERROR","msg":"reconciled pack","pack":"team/demo","report":"team/demo: corrected the digest listed for 1.0.0","indexed":0,"missing":0,"corrected":1,"damaged":0,"incomplete":0,"index_rewritten":true}
 ```
 
 `indexed` versions were on disk but not listed, `missing` ones were listed but
 are not on disk (they resolve but can't be downloaded until published again),
-`corrected` ones were listed with a digest other than their tarball's (the
-index now lists the tarball's; clients that locked the old digest get a
-mismatch), and `incomplete` ones were half-written. The line is at `ERROR`
-level when anything is `missing` or `corrected` — the storage was changed
-behind the registry's back — and at `WARN` otherwise.
+`corrected` ones were listed with a digest other than their tarball's while
+the tarball is exactly the one (size and digest) its own `manifest.json`
+names (the index now lists the tarball's; clients that locked the old digest
+get a mismatch), `damaged` ones have a tarball that is not the one their
+`manifest.json` names (the index keeps the published digest, and downloading
+the tarball answers `500` until the file is restored and the server
+restarted), and `incomplete` ones were half-written. The line is at `ERROR`
+level when anything is `missing`, `corrected` or `damaged` — the storage was
+changed behind the registry's back — and at `WARN` otherwise.
 
 ### One registry per storage directory
 
@@ -446,7 +450,7 @@ Worth alerting on: `mockly_registry_storage_readable == 0` (reads fail),
 approaching `storage_min_free_bytes`, a rising
 `publishes_total{result="error"}`, and on a mirror
 `mirror_pulls_total{result="error"}`. A `reconciled pack` line at `ERROR`
-(digests `corrected`, versions `missing`) is only in the log; there is no
+(digests `corrected`, versions `missing` or `damaged`) is only in the log; there is no
 metric for it.
 
 ## Security notes

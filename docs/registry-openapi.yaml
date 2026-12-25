@@ -182,6 +182,16 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/MirrorThrottled"
+        "500":
+          description: |
+            The stored tarball is damaged: it is not the one (size and
+            digest) the version's manifest names. The registry found it at
+            startup and logged it; it serves none of those bytes until the
+            file is restored and the server restarted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "502":
           $ref: "#/components/responses/UpstreamUnavailable"
         "503":

@@ -430,3 +430,37 @@ func TestReconcileOfAPackThatWasNeverPublished(t *testing.T) {
 		t.Fatal("an invalid pack name was accepted")
 	}
 }
+
+// TestReconcileReportsAReplacedTarballAsDamaged is the regression test for
+// Reconcile "correcting" the index to whatever pack.tar.gz is on disk: with
+// the tarball replaced and manifest.json intact, the directory no longer
+// vouches for itself, so the index keeps the digest the version was
+// published with and the version is reported as Damaged, not Corrected.
+func TestReconcileReportsAReplacedTarballAsDamaged(t *testing.T) {
+	l := pack.Layout{Root: t.TempDir()}
+	digests := publishVersions(t, l, time.Now(), "1.0.0", "1.1.0")
+	indexPath := filepath.Join(l.Root, "v1/packs/team/api/index.json")
+	before := mustRead(t, indexPath)
+	ref := mustRef(t, "reg.example/team/api:1.0.0")
+	other := buildTarball(t, ref, "someone else's bytes")
+	if err := os.WriteFile(filepath.Join(l.Root, "v1/packs/team/api/1.0.0", pack.TarballName), other, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := l.Reconcile("team", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(rep.Damaged, ",") != "1.0.0" || len(rep.Corrected) != 0 || rep.Rewritten || !rep.Notable() {
+		t.Fatalf("report = %+v, want 1.0.0 damaged and nothing corrected", rep)
+	}
+	if !strings.Contains(rep.String(), "damaged (tarball does not match its manifest.json): 1.0.0") {
+		t.Fatalf("report reads %q", rep)
+	}
+	if mustRead(t, indexPath) != before {
+		t.Fatal("the index was rewritten for a damaged version")
+	}
+	ix := readIndex(t, l, "team/api")
+	if got := ix.Find("1.0.0").SHA256; got != digests["1.0.0"] {
+		t.Fatalf("the index lists %s for 1.0.0, want the published %s", got, digests["1.0.0"])
+	}
+}

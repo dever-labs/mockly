@@ -99,7 +99,7 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId = null)
         => GetLogsAsync(matchedId, default);
 
-    /// <inheritdoc cref="IMocklyServer.GetLogsAsync"/>
+    /// <inheritdoc cref="IMocklyServer.GetLogsAsync(string?)"/>
     public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, CancellationToken cancellationToken)
         => GetLogsAsync(matchedId, null, cancellationToken);
 
@@ -123,7 +123,7 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task<int> GetLogsCountAsync(string? matchedId = null)
         => GetLogsCountAsync(matchedId, default);
 
-    /// <inheritdoc cref="IMocklyServer.GetLogsCountAsync"/>
+    /// <inheritdoc cref="IMocklyServer.GetLogsCountAsync(string?)"/>
     public Task<int> GetLogsCountAsync(string? matchedId, CancellationToken cancellationToken)
         => GetLogsCountAsync(matchedId, null, cancellationToken);
 
@@ -227,7 +227,7 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task<CallSummary> GetCallsAsync(string mockId)
         => GetCallsAsync(mockId, default);
 
-    /// <inheritdoc cref="IMocklyServer.GetCallsAsync"/>
+    /// <inheritdoc cref="IMocklyServer.GetCallsAsync(string)"/>
     public Task<CallSummary> GetCallsAsync(string mockId, CancellationToken cancellationToken = default)
         => GetCallsAsync(mockId, null, cancellationToken);
 
@@ -243,7 +243,7 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task ClearCallsAsync(string mockId)
         => ClearCallsAsync(mockId, default);
 
-    /// <inheritdoc cref="IMocklyServer.ClearCallsAsync"/>
+    /// <inheritdoc cref="IMocklyServer.ClearCallsAsync(string)"/>
     public Task ClearCallsAsync(string mockId, CancellationToken cancellationToken = default)
         => ClearCallsAsync(mockId, null, cancellationToken);
 
@@ -267,7 +267,7 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task<CallSummary> WaitForCallsAsync(string mockId, int count = 1, TimeSpan? timeout = null)
         => WaitForCallsAsync(mockId, count, timeout, default);
 
-    /// <inheritdoc cref="IMocklyServer.WaitForCallsAsync"/>
+    /// <inheritdoc cref="IMocklyServer.WaitForCallsAsync(string, int, TimeSpan?)"/>
     public Task<CallSummary> WaitForCallsAsync(string mockId, int count, TimeSpan? timeout, CancellationToken cancellationToken)
         => WaitForCallsAsync(mockId, count, timeout, null, cancellationToken);
 

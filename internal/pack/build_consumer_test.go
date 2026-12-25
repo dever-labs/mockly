@@ -3,6 +3,7 @@ package pack_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -199,7 +200,12 @@ func TestBuildRequiresAnExactVersion(t *testing.T) {
 			}
 		}
 	}
-	for _, tag := range []string{"1.0.0", "2.3.0-rc.1", "1.0.0+build.5"} {
+	// Build metadata is not part of a pack version (two spellings of one
+	// version): refused by the tag grammar, before anything is built.
+	if _, err := pack.Build(dir, pack.Reference{Host: "reg.example", Namespace: "team", Name: "kc", Tag: "1.0.0+build.5"}, pack.BuildOptions{DryRun: true}); err == nil || !strings.Contains(err.Error(), "build metadata") {
+		t.Fatalf("tag 1.0.0+build.5: err = %v, want build metadata refused", err)
+	}
+	for _, tag := range []string{"1.0.0", "2.3.0-rc.1"} {
 		if _, err := pack.Build(dir, mustRef(t, "reg.example/team/kc:"+tag), pack.BuildOptions{DryRun: true}); err != nil {
 			t.Fatalf("tag %q: %v", tag, err)
 		}
@@ -232,5 +238,49 @@ func TestBuildEnforcesTarballSizeLimit(t *testing.T) {
 	pack.SetMaxBuiltTarballBytes(size)
 	if _, err := pack.Build(dir, ref, pack.BuildOptions{DryRun: true}); err != nil {
 		t.Fatalf("a tarball of exactly the limit: %v", err)
+	}
+}
+
+// TestBuiltFootprintSurvivesTheStrictReader is the regression test for the
+// strict manifest reader skipping an endpoint's passive_ports: every pack
+// with an FTP server was built with the range in its footprint, read back
+// without it, and then refused by Build's own CheckLoadable (and by every
+// consumer) as declaring less than its config binds. What Build writes must
+// read back as written, for every protocol with something besides a port.
+func TestBuiltFootprintSurvivesTheStrictReader(t *testing.T) {
+	dir := packSource(t, map[string]string{"mockly.yaml": `protocols:
+  ftp:
+    enabled: true
+    port: 2121
+    passive_port_start: 40000
+  coap:
+    enabled: true
+    port: 5683
+    mocks:
+      - {id: temp, method: GET, path: /sensors/temp, response: {code: "2.05", payload: "21"}}
+  graphql:
+    enabled: true
+    port: 4000
+    path: /gql
+  grpc:
+    enabled: true
+    port: 9000
+`})
+	res, err := pack.Build(dir, mustRef(t, "reg.example/team/ftp-coap:1.0.0"), pack.BuildOptions{OutputPath: filepath.Join(t.TempDir(), "p.tar.gz")})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if ftp := res.Manifest.Footprint["ftp"]; len(ftp) != 1 || ftp[0].PassivePorts == nil || *ftp[0].PassivePorts != (pack.PortRange{From: 40000, To: 40999}) {
+		t.Fatalf("fixture: the built ftp footprint is %+v, want the passive range 40000-40999", ftp)
+	}
+	info, err := pack.InspectArchiveFile(res.TarballPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(info.Manifest.Footprint, res.Manifest.Footprint) {
+		t.Fatalf("footprint read back = %+v\nwant as built %+v", info.Manifest.Footprint, res.Manifest.Footprint)
+	}
+	if _, err := pack.CheckLoadable(res.TarballPath); err != nil {
+		t.Fatalf("a consumer would refuse the pack: %v", err)
 	}
 }

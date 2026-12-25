@@ -836,6 +836,12 @@ func TestResponseHeaders(t *testing.T) {
 	if resp, _ := s.get("/v1/packs/team/api/index.json", ""); resp.Header.Get("Cache-Control") != "no-cache" {
 		t.Errorf("index.json Cache-Control = %q, want no-cache", resp.Header.Get("Cache-Control"))
 	}
+	// No error is cacheable, whatever the handler meant to cache on success.
+	for _, p := range []string{"/v1/packs/team/nope/index.json", "/v1/packs/team/api/9.9.9/" + pack.TarballName, "/v1/packs/team/api/1.0.0/other.json"} {
+		if resp, _ := s.get(p, ""); resp.StatusCode != http.StatusNotFound || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %s with Cache-Control %q, want 404 and no-store", p, resp.Status, resp.Header.Get("Cache-Control"))
+		}
+	}
 
 	// On a private registry what was read with a token must not land in a
 	// shared cache.
@@ -1043,6 +1049,11 @@ func TestStartupRefusesADamagedTarball(t *testing.T) {
 	resp, body := s2.get("/v1/packs/team/api/1.0.0/"+pack.TarballName, "")
 	if resp.StatusCode < 500 || string(body) == replacement {
 		t.Fatalf("the damaged tarball: %s, want a 5xx and none of its bytes", resp.Status)
+	}
+	// Not the immutable header of a version file: a shared cache would keep
+	// answering the 500 for a year after the version is repaired.
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("the damaged tarball's %s has Cache-Control %q, want no-store", resp.Status, got)
 	}
 }
 

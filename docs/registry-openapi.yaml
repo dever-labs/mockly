@@ -633,6 +633,9 @@ components:
           min_free_bytes: 268435456
 
     Error:
+      description: |
+        The body of every error response. Errors are served with
+        `Cache-Control: no-store`, whatever the endpoint caches on success.
       type: object
       required: [error]
       properties:

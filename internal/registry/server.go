@@ -638,17 +638,19 @@ func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Versions are immutable, so every file under a tag caches forever.
-	if s.cfg.Private {
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	}
 	if _, damaged := s.damaged.Load(ref.Repository() + ":" + ref.Tag); damaged && file == pack.TarballName {
 		// Logged (at error level) when the reconcile found it; serving the
 		// bytes would hand out content nobody published.
 		writeError(w, http.StatusInternalServerError, "this version's stored tarball is damaged (it does not match its manifest); the registry operator has to restore it")
 		return
+	}
+	// Versions are immutable, so every file under a tag caches forever. The
+	// header goes on the response only once nothing above refused it; an
+	// error that serveFile answers replaces it (writeError sets no-store).
+	if s.cfg.Private {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	if file == pack.TarballName {
 		// A download, never something to render: the name is built from
@@ -783,7 +785,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // writeError is the one shape every error response takes: {"error": "..."}.
+// No error is cacheable: it replaces whatever Cache-Control the handler set
+// for the success it expected (an immutable version file, a no-cache index),
+// so a shared cache never keeps answering an error after it is fixed.
 func writeError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 

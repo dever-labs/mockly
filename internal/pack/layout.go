@@ -199,25 +199,62 @@ func (l Layout) PublishFile(ref Reference, tarballPath, wantSHA256 string, publi
 }
 
 func (l Layout) publish(ref Reference, src *tarballSource, publishedAt time.Time) (*Manifest, error) {
-	bundled, info := src.info.Manifest, src.info.Info
-	if bundled.Name != ref.Repository() || bundled.Tag != ref.Tag {
-		return nil, fmt.Errorf("%w: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
-			ErrInvalidPack, bundled.Name, bundled.Tag, ref.Repository(), ref.Tag, ref)
-	}
-	if info.Name != ref.Repository() || info.Tag != ref.Tag {
-		return nil, fmt.Errorf("%w: the tarball's %s names %s:%s, not %s:%s",
-			ErrInvalidPack, infoFileName, info.Name, info.Tag, ref.Repository(), ref.Tag)
-	}
-	manifest := *bundled
-	manifest.Tarball = &TarballInfo{SHA256: src.info.Tarball.SHA256, SizeBytes: src.info.Tarball.SizeBytes}
-	manifestJSON, infoJSON, err := marshalMetadata(&manifest, info)
+	manifest, manifestJSON, infoJSON, err := servedMetadata(ref, src.info)
 	if err != nil {
 		return nil, err
 	}
 	if err := l.store(ref, src, manifestJSON, infoJSON, publishedAt, false); err != nil {
 		return nil, err
 	}
-	return &manifest, nil
+	return manifest, nil
+}
+
+// servedMetadata checks that an inspected tarball is the pack ref names and
+// renders the manifest.json and info.json a registry serves for it. Every
+// failure wraps ErrInvalidPack.
+func servedMetadata(ref Reference, archive *ArchiveInfo) (manifest *Manifest, manifestJSON, infoJSON []byte, err error) {
+	bundled, info := archive.Manifest, archive.Info
+	if bundled.Name != ref.Repository() || bundled.Tag != ref.Tag {
+		return nil, nil, nil, fmt.Errorf("%w: tarball was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
+			ErrInvalidPack, bundled.Name, bundled.Tag, ref.Repository(), ref.Tag, ref)
+	}
+	if info.Name != ref.Repository() || info.Tag != ref.Tag {
+		return nil, nil, nil, fmt.Errorf("%w: the tarball's %s names %s:%s, not %s:%s",
+			ErrInvalidPack, infoFileName, info.Name, info.Tag, ref.Repository(), ref.Tag)
+	}
+	m := *bundled
+	m.Tarball = &TarballInfo{SHA256: archive.Tarball.SHA256, SizeBytes: archive.Tarball.SizeBytes}
+	manifestJSON, infoJSON, err = marshalMetadata(&m, info)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return &m, manifestJSON, infoJSON, nil
+}
+
+// CheckPublishable runs, on the tarball at tarballPath, every check a
+// registry makes of an upload before it stores it as ref: the reference is
+// an exact version, the tarball is a valid pack within the size limits (read
+// as a stream), the manifest and the info bundled in it both name ref, and
+// the manifest.json and info.json the registry would serve fit what clients
+// read. A client runs it before uploading, so that what the registry would
+// refuse is refused before 64 MiB have been sent. Failures wrap
+// ErrInvalidPack.
+func CheckPublishable(ref Reference, tarballPath string) (*ArchiveInfo, error) {
+	if err := validatePublishRef(ref); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	archive, err := InspectArchiveFile(tarballPath)
+	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPack, err)
+	}
+	if _, _, _, err := servedMetadata(ref, archive); err != nil {
+		return nil, err
+	}
+	return archive, nil
 }
 
 // ImportFile stores a version fetched from another registry (a pull-through

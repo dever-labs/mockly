@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -233,6 +234,11 @@ func loadPackProject(cfgPath string) (*packProject, error) {
 	}
 	lockPath := filepath.Join(filepath.Dir(mainPath), pack.LockFileName)
 	lock, err := pack.LoadLock(lockPath)
+	if errors.Is(err, pack.ErrLockEmpty) && len(specs) == 0 {
+		// An empty mockly.lock next to a config that declares no packs pins
+		// nothing and has nothing to pin: there is no lock.
+		lock, err = nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

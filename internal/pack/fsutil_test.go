@@ -145,7 +145,7 @@ func TestWriteFileAtomicReadOnlyFilesystemDirectory(t *testing.T) {
 // write.
 func TestWriteFileAtomicWritableFileInUnwritableDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs directory permissions that bind (not Windows, not root)")
+		t.Skipf("SKIPPED: this test needs a directory that can't be written to, and directory permissions don't bind here (%s, uid %d); the same failure is injected by TestWriteFileAtomicReadOnlyFilesystemDirectory", runtime.GOOS, os.Geteuid())
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "mockly.lock")
@@ -230,7 +230,7 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 
 func TestWriteFileAtomicPermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permission bits")
+		t.Skip("SKIPPED: this test is about POSIX permission bits, which Windows does not have; nothing to cover there")
 	}
 	dir := t.TempDir()
 	mode := func(path string) os.FileMode {

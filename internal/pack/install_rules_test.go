@@ -462,18 +462,22 @@ func TestUnusableCacheEntryIsRefetchedOutsideFrozenToo(t *testing.T) {
 	}
 }
 
-// TestInstallWithAnEmptyLock: an empty mockly.lock behaves as no lock at all,
-// except that --frozen-lockfile names the actual problem.
+// TestInstallWithAnEmptyLock: a lock that pins nothing (`packs: []`) is a
+// lock: frozen mode says it is empty, any other mode fills it in. (A lock
+// *file* with nothing in it at all is an error before it gets here: see
+// TestLoadLockIsStrict.)
 func TestInstallWithAnEmptyLock(t *testing.T) {
 	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
 	reg := newTestRegistry(t)
 	reg.publish("team/api:1.0.0", "v1", 8080)
 	sp := specs(reg.ref("team/api:^1.0.0"))
 	path := filepath.Join(t.TempDir(), pack.LockFileName)
-	writeFile(t, path, "")
+	if err := (&pack.LockFile{}).Save(path); err != nil {
+		t.Fatal(err)
+	}
 	empty, err := pack.LoadLock(path)
 	if err != nil {
-		t.Fatalf("LoadLock of a zero-byte file: %v", err)
+		t.Fatalf("LoadLock of a lock without packs: %v", err)
 	}
 
 	_, _, err = installer().Install(context.Background(), sp, empty, pack.InstallOptions{Mode: pack.ModeFrozen})
@@ -483,11 +487,15 @@ func TestInstallWithAnEmptyLock(t *testing.T) {
 	if n := reg.count("index.json"); n != 0 {
 		t.Fatalf("frozen resolved against the registry (%d index requests)", n)
 	}
-	got, lock, err := installer().Install(context.Background(), sp, empty, pack.InstallOptions{})
+	var log logged
+	got, lock, err := log.installer().Install(context.Background(), sp, empty, pack.InstallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got[0].Entry.ResolvedTag != "1.0.0" || lock.Find(reg.host+"/team/api") == nil {
 		t.Fatalf("entry = %+v, lock = %+v", got[0].Entry, lock)
+	}
+	if log.String() != "" {
+		t.Errorf("filling an empty lock was noted as a change: %q", log.String())
 	}
 }

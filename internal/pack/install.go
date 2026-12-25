@@ -38,9 +38,12 @@ type Installer struct {
 	// Concurrency bounds parallel registry requests (default 8).
 	Concurrency int
 	// Log, if set, receives one-line notes about things Install did that the
-	// user should know but that are not errors (for example, that a lock
-	// entry gained its manifest digest). It may be called from several
-	// goroutines, one call at a time.
+	// user should know but that are not errors: every change to what an
+	// existing mockly.lock pins ("mockly.lock: pinned <ref> at <version>" for
+	// a pack it had no entry for, "mockly.lock: <ref>: <old> → <new>" for one
+	// that moved), and a lock entry gaining its manifest digest. It may be
+	// called from several goroutines, one call at a time. Callers that write
+	// the lock should set it: it is the only notice anybody gets.
 	Log func(msg string)
 
 	logMu sync.Mutex
@@ -172,10 +175,22 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 	if err != nil {
 		return nil, nil, err
 	}
+	// Whatever changes in a lock that already pinned something is said out
+	// loud: a pack that had no entry (it was just added to mockly.yaml — or
+	// its entry was lost) and a pack that now resolves to another version.
+	// A lock being created has nothing to compare with.
+	hadEntries := len(lock.Packs) > 0
 	for _, o := range out {
-		if !opts.NoLockUpdate[o.Entry.Ref] {
-			lock.Upsert(o.Entry)
+		if opts.NoLockUpdate[o.Entry.Ref] {
+			continue
 		}
+		switch prev := lock.Find(o.Entry.Ref); {
+		case prev == nil && hadEntries:
+			in.note("%s: pinned %s at %s", LockFileName, o.Entry.Ref, o.Entry.ResolvedTag)
+		case prev != nil && prev.ResolvedTag != o.Entry.ResolvedTag:
+			in.note("%s: %s: %s → %s", LockFileName, o.Entry.Ref, prev.ResolvedTag, o.Entry.ResolvedTag)
+		}
+		lock.Upsert(o.Entry)
 	}
 	return out, lock, nil
 }

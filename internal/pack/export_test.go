@@ -21,18 +21,47 @@ var CanonicalHost = canonicalHost
 // them, so tests can reproduce the failures of a bind-mounted file or a
 // read-only directory.
 func StubAtomicWrite(rename func(oldpath, newpath string) error, createTemp func(dir, pattern string) (*os.File, error), sync func(dir string) error) (restore func()) {
-	r, c, s := osRename, osCreateTemp, syncDirFn
+	r, c, cu, s := osRename, osCreateTemp, osCreateTempUmask, syncDirFn
 	if rename != nil {
 		osRename = rename
 	}
 	if createTemp != nil {
-		osCreateTemp = createTemp
+		osCreateTemp, osCreateTempUmask = createTemp, createTemp
 	}
 	if sync != nil {
 		syncDirFn = sync
 	}
-	return func() { osRename, osCreateTemp, syncDirFn = r, c, s }
+	return func() { osRename, osCreateTemp, osCreateTempUmask, syncDirFn = r, c, cu, s }
 }
+
+// StubInPlaceWrite replaces the write of an in-place overwrite and returns a
+// function restoring it, so tests can make it fail halfway the way a full
+// filesystem does.
+func StubInPlaceWrite(write func(f *os.File, data []byte) (int, error)) (restore func()) {
+	w := inPlaceWrite
+	inPlaceWrite = write
+	return func() { inPlaceWrite = w }
+}
+
+// StubOwnership replaces how file owners are read, who the current user is
+// and how a file is given away (nil keeps the real one), and returns a
+// function restoring them — for the paths that otherwise take two users.
+func StubOwnership(owner func(fi os.FileInfo) (uid, gid int, ok bool), uid func() int, chown func(name string, uid, gid int) error) (restore func()) {
+	o, u, c := fileOwner, currentUID, osChown
+	if owner != nil {
+		fileOwner = owner
+	}
+	if uid != nil {
+		currentUID = uid
+	}
+	if chown != nil {
+		osChown = chown
+	}
+	return func() { fileOwner, currentUID, osChown = o, u, c }
+}
+
+// LockWriteTarget takes the lock WriteFileAtomic holds while it writes path.
+var LockWriteTarget = lockWriteTarget
 
 // InspectArchiveWithLimits is InspectArchive with test-sized limits.
 func InspectArchiveWithLimits(r io.Reader, tarballBytes, unpackedBytes int64, entries int) (*ArchiveInfo, error) {

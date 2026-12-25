@@ -95,6 +95,36 @@ jobs:
       - name: Run Kotlin client tests
         run: mvn -B test -f clients/kotlin/pom.xml
 
+  # ─── Windows tests ──────────────────────────────────────────────────────────
+  # The pack cache, snapshots, file locks and atomic writes have Windows code
+  # paths (LockFileEx, no deleting or renaming an open file, no POSIX modes)
+  # that the Linux job never runs. Only those packages: the protocol servers'
+  # tests have not been reviewed for Windows. No -race: it needs cgo, which
+  # the runner's Go does not set up.
+  test-windows:
+    name: Unit Tests (Windows)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      # The runner checks out with CRLF line endings by default; the tests'
+      # fixtures and digests are of the files as committed.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      - name: Run tests
+        run: go test ./internal/pack/... ./cmd/mockly/...
+
   # ─── UI build ───────────────────────────────────────────────────────────────
   ui:
     name: UI Build

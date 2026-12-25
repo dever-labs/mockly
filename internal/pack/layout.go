@@ -188,14 +188,14 @@ func (l Layout) Publish(ref Reference, tarball []byte, publishedAt time.Time) (*
 
 	if repair {
 		for name, data := range files {
-			if err := writeFileAtomic(filepath.Join(verDir, name), data); err != nil {
+			if err := WriteFileAtomic(filepath.Join(verDir, name), data); err != nil {
 				return nil, err
 			}
 		}
 	} else if err := l.storeVersion(dir, ref.Tag, files); err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, IndexFileName), indexJSON); err != nil {
+	if err := WriteFileAtomic(filepath.Join(dir, IndexFileName), indexJSON); err != nil {
 		return nil, err
 	}
 	return &manifest, nil
@@ -302,7 +302,7 @@ func (l Layout) addToIndex(ref Reference, ix *Index, v IndexVersion) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(l.packDir(ref.Namespace, ref.Name), IndexFileName), indexJSON)
+	return WriteFileAtomic(filepath.Join(l.packDir(ref.Namespace, ref.Name), IndexFileName), indexJSON)
 }
 
 // storeVersion writes a version's files into a temporary directory inside
@@ -365,13 +365,4 @@ func (l Layout) readIndex(namespace, name string) (*Index, error) {
 		return nil, err
 	}
 	return parseIndex(data)
-}
-
-// writeFileAtomic writes data to a temp file beside path and renames it into
-// place, so readers never observe a partially written file.
-func writeFileAtomic(path string, data []byte) error {
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
-		return nil
-	}
-	return WriteFileAtomic(path, data)
 }

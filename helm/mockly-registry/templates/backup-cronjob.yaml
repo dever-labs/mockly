@@ -24,7 +24,8 @@
 #   .registry.lock    the server's lock on the directory
 #   .*.tmp-*, .tmp-*  a version or index being written (".2.0.0.tmp-123",
 #                     ".index.json.tmp-123"), renamed into place when complete
-#   .write-probe-*    the readiness check's probe file
+#   .write-probe*     the storage check's probe file (.write-probe; older
+#                     releases named it .write-probe-<random>)
 # None of them is part of a pack, and a restore must not bring them back.
 #
 # It never runs `restic forget` or `prune`: the store may be append-only (the
@@ -120,7 +121,7 @@ spec:
                     --exclude "$BACKUP_PATH/.registry.lock" \
                     --exclude '.*.tmp-*' \
                     --exclude '.tmp-*' \
-                    --exclude '.write-probe-*' \
+                    --exclude '.write-probe*' \
                     {{- range .Values.backup.extraExcludes }}
                     --exclude {{ . | squote }} \
                     {{- end }}

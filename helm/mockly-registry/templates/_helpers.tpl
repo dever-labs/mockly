@@ -144,6 +144,37 @@ every key the chart writes is written here and nowhere else.
       "log_level" $r.logLevel
       "trust_proxy" $r.trustProxy
       "shutdown_grace" (printf "%ds" (int $r.shutdownGraceSeconds)) -}}
+{{- /* Limits. Helm reads numbers from values as float64, which toYaml could
+       write in exponent notation (1.2e+10) that the server would not parse,
+       so integers and byte sizes are written out here. */ -}}
+{{- $l := $r.limits | default dict -}}
+{{- range $key, $field := dict
+      "max_connections" "maxConnections"
+      "max_concurrent_uploads" "maxConcurrentUploads"
+      "max_versions_per_pack" "maxVersionsPerPack" -}}
+  {{- if hasKey $l $field -}}
+    {{- $_ := set $cfg $key (int64 (index $l $field)) -}}
+  {{- end -}}
+{{- end -}}
+{{- /* Written only when it is not the server's default (2): config scanners
+       (Trivy KSV-0109) take a ConfigMap line "<anything>_token: <value>" for a
+       stored secret. */ -}}
+{{- if and (hasKey $l "maxConcurrentUploadsPerToken") (ne (int64 $l.maxConcurrentUploadsPerToken) 2) -}}
+  {{- $_ := set $cfg "max_concurrent_uploads_per_token" (int64 $l.maxConcurrentUploadsPerToken) -}}
+{{- end -}}
+{{- range $key, $field := dict
+      "min_transfer_rate" "minTransferRate"
+      "min_free_bytes" "minFreeBytes"
+      "max_storage_bytes" "maxStorageBytes"
+      "max_namespace_bytes" "maxNamespaceBytes" -}}
+  {{- if hasKey $l $field -}}
+    {{- $v := index $l $field -}}
+    {{- $_ := set $cfg $key (ternary (toString $v) (int64 $v) (kindIs "string" $v)) -}}
+  {{- end -}}
+{{- end -}}
+{{- with $l.maxUploadDuration -}}
+  {{- $_ := set $cfg "max_upload_duration" (toString .) -}}
+{{- end -}}
 {{- $tokens := list -}}
 {{- range $i, $t := $r.tokens -}}
   {{- if not $t.name -}}
@@ -175,6 +206,15 @@ every key the chart writes is written here and nowhere else.
     {{- end -}}
     {{- if .namespaces -}}
       {{- $_ := set $up "namespaces" .namespaces -}}
+    {{- end -}}
+    {{- with .indexTTL -}}
+      {{- $_ := set $up "index_ttl" (toString .) -}}
+    {{- end -}}
+    {{- if hasKey . "maxLookupsPerSecond" -}}
+      {{- $_ := set $up "max_lookups_per_second" (float64 .maxLookupsPerSecond) -}}
+    {{- end -}}
+    {{- if hasKey . "maxConcurrentLookups" -}}
+      {{- $_ := set $up "max_concurrent_lookups" (int64 .maxConcurrentLookups) -}}
     {{- end -}}
     {{- $_ := set $cfg "upstream" $up -}}
   {{- end -}}

@@ -17,6 +17,7 @@ image:
   # the release the chart was published with. A chart taken from a git checkout
   # has no such release (appVersion 0.0.0) and refuses to render until this or
   # `digest` is set.
+  tag: ""
   # Optional sha256:... digest. The image is then referenced as
   # repository:tag@digest, so the tag stays readable and the digest decides.
   digest: ""
@@ -43,7 +44,10 @@ registry:
   # API port (`listen`). Also the container port named "http".
   port: 5000
   # Prometheus /metrics on its own port (`metrics_listen`), container port
-  # "metrics". The Service doesn't expose it, so a route never serves it.
+  # "metrics". That listener also serves /healthz and /readyz, which is where the
+  # probes go: it is not subject to max_connections, so a flood of clients can't
+  # get a healthy pod restarted. The Service doesn't expose it, so a route never
+  # serves it.
   metricsPort: 9090
 
   # true: every read and search needs a token too. false: anyone can read,
@@ -76,6 +80,15 @@ registry:
     namespaces: []
     # Let clients without a token of their own pull through the mirror.
     allowAnonymousProxy: false
+    # How long an upstream index.json answer (including "no such pack") is
+    # reused before the upstream is asked again (`index_ttl`). A Go duration.
+    indexTTL: 1m
+    # Lookups per second of pack names this mirror knows nothing about
+    # (`max_lookups_per_second`); over it clients get 429. A negative number: no limit.
+    maxLookupsPerSecond: 20
+    # Upstream index requests in progress at once (`max_concurrent_lookups`).
+    # A negative number: no limit.
+    maxConcurrentLookups: 8
 
   # text or json. Use json where logs are collected (one object per line).
   logFormat: text
@@ -86,6 +99,44 @@ registry:
   # then taken from the forwarded headers. Leave false when clients connect
   # directly, or they could forge their address.
   trustProxy: false
+
+  # Limits that keep one client, or a full volume, from taking the registry
+  # down. The values are the server's own defaults, written out. For the counts,
+  # durations and rates a negative value means no limit; for the three caps at
+  # the end 0 means no cap. Sizes are bytes as an integer or with a unit:
+  # K, M, G, T (powers of 1000) or Ki, Mi, Gi, Ti (powers of 1024), e.g. "256Mi".
+  # Durations are Go durations ("90s", "10m").
+  limits:
+    # Connections open at once on the API port (`max_connections`); further ones
+    # are closed on arrival. The metrics port (and so the probes) doesn't count.
+    maxConnections: 1024
+    # Publishes in progress at once, across all tokens (`max_concurrent_uploads`)
+    # and for one token (`max_concurrent_uploads_per_token`). Over either, the
+    # publish gets 429 with Retry-After before any of the upload is read.
+    # registry.yaml gets the per-token one only when it is not 2, the server's
+    # default: config scanners (Trivy KSV-0109) report a ConfigMap line ending
+    # in "_token: <value>" as a stored secret.
+    maxConcurrentUploads: 8
+    maxConcurrentUploadsPerToken: 2
+    # The longest one upload may take, first byte to last (`max_upload_duration`).
+    # httpRoute.requestTimeout cuts requests off first when it is shorter.
+    maxUploadDuration: 10m
+    # The slowest an upload or download may run, in bytes per second averaged
+    # over 30s of waiting for the client (`min_transfer_rate`).
+    minTransferRate: 16Ki
+    # Free space the volume must keep (`min_free_bytes`): a publish or mirror
+    # pull that finds less is refused with 507. Reads go on.
+    minFreeBytes: 256Mi
+    # Total size of the stored tarballs (`max_storage_bytes`), and of those of
+    # any one namespace (`max_namespace_bytes`); a publish over either is
+    # refused with 507. 0: no cap.
+    maxStorageBytes: 0
+    maxNamespaceBytes: 0
+    # Versions one pack may have (`max_versions_per_pack`); another publish is
+    # refused with 400. 0: no cap other than the 10,000 versions an index may
+    # hold, which the server enforces too (the 10,001st is a 400). A value above
+    # 10,000 is never reached.
+    maxVersionsPerPack: 0
 
   # How long the server lets running requests finish after SIGTERM
   # (`shutdown_grace`), in seconds. The pod's termination grace period is this
@@ -174,10 +225,11 @@ containerSecurityContext:
   capabilities:
     drop: [ALL]
 
-# An upload is read into memory and checked before it is stored, so one 64 MiB
-# publish costs a few times that. 512Mi leaves room for a couple at once; raise
-# it if many clients publish large packs together. No CPU limit, so the pod is
-# never throttled.
+# An upload is streamed to a file in the storage directory and checked from
+# there, so a publish costs buffers, not its size, in memory; at most
+# registry.limits.maxConcurrentUploads run at once. 512Mi is ample headroom for
+# that and for the indexes held in memory. No CPU limit, so the pod is never
+# throttled.
 resources:
   requests:
     cpu: 50m
@@ -187,9 +239,8 @@ resources:
 
 # GOMEMLIMIT for the registry, set from resources.limits.memory. It is a soft
 # limit for the Go runtime: as the heap nears it the garbage collector works
-# harder, which is cheaper than the kernel OOM-killing the container when a few
-# large uploads are validated at once. It does not cap memory; the container
-# limit still does.
+# harder, which is cheaper than the kernel OOM-killing the container under a
+# burst of requests. It does not cap memory; the container limit still does.
 #   percent: share of the memory limit, 1-100. 90 leaves room for what the Go
 #            heap doesn't count (stacks, the runtime, kernel accounting).
 # For limits written as a plain number or with k, M, G, T, Ki, Mi, Gi or Ti the
@@ -200,8 +251,12 @@ goMemLimit:
   enabled: true
   percent: 90
 
-# Paths and timing of the probes, all on the API port.
-# /healthz: the process is up. /readyz: the storage directory is writable.
+# Paths and timing of the probes, all on the metrics port (registry.metricsPort).
+# /healthz: the process is up. /readyz: reads work, i.e. the storage directory
+# can be read (200, a JSON body with "status": "ready" or "degraded"; 503 and
+# "unavailable" otherwise). A full or read-only volume leaves the pod ready:
+# publishes are refused but every pack can still be fetched. Whether publishes
+# are accepted is in the body and in mockly_registry_storage_ready.
 probes:
   startup:
     path: /healthz
@@ -266,7 +321,7 @@ backup:
   host: ""
   # The server's working files are never backed up (templates/backup-cronjob.yaml):
   # the _staging directory of uploads in flight, .registry.lock, and the temporary
-  # entries .*.tmp-*, .tmp-* and .write-probe-*. They change or vanish while
+  # entries .*.tmp-*, .tmp-* and .write-probe*. They change or vanish while
   # restic reads them, and a restore must not bring them back. Extra restic
   # --exclude patterns go here (no single quotes or line breaks in a pattern).
   extraExcludes: []
@@ -303,7 +358,8 @@ backup:
       drop: [ALL]
 
 # ── helm test ───────────────────────────────────────────────────────────────
-# A pod that requests /readyz through the Service.
+# A pod that requests /readyz through the Service (the API port serves it too)
+# and fails unless it is a 200: the registry is reachable and can serve reads.
 tests:
   enabled: true
   image:

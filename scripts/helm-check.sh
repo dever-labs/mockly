@@ -91,6 +91,10 @@ refuses "a value is misspelled" --set registry.logformat=json
 refuses "a backup exclude pattern holds a quote" \
   --set backup.enabled=true --set backup.existingSecret=s --set "backup.extraExcludes[0]=it's"
 refuses "goMemLimit.percent is above 100" --set goMemLimit.percent=120
+refuses "a limit is misspelled" --set registry.limits.maxConnection=10
+refuses "a size has a unit the server does not read" --set-string registry.limits.minFreeBytes=1Gb
+refuses "a duration is a bare number" --set registry.limits.maxUploadDuration=600
+refuses "a storage cap is negative" --set registry.limits.maxStorageBytes=-1
 
 echo "── chart contract"
 name=$(sed -nE 's/^name:[[:space:]]*//p' "${CHART}/Chart.yaml" | tr -d "\"' ")

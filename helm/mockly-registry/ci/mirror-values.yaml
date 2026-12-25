@@ -15,6 +15,14 @@ registry:
     tokenEnv: UPSTREAM_TOKEN
     namespaces: ["mockly", "acme-*"]
     allowAnonymousProxy: false
+    indexTTL: 5m
+  # Limits in each notation the server reads: with a unit, and a plain integer
+  # large enough that it must not be written in exponent notation.
+  limits:
+    maxStorageBytes: 8Gi
+    maxNamespaceBytes: 2147483648
+    maxVersionsPerPack: 500
+    maxUploadDuration: 5m
 
 envFromSecret: mockly-mirror-tokens
 

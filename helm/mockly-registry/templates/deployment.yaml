@@ -78,11 +78,9 @@ spec:
               protocol: TCP
           {{- /*
           GOMEMLIMIT: a soft limit for the Go runtime, below the container's
-          memory limit. The server reads and validates a whole upload in memory,
-          so a few large publishes at once can approach the limit; with a soft
-          limit the garbage collector works harder as the heap nears it, before
-          the kernel OOM-kills the container. Not set when there is no memory
-          limit, or when extraEnv sets GOMEMLIMIT itself.
+          memory limit. With a soft limit the garbage collector works harder as
+          the heap nears it, before the kernel OOM-kills the container. Not set
+          when there is no memory limit, or when extraEnv sets GOMEMLIMIT itself.
           */}}
           {{- $goMemLimit := false }}
           {{- if and .Values.goMemLimit.enabled (dig "limits" "memory" "" (.Values.resources | default dict)) }}
@@ -116,24 +114,26 @@ spec:
             - secretRef:
                 name: {{ . | quote }}
           {{- end }}
+          # The probes use the metrics listener (metrics_listen), which serves
+          # /healthz and /readyz too and is not subject to max_connections.
           startupProbe:
             httpGet:
               path: {{ .Values.probes.startup.path }}
-              port: http
+              port: metrics
             periodSeconds: {{ .Values.probes.startup.periodSeconds }}
             timeoutSeconds: {{ .Values.probes.startup.timeoutSeconds }}
             failureThreshold: {{ .Values.probes.startup.failureThreshold }}
           livenessProbe:
             httpGet:
               path: {{ .Values.probes.liveness.path }}
-              port: http
+              port: metrics
             periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
             timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
             failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
           readinessProbe:
             httpGet:
               path: {{ .Values.probes.readiness.path }}
-              port: http
+              port: metrics
             periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
             timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
             failureThreshold: {{ .Values.probes.readiness.failureThreshold }}

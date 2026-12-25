@@ -1,6 +1,8 @@
 {{- if .Values.tests.enabled }}
-# `helm test`: the registry answers /readyz through its Service, which also
-# means its storage directory is writable.
+# `helm test`: the registry answers /readyz with a 200 through its Service, so
+# it is reachable and can serve reads (its storage directory can be read). A 200
+# does not mean publishes are accepted: the JSON body's "status" is "degraded"
+# while the volume is full or read-only.
 apiVersion: v1
 kind: Pod
 metadata:

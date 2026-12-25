@@ -37,6 +37,25 @@
         "timeoutSeconds": { "type": "integer", "minimum": 1 },
         "failureThreshold": { "type": "integer", "minimum": 1 }
       }
+    },
+    "byteSize": {
+      "description": "Bytes: an integer, or an integer with a unit (K, M, G, T for powers of 1000; Ki, Mi, Gi, Ti for powers of 1024; also KB..TB, KiB..TiB, B). A negative value only without a unit.",
+      "oneOf": [
+        { "type": "integer" },
+        { "type": "string", "pattern": "^ *(-?[0-9]+|[0-9]+ *(B|K|M|G|T|KB|MB|GB|TB|Ki|Mi|Gi|Ti|KiB|MiB|GiB|TiB)?) *$" }
+      ]
+    },
+    "byteCap": {
+      "description": "A byteSize cap that must not be negative; 0 means no cap.",
+      "oneOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "string", "pattern": "^ *[0-9]+ *(B|K|M|G|T|KB|MB|GB|TB|Ki|Mi|Gi|Ti|KiB|MiB|GiB|TiB)? *$" }
+      ]
+    },
+    "duration": {
+      "description": "A Go duration such as 90s, 10m or 1h30m.",
+      "type": "string",
+      "pattern": "^(0|-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
     }
   },
   "properties": {
@@ -111,12 +130,30 @@
               "type": "array",
               "items": { "type": "string", "minLength": 1 }
             },
-            "allowAnonymousProxy": { "type": "boolean" }
+            "allowAnonymousProxy": { "type": "boolean" },
+            "indexTTL": { "$ref": "#/definitions/duration" },
+            "maxLookupsPerSecond": { "type": "number" },
+            "maxConcurrentLookups": { "type": "integer" }
           }
         },
         "logFormat": { "enum": ["text", "json"] },
         "logLevel": { "enum": ["debug", "info", "warn", "error"] },
         "trustProxy": { "type": "boolean" },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxConnections": { "type": "integer" },
+            "maxConcurrentUploads": { "type": "integer" },
+            "maxConcurrentUploadsPerToken": { "type": "integer" },
+            "maxUploadDuration": { "$ref": "#/definitions/duration" },
+            "minTransferRate": { "$ref": "#/definitions/byteSize" },
+            "minFreeBytes": { "$ref": "#/definitions/byteSize" },
+            "maxStorageBytes": { "$ref": "#/definitions/byteCap" },
+            "maxNamespaceBytes": { "$ref": "#/definitions/byteCap" },
+            "maxVersionsPerPack": { "type": "integer", "minimum": 0 }
+          }
+        },
         "shutdownGraceSeconds": { "type": "integer", "minimum": 0 },
         "extraConfig": { "type": "object" }
       }

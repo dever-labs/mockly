@@ -18,7 +18,7 @@ What you get:
 | ServiceAccount | no token mounted |
 | HTTPRoute | optional (`httpRoute.enabled`) |
 | CronJob | optional restic backup (`backup.enabled`) |
-| `helm test` pod | requests `/readyz` through the Service |
+| `helm test` pod | requests `/readyz` through the Service; passes on a 200 (reads work) |
 
 The chart never creates a Namespace, NetworkPolicy, ResourceQuota, LimitRange,
 Certificate, Gateway, Secret or anything cluster-scoped. Those belong to whoever
@@ -44,6 +44,13 @@ helm test packs -n mockly-registry
 kubectl -n mockly-registry port-forward svc/packs 5000:5000
 curl http://localhost:5000/readyz
 ```
+
+`/readyz` answers JSON, for example
+`{"status":"ready","storage":{"readable":true,"writable":true,"accepting_publishes":true,...}}`.
+Its status code says whether reads work: `200` while the storage directory can
+be read, `503` (`"status":"unavailable"`) when it can't. A full or read-only
+volume is `200` with `"status":"degraded"`: publishes are refused, every pack can
+still be fetched, so the pod stays in the Service.
 
 From a git checkout the chart's `appVersion` is a placeholder (`0.0.0`), not a
 released image, and the chart refuses to render until you name one:
@@ -114,8 +121,8 @@ envFromSecret: mirror-tokens
 
 The registry at `mockly-packs.dever.dk` is this chart, released by Flux from
 `dever-labs/homelab` (`workloads/minas-tirith/prod/mockly/`). Release name
-`mockly`, namespace `mockly-prod`. Its values look like this; the Secrets come
-from ExternalSecrets in homelab, and the Gateway listener, certificate,
+`mockly`, namespace `mockly-prod`. Its values look like this; the backup Secret
+comes from an ExternalSecret in homelab, and the Gateway listener, certificate,
 PodMonitor and NetworkPolicy are platform-owned there:
 
 ```yaml
@@ -125,7 +132,11 @@ registry:
   tokens:
     - name: mockly-ci
       sha256: <sha256 of the token>
-      publish: ["mockly", "dever-*"]
+      publish: ["mockly"]
+
+persistence:
+  size: 10Gi
+  storageClass: hcloud-volumes-retain
 
 httpRoute:
   enabled: true
@@ -135,11 +146,9 @@ httpRoute:
     namespace: envoy-gateway-system
     sectionName: mockly-prod
 
-deploymentAnnotations:
-  reloader.stakater.com/auto: "true"
-
 backup:
   enabled: true
+  schedule: "7 2 * * *"
   existingSecret: offsite-backup   # RESTIC_REPOSITORY, RESTIC_PASSWORD
   host: minas-tirith
 ```
@@ -160,17 +169,31 @@ keeps the volume, for a restore.
 `helm uninstall` leaves the claim `<release>-data` in place. Reinstalling under
 the same release name picks it up again. Delete it yourself when you mean it.
 
-**Memory.** An upload is read into memory and checked before it is stored. The
-default limit (512Mi) covers a couple of 64 MiB publishes at once. The chart
-also sets `GOMEMLIMIT` to 90% of the memory limit (`goMemLimit`): a soft limit
-that makes Go's garbage collector work harder as the heap nears it, before the
-kernel OOM-kills the container. It does not cap memory — a burst of large
-uploads can still exceed the limit — so raise `resources.limits.memory` if the
-pod is OOM-killed.
+**Memory.** An upload is streamed to a file under the storage directory
+(`_staging`) and checked from there, so a publish does not cost its size in
+memory, and at most `registry.limits.maxConcurrentUploads` (8) run at once. The
+chart also sets `GOMEMLIMIT` to 90% of the memory limit (`goMemLimit`): a soft
+limit that makes Go's garbage collector work harder as the heap nears it, before
+the kernel OOM-kills the container. It does not cap memory, so raise
+`resources.limits.memory` if the pod is OOM-killed.
 
-**Metrics.** Prometheus metrics are served on a second port (`metrics`, 9090)
-that the Service does not expose, so a route never serves them. Scrape the pod,
-for example with a PodMonitor selecting `app: <release name>`.
+**Limits.** `registry.limits` writes the server's limit settings into
+`registry.yaml`, with the server's own defaults: 1024 connections, 8 uploads at
+once (2 per token), 10 minutes per upload, 16 KiB/s minimum transfer rate, and
+256 MiB of free space kept on the volume. A publish that would go below that,
+or over `maxStorageBytes` / `maxNamespaceBytes` (no cap by default), is refused
+with `507`; one over `maxVersionsPerPack`, or a pack's 10,001st version, with
+`400`. `httpRoute.requestTimeout` (300s) ends a request on the route before
+`maxUploadDuration` does.
+
+**Probes and metrics.** The registry serves Prometheus metrics, `/healthz` and
+`/readyz` on a second port (`metrics`, 9090) that the Service does not expose,
+so a route never serves them. The startup, liveness and readiness probes use
+that port: it is not subject to `maxConnections`, so a flood of clients can't
+get a healthy pod restarted. Scrape the pod, for example with a PodMonitor
+selecting `app: <release name>`. Alert on `mockly_registry_storage_readable == 0`
+(reads fail; `/readyz` is 503) and on `mockly_registry_storage_ready == 0`
+(publishes are refused: the volume is full, read-only or unreadable).
 
 **Configuration changes restart the pod.** The pod carries a checksum of
 `registry.yaml`. A change to the Secret in `envFromSecret` does not; restart the
@@ -207,7 +230,7 @@ working files are excluded. None of them is part of a pack:
 | `<storage>/_staging` | Uploads in flight. Entries are renamed away while restic reads them. |
 | `<storage>/.registry.lock` | The server's lock on the directory. |
 | `.*.tmp-*`, `.tmp-*` (any depth) | A version or index being written (`.2.0.0.tmp-123`, `.index.json.tmp-123`), renamed into place when complete. |
-| `.write-probe-*` (any depth) | The readiness check's probe file. |
+| `.write-probe*` (any depth) | The storage check's probe file (`.write-probe`; releases before it named it `.write-probe-<random>`). |
 
 `backup.extraExcludes` adds patterns of your own.
 
@@ -293,9 +316,21 @@ lock when it starts.
 | `registry.upstream.tokenEnv` | `""` | Environment variable with a token for the upstream. |
 | `registry.upstream.namespaces` | `[]` | Namespaces fetched from the upstream. Empty: all. |
 | `registry.upstream.allowAnonymousProxy` | `false` | Let clients without a token pull through the mirror. |
+| `registry.upstream.indexTTL` | `1m` | How long an upstream index answer is reused (`index_ttl`). |
+| `registry.upstream.maxLookupsPerSecond` | `20` | Lookups of unknown names per second (`max_lookups_per_second`); over it, `429`. Negative: no limit. |
+| `registry.upstream.maxConcurrentLookups` | `8` | Upstream index requests at once (`max_concurrent_lookups`). Negative: no limit. |
 | `registry.logFormat` | `text` | `text` or `json`. |
 | `registry.logLevel` | `info` | `debug`, `info`, `warn` or `error`. |
 | `registry.trustProxy` | `false` | Take the client address from forwarded headers. Only behind your own proxy. |
+| `registry.limits.maxConnections` | `1024` | Connections open at once on the API port (`max_connections`). Negative: no limit. |
+| `registry.limits.maxConcurrentUploads` | `8` | Publishes in progress at once (`max_concurrent_uploads`); over it, `429`. Negative: no limit. |
+| `registry.limits.maxConcurrentUploadsPerToken` | `2` | The same for one token (`max_concurrent_uploads_per_token`). Written to `registry.yaml` only when it is not `2`: Trivy's KSV-0109 reports a ConfigMap line ending in `_token: <value>` as a stored secret. |
+| `registry.limits.maxUploadDuration` | `10m` | Longest one upload may take (`max_upload_duration`). A Go duration; negative: no limit. |
+| `registry.limits.minTransferRate` | `16Ki` | Slowest transfer allowed, bytes per second (`min_transfer_rate`). Negative: off. |
+| `registry.limits.minFreeBytes` | `256Mi` | Free space kept on the volume (`min_free_bytes`); below it publishes get `507`. Negative: off. |
+| `registry.limits.maxStorageBytes` | `0` | Cap on all stored tarballs (`max_storage_bytes`); over it, `507`. `0`: no cap. |
+| `registry.limits.maxNamespaceBytes` | `0` | Cap on one namespace's tarballs (`max_namespace_bytes`); over it, `507`. `0`: no cap. |
+| `registry.limits.maxVersionsPerPack` | `0` | Versions per pack (`max_versions_per_pack`); over it, `400`. `0`: only the index's 10,000. |
 | `registry.shutdownGraceSeconds` | `20` | Time for running requests to finish on shutdown (`shutdown_grace`). |
 | `registry.extraConfig` | `{}` | Extra keys merged over the generated `registry.yaml`. Unknown keys stop the server. |
 | `envFromSecret` | `""` | Existing Secret whose keys become environment variables (the `env` tokens). |
@@ -341,9 +376,9 @@ lock when it starts.
 | `resources` | requests `50m` / `128Mi`, limit `512Mi` memory | No CPU limit. |
 | `goMemLimit.enabled` | `true` | Set `GOMEMLIMIT` on the registry from `resources.limits.memory`. Nothing is set without a memory limit, or when `extraEnv` sets `GOMEMLIMIT`. |
 | `goMemLimit.percent` | `90` | Share of the memory limit, 1-100. Computed in bytes for limits written as a plain number or with `k`, `M`, `G`, `T`, `Ki`, `Mi`, `Gi`, `Ti`; for any other notation the limit itself is passed through the downward API (100%). |
-| `probes.startup` | `/healthz`, every 2s, 30 failures | `path`, `periodSeconds`, `timeoutSeconds`, `failureThreshold`. |
+| `probes.startup` | `/healthz`, every 2s, 30 failures | `path`, `periodSeconds`, `timeoutSeconds`, `failureThreshold`. All probes use the `metrics` port. |
 | `probes.liveness` | `/healthz`, every 10s, 6 failures | Same fields. |
-| `probes.readiness` | `/readyz`, every 5s, 3 failures | Same fields. Also what `helm test` requests. |
+| `probes.readiness` | `/readyz`, every 5s, 3 failures | Same fields. Ready while reads work (`200`); a full or read-only volume stays ready. Also what `helm test` requests. |
 | `terminationGracePeriodSeconds` | empty | Empty: `registry.shutdownGraceSeconds` + 10. Must be greater than it. |
 | `deploymentAnnotations` | `{}` | Annotations on the Deployment. |
 | `podAnnotations` | `{}` | Annotations on the registry pod. |

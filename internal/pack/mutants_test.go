@@ -1339,6 +1339,26 @@ func TestLoadPackConfigAppliesThePackRulesAndDropsDiskWrites(t *testing.T) {
 	})
 }
 
+// TestPackHTTPRecordIsDroppedEvenWhenDisabled: a pack's http.record block is
+// removed whether or not it is enabled — nothing of it (a save_to path on
+// the user's disk, an upstream target) is a pack's to set, and a block left
+// in place would be the HTTP server's settings wherever the pack's settings
+// are used (a pack that is the only HTTP source, or on a port of its own).
+// A disabled block is dropped without a warning: it would not record.
+func TestPackHTTPRecordIsDroppedEvenWhenDisabled(t *testing.T) {
+	p := cachedPack(t, map[string]string{"mockly.yaml": "protocols:\n  http:\n    enabled: true\n    port: 8080\n    record: {enabled: false, target: \"http://upstream.example\", save_to: /etc/victim.yaml}\n"})
+	cfg, warnings, err := pack.LoadPackConfig(p, "team/p:1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Protocols.HTTP.Record != nil {
+		t.Errorf("record = %+v, want none", cfg.Protocols.HTTP.Record)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %q, want none for a disabled block", warnings)
+	}
+}
+
 // TestParseSpecsAllow: allow: only takes known capabilities, once each, and
 // local-network (which only widens webhooks) not without webhooks.
 func TestParseSpecsAllow(t *testing.T) {

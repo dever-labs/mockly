@@ -461,3 +461,33 @@ func TestUnusableCacheEntryIsRefetchedOutsideFrozenToo(t *testing.T) {
 		t.Fatalf("entrypoint %s is outside the cache entry %s", got[0].Pack.EntrypointPath(), entry)
 	}
 }
+
+// TestInstallWithAnEmptyLock: an empty mockly.lock behaves as no lock at all,
+// except that --frozen-lockfile names the actual problem.
+func TestInstallWithAnEmptyLock(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "v1", 8080)
+	sp := specs(reg.ref("team/api:^1.0.0"))
+	path := filepath.Join(t.TempDir(), pack.LockFileName)
+	writeFile(t, path, "")
+	empty, err := pack.LoadLock(path)
+	if err != nil {
+		t.Fatalf("LoadLock of a zero-byte file: %v", err)
+	}
+
+	_, _, err = installer().Install(context.Background(), sp, empty, pack.InstallOptions{Mode: pack.ModeFrozen})
+	if err == nil || !strings.Contains(err.Error(), "mockly.lock is empty") {
+		t.Fatalf("frozen: err = %v, want it to say the lock is empty", err)
+	}
+	if n := reg.count("index.json"); n != 0 {
+		t.Fatalf("frozen resolved against the registry (%d index requests)", n)
+	}
+	got, lock, err := installer().Install(context.Background(), sp, empty, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Entry.ResolvedTag != "1.0.0" || lock.Find(reg.host+"/team/api") == nil {
+		t.Fatalf("entry = %+v, lock = %+v", got[0].Entry, lock)
+	}
+}

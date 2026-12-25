@@ -2,7 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A single recorded HTTP request captured by the Mockly server.
+///
+/// Response types are `#[non_exhaustive]`: the server may add fields, so
+/// they are read, not built outside this crate.
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct CallEntry {
     pub id: String,
     pub timestamp: String,
@@ -29,6 +33,7 @@ pub struct CallEntry {
 
 /// Summary of recorded calls for a specific HTTP mock.
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct CallSummary {
     pub mock_id: String,
     pub count: i64,
@@ -99,6 +104,7 @@ pub struct Scenario {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct ActiveScenariosResponse {
     pub active: Vec<String>,
     pub scenarios: Vec<Scenario>,

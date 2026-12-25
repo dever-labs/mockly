@@ -206,7 +206,7 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 	if got := mustRead(t, target); got != "one" {
 		t.Fatalf("target = %q, want the dangling link's target created", got)
 	}
-	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o644 {
+	if fi, _ := os.Stat(target); posixPerms && fi.Mode().Perm() != 0o644 {
 		t.Errorf("new file mode = %o, want 644", fi.Mode().Perm())
 	}
 	if err := pack.WriteFileAtomic(link, []byte("two")); err != nil {

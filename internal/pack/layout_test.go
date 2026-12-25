@@ -378,10 +378,10 @@ func TestLayoutPublishLeavesACompleteReadableVersionDir(t *testing.T) {
 		t.Fatalf("pack dir holds %v, want just the version, the index and the write lock (no temp leftovers)", names)
 	}
 	// A static file server running as another user must be able to read it.
-	if fi, _ := os.Stat(filepath.Join(dir, "1.0.0")); fi.Mode().Perm() != 0o755 {
+	if fi, _ := os.Stat(filepath.Join(dir, "1.0.0")); posixPerms && fi.Mode().Perm() != 0o755 {
 		t.Errorf("version dir mode = %o, want 755", fi.Mode().Perm())
 	}
-	if fi, _ := os.Stat(filepath.Join(dir, "1.0.0", "pack.tar.gz")); fi.Mode().Perm() != 0o644 {
+	if fi, _ := os.Stat(filepath.Join(dir, "1.0.0", "pack.tar.gz")); posixPerms && fi.Mode().Perm() != 0o644 {
 		t.Errorf("tarball mode = %o, want 644", fi.Mode().Perm())
 	}
 }

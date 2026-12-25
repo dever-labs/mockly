@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,9 @@ func TestWarmStartLeavesLockUntouched(t *testing.T) {
 // mockly.lock in a read-only directory is overwritten in place, so the lock
 // file itself is made read-only too.)
 func TestStartFromReadOnlyConfigDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SKIPPED: a read-only directory is a POSIX permission; on Windows os.Chmod only sets the read-only attribute, which does not stop files being created in a directory")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}

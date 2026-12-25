@@ -150,7 +150,7 @@ func TestLockSaveIsAtomic(t *testing.T) {
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("the symlink was replaced (mode %v, err %v)", fi.Mode(), err)
 	}
-	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(target); posixPerms && fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %o, want the original 600", fi.Mode().Perm())
 	}
 	got, err := pack.LoadLock(target)

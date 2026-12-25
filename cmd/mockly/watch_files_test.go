@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,6 +176,9 @@ func symlink(t *testing.T, target, link string) {
 // updates the mount by swapping the "..data" symlink, so no event ever names
 // mockly.yaml — only dot-files, which were discarded as temp files.
 func TestWatchReloadsOnConfigMapSymlinkSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SKIPPED: this is the kubelet's Linux atomic writer; on Windows a rename cannot replace an existing directory symlink, so the swap itself cannot be done")
+	}
 	mount := t.TempDir()
 	publish := func(version, id string, removeOld bool) {
 		t.Helper()

@@ -219,6 +219,12 @@ func ParseReference(s string) (Reference, error) {
 	return ref, nil
 }
 
+// RefHasHost reports whether a reference string names its registry host
+// itself, as opposed to leaving it to the default.
+func RefHasHost(s string) bool {
+	return isHostSegment(strings.Split(strings.TrimSpace(s), "/")[0])
+}
+
 // validateTag checks an as-written tag: empty/latest are fine; a ^/~ prefix
 // marks a range whose remainder must be semver; anything else must be an exact
 // semver version. Range resolution against a registry index happens later.

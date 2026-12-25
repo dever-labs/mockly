@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -123,6 +124,11 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 			return nil, nil, (*LockFile)(nil).CheckDrift(nil)
 		}
 		lock = &LockFile{Version: LockVersion}
+	}
+	for _, s := range specs {
+		if err := checkLockedHost(lock, s); err != nil {
+			return nil, nil, err
+		}
 	}
 	if opts.Mode == ModeFrozen {
 		refs := make([]Reference, len(specs))
@@ -357,6 +363,37 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 		r.locked = locked
 	}
 	return r, nil
+}
+
+// checkLockedHost refuses to resolve a pack from another registry than the
+// one mockly.lock pins it from, when the only reason is that the default
+// registry host changed. A ref written without a host means "the default
+// registry", and lock entries record the host that was at the time — so a
+// lock written with MOCKLY_DEFAULT_REGISTRY_HOST set has no entry for the
+// same ref read without it (or the other way round). Treating that as "not
+// locked yet" would silently fetch the pack from a different registry, and
+// under --frozen-lockfile report a perfectly good lock as incomplete.
+func checkLockedHost(lock *LockFile, s Spec) error {
+	if !s.HostImplicit || lock.Find(s.Ref.RepositoryRef()) != nil {
+		return nil
+	}
+	suffix := "/" + s.Ref.Repository()
+	for _, e := range lock.Packs {
+		host, ok := strings.CutSuffix(e.Ref, suffix)
+		if !ok || host == s.Ref.Host || strings.Contains(host, "/") {
+			continue
+		}
+		now := "the built-in default registry"
+		if os.Getenv(defaultHostEnv) != "" {
+			now = "the default registry set by " + defaultHostEnv
+		}
+		return fmt.Errorf("pack: %s is declared without a registry host, which now means %s (%s), but %s pins it from %s. "+
+			"Refusing to resolve it from a different registry than the one that was locked: set %s=%s to use the locked one, "+
+			"or write the host in the ref (%s%s) so it no longer depends on the default; to switch registries on purpose, remove the %s entry from %s",
+			s.Ref.Repository(), s.Ref.Host, now, LockFileName, host,
+			defaultHostEnv, host, host, suffix, e.Ref, LockFileName)
+	}
+	return nil
 }
 
 // NotAvailableOfflineError is what an offline Install returns for a pack it

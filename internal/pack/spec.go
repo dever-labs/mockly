@@ -12,6 +12,10 @@ type Spec struct {
 	Ref        Reference
 	PathPrefix string
 	PortOffset int
+	// HostImplicit says the ref was written without a registry host, so
+	// Ref.Host is whatever the default was when it was parsed (see
+	// MOCKLY_DEFAULT_REGISTRY_HOST) rather than something the user chose.
+	HostImplicit bool
 }
 
 // ParseSpecs validates and parses a config's packs: list. Each ref must parse,
@@ -43,7 +47,7 @@ func ParseSpecs(specs []config.PackSpec) ([]Spec, error) {
 				return nil, fmt.Errorf("packs[%d] (%s): %w", i, key, err)
 			}
 		}
-		out = append(out, Spec{Ref: ref, PathPrefix: s.PathPrefix, PortOffset: s.PortOffset})
+		out = append(out, Spec{Ref: ref, PathPrefix: s.PathPrefix, PortOffset: s.PortOffset, HostImplicit: !RefHasHost(s.Ref)})
 	}
 	return out, nil
 }

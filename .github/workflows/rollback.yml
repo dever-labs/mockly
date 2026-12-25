@@ -30,8 +30,13 @@ on:
 # Deny all permissions by default; each job opts in to what it needs.
 permissions: {}
 
+# A group of its own, not the release runs' (deploy-minas-tirith-mockly): a
+# rollback must start at once, not behind a release run, and a release that is
+# started later must not push a waiting rollback out of the queue. The two never
+# write the same branch (rollback/mockly-prod here, deploy/mockly-prod there).
+# Rollbacks run one at a time; of several waiting, GitHub keeps the latest.
 concurrency:
-  group: deploy-minas-tirith-mockly
+  group: rollback-minas-tirith-mockly
   cancel-in-progress: false
 
 env:
@@ -73,9 +78,11 @@ jobs:
       - name: The version's chart and image are signed by its release
         env:
           VERSION: ${{ inputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "${REGISTRY_TOKEN}" | docker login ghcr.io -u "${REGISTRY_USER}" --password-stdin
           identity="^https://github\.com/${GITHUB_REPOSITORY//./\\.}/\.github/workflows/deploy\.yml@refs/tags/v${VERSION//./\\.}$"
           for ref in "${CHART_REGISTRY#oci://}/${CHART}:${VERSION}" "${IMAGE}:${VERSION}"; do
             echo "verifying ${ref}"

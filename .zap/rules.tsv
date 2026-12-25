@@ -3,20 +3,30 @@
 # the site passes today, so that a failure is a regression. IGNORE needs a reason.
 # The scan is anonymous.
 #
-# This is dever-labs/devhub's list, not yet tuned to the pack registry
-# (https://mockly-packs.dever.dk): run Actions -> DAST against prod once it is
-# deployed, and for every FAIL-NEW either fix the server (usually a missing
-# header) or set that rule to WARN here. Until then the post-release scan in
-# deploy.yml is non-blocking.
+# The list started as dever-labs/devhub's, which is an HTML application. The pack
+# registry (https://mockly-packs.dever.dk) is a JSON API that serves no pages, so
+# the rules about how a browser renders a page are IGNOREd below, each with its
+# reason. The rest is unchanged and not yet tuned against the running registry:
+# run Actions -> DAST against prod once it is deployed, and for every FAIL-NEW
+# either fix the server (usually a missing header) or set that rule to WARN here.
+# Until then the scan that deploy.yml starts after a release is non-blocking.
 # Rule ids: https://www.zaproxy.org/docs/alerts/
 10010	FAIL	Cookie No HttpOnly Flag
 10011	FAIL	Cookie Without Secure Flag
 10054	FAIL	Cookie without SameSite Attribute
 10017	FAIL	Cross-Domain JavaScript Source File Inclusion
-10020	FAIL	Missing Anti-clickjacking Header
 10021	FAIL	X-Content-Type-Options Header Missing
 10035	FAIL	Strict-Transport-Security Header Not Set
 10036	FAIL	Server Leaks Version Information via "Server" HTTP Response Header Field
 10037	FAIL	Server Leaks Information via "X-Powered-By" HTTP Response Header Field(s)
-10038	FAIL	Content Security Policy (CSP) Header Not Set
 10098	FAIL	Cross-Domain Misconfiguration
+# IGNORE: the registry serves JSON and pack archives, never a page. Nothing it
+# returns can be framed and clicked on, so X-Frame-Options / frame-ancestors has
+# nothing to protect.
+10020	IGNORE	Missing Anti-clickjacking Header
+# IGNORE: a Content-Security-Policy restricts what a page may load and run. No
+# response is a document that loads scripts, styles or frames.
+10038	IGNORE	Content Security Policy (CSP) Header Not Set
+# IGNORE: a Permissions-Policy switches browser features (camera, geolocation...)
+# on or off for a page. There is no page.
+10063	IGNORE	Permissions Policy Header Not Set

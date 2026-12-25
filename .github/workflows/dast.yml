@@ -11,23 +11,17 @@ name: DAST
 # staging environment, so unlike dever-labs/devhub's dast.yml (which this is a
 # copy of) there is no staging scan, no weekly schedule and no pull-request run.
 #
-# Runs:
-#   - from deploy.yml after a release, against prod, with non-blocking set: the
-#     result is reported but never fails the release run
+# Runs (always as a run of its own, never inside another workflow's run):
+#   - started by deploy.yml at the end of a release (gh workflow run dast.yml on
+#     the tag), against prod, with non-blocking set. It is not part of the
+#     release run, so it neither delays nor fails it.
 #   - by hand (Actions -> DAST -> Run workflow) against prod or any https URL
+#
+# non-blocking: FAIL rules and a scan that did not complete are reported as
+# warnings (annotation and job summary) and the job succeeds. Without it they
+# are errors and the job fails.
 
 on:
-  workflow_call:
-    inputs:
-      target:
-        description: URL to scan (https). Default prod from .zap/targets.json
-        required: false
-        type: string
-      non-blocking:
-        description: Report FAIL rules and scan errors without failing the job
-        required: false
-        type: boolean
-        default: false
   workflow_dispatch:
     inputs:
       target:
@@ -35,7 +29,7 @@ on:
         required: false
         type: string
       non-blocking:
-        description: Report FAIL rules and scan errors without failing the job
+        description: Report FAIL rules and scan errors as warnings; the job succeeds
         required: false
         type: boolean
         default: false
@@ -100,10 +94,9 @@ jobs:
       - name: Scan
         id: scan
         shell: bash
-        # Non-blocking runs still show the failure on this step and in the summary.
-        continue-on-error: ${{ inputs.non-blocking }}
         env:
           TARGET: ${{ matrix.target }}
+          NON_BLOCKING: ${{ inputs.non-blocking }}
         run: |
           case "${TARGET}" in
             https://*) ;;
@@ -144,11 +137,15 @@ jobs:
             echo
             grep -E '^FAIL-NEW: [0-9]+' zap-out/console.txt | tail -1 || true
           } >> "$GITHUB_STEP_SUMMARY"
+          # Non-blocking: a warning and a green job, so a release does not leave
+          # an error annotation behind for a finding that gates nothing.
+          if [ "${NON_BLOCKING}" = true ]; then level=warning; else level=error; fi
           case "${code}" in
-            0) echo "No FAIL rules triggered." ;;
-            1) echo "::error::ZAP FAIL rules triggered on ${TARGET}; see the job summary."; exit 1 ;;
-            *) echo "::error::ZAP did not complete (exit ${code})."; exit 1 ;;
+            0) echo "No FAIL rules triggered."; exit 0 ;;
+            1) echo "::${level}::ZAP FAIL rules triggered on ${TARGET}; see the job summary." ;;
+            *) echo "::${level}::ZAP did not complete (exit ${code})." ;;
           esac
+          [ "${NON_BLOCKING}" = true ] || exit 1
 
       - name: Upload report
         if: always()

@@ -228,6 +228,42 @@ func TestWriteFileAtomicWritesThroughSymlinks(t *testing.T) {
 	}
 }
 
+// TestWriteFileAtomicFollowsARelativeLinkFromItsRealDirectory: a relative
+// link in a directory reached through a linked directory is resolved from
+// the directory it really is in, as the OS resolves it: ".." in it climbs
+// from there, not from the linked directory's name.
+func TestWriteFileAtomicFollowsARelativeLinkFromItsRealDirectory(t *testing.T) {
+	dir := t.TempDir()
+	// real/sub/mockly.lock -> ../target.lock, i.e. real/target.lock;
+	// project/sub -> real/sub. Lexically, project/sub/../target.lock is
+	// project/target.lock: the wrong file.
+	realSub := filepath.Join(dir, "real", "sub")
+	project := filepath.Join(dir, "project")
+	for _, d := range []string{realSub, project} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("..", "target.lock"), filepath.Join(realSub, "mockly.lock")); err != nil {
+		t.Skipf("SKIPPED: this test needs symbolic links, which can't be created here (%v)", err)
+	}
+	if err := os.Symlink(realSub, filepath.Join(project, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pack.WriteFileAtomic(filepath.Join(project, "sub", "mockly.lock"), []byte("through")); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, filepath.Join(dir, "real", "target.lock")); got != "through" {
+		t.Fatalf("real/target.lock = %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(project, "target.lock")); !os.IsNotExist(err) {
+		t.Fatalf("project/target.lock was written (lstat: %v): the link was resolved from the linked directory's name", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(realSub, "mockly.lock")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced (err %v)", err)
+	}
+}
+
 func TestWriteFileAtomicPermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("SKIPPED: this test is about POSIX permission bits, which Windows does not have; nothing to cover there")

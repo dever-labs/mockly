@@ -1,0 +1,8 @@
+# Findings gitleaks reports for commits already in history, which a scan of
+# a branch's commits keeps finding after the content is fixed. Each entry is
+# a fingerprint (commit:file:rule:line) and why it is not a secret.
+#
+# The example output of `mockly registry token` in the registry docs: a
+# token generated for the page, never configured anywhere. Replaced by an
+# all-zero placeholder since.
+1b78b6a9f6fb43eafa9f059da4f4c18026052d6d:docs/registry/index.md:generic-api-key:30

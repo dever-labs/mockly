@@ -32,8 +32,8 @@ Your token and hash are different every time. Use your own below, not the
 ones shown here.
 
 ```
-token:  mkr_68b4e4a147bcbf0b848053c20b886cb7fc438fd6dfdaf88feba6c98a33f18d66
-sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e
+token:  mkr_0000000000000000000000000000000000000000000000000000000000000000
+sha256: f040e028ad5a7ce1557333c7eb14206b5aa597e0d716151aff1f7a814f035713
 ```
 
 ```yaml
@@ -42,7 +42,7 @@ listen: "127.0.0.1:5000"
 storage: ./registry-data
 tokens:
   - name: ci
-    sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e   # your sha256 from step 1
+    sha256: f040e028ad5a7ce1557333c7eb14206b5aa597e0d716151aff1f7a814f035713   # your sha256 from step 1
     publish: ["payments-team"]
 ```
 
@@ -128,7 +128,7 @@ two ways:
 ```yaml
 tokens:
   - name: ci
-    sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e
+    sha256: f040e028ad5a7ce1557333c7eb14206b5aa597e0d716151aff1f7a814f035713
     publish: ["payments-team", "acme-*"]
   - name: admin
     env: REGISTRY_ADMIN_TOKEN        # the variable holds the token in plain text

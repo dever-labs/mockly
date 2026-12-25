@@ -54,7 +54,7 @@ tokens:
     env: MOCKLY_REGISTRY_CI_TOKEN
     publish: ["payments-team", "acme-*"]
   - name: partner
-    sha256: "b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e"
+    sha256: "f040e028ad5a7ce1557333c7eb14206b5aa597e0d716151aff1f7a814f035713"
     publish: ["partner-co"]
   - name: developers            # read-only: no publish list
     env: MOCKLY_REGISTRY_READ_TOKEN

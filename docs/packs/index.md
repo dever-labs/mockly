@@ -45,8 +45,8 @@ HTTPS).
 ```sh
 # 1. A registry, with a token that may publish to the "payments-team" namespace.
 #    Every run makes a new token, so take yours from the output, not this page:
-#      token:  mkr_68b4…8d66      (secret: what clients send)
-#      sha256: b8038c30…a53e      (its hash: what the registry is configured with)
+#      token:  mkr_0000…0000      (secret: what clients send)
+#      sha256: f040e028…5713      (its hash: what the registry is configured with)
 mockly registry token > token.txt
 TOKEN=$(awk '/^token:/ {print $2}' token.txt)
 SHA256=$(awk '/^sha256:/ {print $2}' token.txt)

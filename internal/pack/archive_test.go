@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -316,6 +317,13 @@ func TestBuildAppliesReaderNameRules(t *testing.T) {
 		"segment too long":     {[]string{"fixtures/" + strings.Repeat("x", 129)}, "over the 128-byte limit"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "colon" && runtime.GOOS == "windows" {
+				// NTFS reads "a:b.txt" as the stream "b.txt" of a file "a",
+				// so the fixture is a file named "a", which is a fine name.
+				// No Windows source tree can hold a ':' name; the rule is
+				// covered without the filesystem by TestInspectArchiveNameHygiene.
+				t.Skip("SKIPPED: Windows can't create a file name containing ':'")
+			}
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "pack.yaml"), "include:\n  - \"**\"\n")
 			writeFile(t, filepath.Join(dir, "mockly.yaml"), sampleEntrypoint)

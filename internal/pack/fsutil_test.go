@@ -361,3 +361,39 @@ func TestWriteFileAtomicHardLinks(t *testing.T) {
 			sameFile(), mustRead(t, path), mustRead(t, other))
 	}
 }
+
+// TestWriteFileAtomicKeepsThePathAsGiven: errors and warnings name the file
+// the way the caller spelled it, not its real path — a directory reached
+// through a symlink here, an 8.3 short name (RUNNER~1) on Windows or
+// /var → /private/var on macOS.
+func TestWriteFileAtomicKeepsThePathAsGiven(t *testing.T) {
+	real := t.TempDir()
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(real, linked); err != nil {
+		t.Skipf("SKIPPED: can't create a symlink here: %v", err)
+	}
+	path := filepath.Join(linked, "mockly.lock")
+
+	var warnings []string
+	prev := pack.Warning
+	pack.Warning = func(msg string) { warnings = append(warnings, msg) }
+	defer func() { pack.Warning = prev }()
+	restore := pack.StubAtomicWrite(nil, nil, func(string) error { return syscall.EIO })
+	err := pack.WriteFileAtomic(path, []byte("new"))
+	restore()
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], path) {
+		t.Fatalf("err = %v, warnings = %q; want one warning naming %s", err, warnings, path)
+	}
+	if got := mustRead(t, filepath.Join(real, "mockly.lock")); got != "new" {
+		t.Fatalf("content = %q", got)
+	}
+
+	dir := filepath.Join(linked, "sub.lock")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var pathErr *os.PathError
+	if err := pack.WriteFileAtomic(dir, []byte("x")); !errors.As(err, &pathErr) || pathErr.Path != dir {
+		t.Fatalf("err = %#v, want a *PathError for %s", err, dir)
+	}
+}

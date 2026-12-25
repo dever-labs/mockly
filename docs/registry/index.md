@@ -18,6 +18,8 @@ web UI.
 - [Deployment](deployment.md) — reverse proxies, the container image,
   Kubernetes and the Helm chart, backups.
 - [Mirror mode](mirror.md) — pull-through mirroring of an upstream registry.
+- [Releasing mockly-packs.dever.dk](release-and-rollback.md) — how the public
+  registry run by dever-labs is released, verified and rolled back.
 
 ## Quick start
 

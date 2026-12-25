@@ -124,6 +124,7 @@ nav:
       - Configuration: registry/configuration.md
       - Deployment: registry/deployment.md
       - Mirror Mode: registry/mirror.md
+      - Releasing mockly-packs.dever.dk: registry/release-and-rollback.md
   - Reference:
       - Overview: reference/index.md
       - CLI: reference/cli.md

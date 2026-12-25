@@ -41,6 +41,10 @@ func SnapshotsRoot() (string, error) {
 // between its verification and its use.
 var snapshotHook func(tarballPath string)
 
+// removeLockFile deletes a snapshot's lock file; tests replace it to give
+// it Windows' rule that an open file can't be deleted.
+var removeLockFile = os.Remove
+
 // snapshotSet is the snapshots of one Installer.
 type snapshotSet struct {
 	dir  string // <cache>/snapshots/<id>
@@ -67,7 +71,7 @@ func newSnapshotSet() (*snapshotSet, error) {
 		dir := filepath.Join(root, hex.EncodeToString(raw[:]))
 		// The lock first: from the moment the directory exists, holding its
 		// lock is what keeps other processes from clearing it away.
-		lock, err := TryLockFile(dir + ".lock")
+		lock, err := tryLockSnapshot(dir + ".lock")
 		if errors.Is(err, ErrLocked) && try < 100 {
 			continue
 		}
@@ -96,16 +100,54 @@ func removeDeadSnapshots(root string) {
 			continue
 		}
 		lockPath := filepath.Join(root, e.Name())
-		lock, err := TryLockFile(lockPath)
+		lock, err := tryLockSnapshot(lockPath)
 		if err != nil {
-			continue // in use
+			continue // in use, or already being cleared away
 		}
 		os.RemoveAll(filepath.Join(root, id)) //nolint:errcheck,gosec // best-effort
-		// Removed while held, so nobody can have taken it in between; a
-		// process that opened it meanwhile finds it locked and moves on.
-		os.Remove(lockPath) //nolint:errcheck,gosec // best-effort
-		lock.Unlock()       //nolint:errcheck,gosec // nothing to do about a failed unlock
+		releaseSnapshotLock(lock, lockPath)
 	}
+}
+
+// tryLockSnapshot takes the lock on a snapshot's lock file, and makes sure
+// the file it locked is still the one at lockPath. Lock files are deleted
+// (see releaseSnapshotLock), so a handle opened just before a deletion can
+// end up locking a file nobody else will ever open again; such a lock
+// protects nothing, and is reported as ErrLocked.
+func tryLockSnapshot(lockPath string) (*FileLock, error) {
+	lock, err := TryLockFile(lockPath)
+	if err != nil {
+		return nil, err
+	}
+	locked, err1 := lock.File().Stat()
+	now, err2 := os.Stat(lockPath)
+	if err1 != nil || err2 != nil || !os.SameFile(locked, now) {
+		lock.Unlock() //nolint:errcheck,gosec // a lock on a deleted file
+		return nil, fmt.Errorf("%s: %w", lockPath, ErrLocked)
+	}
+	return lock, nil
+}
+
+// releaseSnapshotLock gives up the lock of a snapshot whose directory has
+// been removed, and deletes its lock file. The lock is released (its file
+// closed) first: Windows can't delete a file that is still open, and
+// deleting it while held would leave a .lock behind for every snapshot
+// ever made there. Another process may lock the file between the two
+// steps; that is harmless, because nobody needs it any more:
+//
+//   - a process clearing away dead snapshots finds no directory to remove
+//     and deletes the file itself, or has it deleted under it — either
+//     way it removes nothing but what was already gone;
+//   - a process making a new snapshot never uses an existing name: ids are
+//     64 random bits, and tryLockSnapshot refuses a lock on a file that is
+//     no longer at its path.
+//
+// On Windows the deletion fails while any other process has the file open;
+// the file is then left for whoever clears away dead snapshots next.
+func releaseSnapshotLock(lock *FileLock, lockPath string) error {
+	err := lock.Unlock()
+	removeLockFile(lockPath) //nolint:errcheck,gosec // best-effort; see above
+	return err
 }
 
 // add extracts the pack p — whose tarball must have the digest integrity —
@@ -139,8 +181,7 @@ func (s *snapshotSet) add(p *CachedPack, integrity string) (*CachedPack, error) 
 // close removes the set's directory and gives up its lock.
 func (s *snapshotSet) close() error {
 	err := os.RemoveAll(s.dir)
-	os.Remove(s.dir + ".lock") //nolint:errcheck,gosec // while still held; see removeDeadSnapshots
-	if uerr := s.lock.Unlock(); err == nil {
+	if uerr := releaseSnapshotLock(s.lock, s.dir+".lock"); err == nil {
 		err = uerr
 	}
 	return err

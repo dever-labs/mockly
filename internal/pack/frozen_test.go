@@ -304,3 +304,40 @@ func TestMinVersionIsCheckedOnTheLockedWarmCachePath(t *testing.T) {
 		t.Fatalf("new enough: %v", err)
 	}
 }
+
+// TestSnapshotLockFilesAreRemovedWhereOpenFilesCantBe is the regression test
+// for snapshot lock files deleted while still open: on Windows (where a file
+// another handle has open can't be deleted) neither an Installer's Close nor
+// the clean-up of a dead process's snapshots ever removed a .lock, and they
+// piled up. The stub gives every OS that rule.
+func TestSnapshotLockFilesAreRemovedWhereOpenFilesCantBe(t *testing.T) {
+	_, sp, lock, _ := frozenFixture(t)
+	defer pack.StubSnapshotLockRemoval()()
+	root, err := pack.SnapshotsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A crashed process's snapshot: a directory and a lock nobody holds.
+	writeFile(t, filepath.Join(root, "0123456789abcdef", "1-x", "content", "f"), "left behind")
+	writeFile(t, filepath.Join(root, "0123456789abcdef.lock"), "")
+
+	in := installer()
+	if _, _, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Mode: pack.ModeFrozen}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"0123456789abcdef", "0123456789abcdef.lock"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Errorf("the dead snapshot's %s is still there (stat: %v)", name, err)
+		}
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("after Close the snapshots directory holds %v", names)
+	}
+}

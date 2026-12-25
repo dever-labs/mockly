@@ -639,13 +639,19 @@ func writeTarFile(tw *tar.Writer, file sourceFile, want fileSum) error {
 }
 
 // buildChecksums produces sha256sum-style "<hex>  <relpath>\n" lines for the
-// bundled source files, sorted by path, from their digests in sums.
+// bundled source files, sorted by path, from their digests in sums. (Readers
+// don't depend on the order; it only keeps the file reproducible and easy to
+// read.)
 func buildChecksums(files []sourceFile, sums map[string]fileSum) []byte {
-	lines := make([]string, 0, len(files))
+	names := make([]string, 0, len(files))
 	for _, file := range files {
-		lines = append(lines, fmt.Sprintf("%s  %s", sums[file.name].sha256, file.name))
+		names = append(names, file.name)
 	}
-	sort.Strings(lines)
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		lines = append(lines, fmt.Sprintf("%s  %s", sums[name].sha256, name))
+	}
 	return []byte(strings.Join(lines, "\n") + "\n")
 }
 

@@ -527,7 +527,17 @@ localhost:5055
 
 A variable alone is listed as `token from the environment (<NAME>)` and
 checked the same way. A `MOCKLY_REGISTRY_TOKEN_*` variable that is not the
-variable of any valid host is reported as ignored, with the naming rule.
+variable of any valid host is reported as ignored, with the naming rule — or,
+for the usual slip of writing the port's `:` as one `_`, with the variable
+that was meant:
+
+```
+MOCKLY_REGISTRY_TOKEN_LOCALHOST_5055 is set but does not name a registry host, so mockly ignores it; the variable for host localhost:5055 is MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055
+```
+
+(`localhost.5055` is not taken for a host: no hostname ends in an all-digit
+label, so a registry host is refused if it does, unless it is an IPv4
+address.)
 
 | Exit | Meaning |
 |---|---|

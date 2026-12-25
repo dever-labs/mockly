@@ -277,7 +277,11 @@ Exit status:
 			}
 			creds, strays := credentials(sessions, os.Environ())
 			for _, name := range strays {
-				fmt.Fprintf(out, "%s is set, but is not the variable of any registry host, so mockly ignores it\n  (the variable for a host is %s<HOST> with \".\" as \"_\", \"-\" as \"__\" and \":\" as \"___\")\n", name, "MOCKLY_REGISTRY_TOKEN_")
+				if host, envVar, ok := pack.GuessTokenEnvHost(name); ok {
+					fmt.Fprintf(out, "%s is set but does not name a registry host, so mockly ignores it; the variable for host %s is %s\n", name, host, envVar)
+					continue
+				}
+				fmt.Fprintf(out, "%s is set but does not name a registry host, so mockly ignores it\n  (the variable for a host is %s<HOST> with \".\" as \"_\", \"-\" as \"__\" and \":\" as \"___\")\n", name, "MOCKLY_REGISTRY_TOKEN_")
 			}
 			if len(creds) == 0 {
 				fmt.Fprintln(out, "Not logged in to any registry.")

@@ -149,6 +149,14 @@ func validateHost(host string) error {
 		if len(name) > 253 || !hostnameRe.MatchString(name) {
 			return fmt.Errorf("pack: invalid registry host %q", host)
 		}
+		// A top-level domain is never all digits (RFC 3696 §2), so a name
+		// ending in a numeric label is an IPv4 address or nothing:
+		// "127.0.0.1.5077" or "localhost.5000" is a port written with a dot.
+		if last := name[strings.LastIndex(name, ".")+1:]; strings.Trim(last, "0123456789") == "" {
+			if ip := net.ParseIP(name); ip == nil || ip.To4() == nil || strings.Contains(name, ":") {
+				return fmt.Errorf("pack: invalid registry host %q (a hostname can't end in a numeric label; a port follows a \":\")", host)
+			}
+		}
 	}
 	if hasPort {
 		if port == "" || len(port) > 5 || strings.Trim(port, "0123456789") != "" {

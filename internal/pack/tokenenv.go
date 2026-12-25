@@ -86,21 +86,51 @@ func TokenEnvVar(host string) string {
 // host a MOCKLY_REGISTRY_TOKEN_* variable name stands for. It fails for a
 // name TokenEnvVar would not produce for any valid host.
 func HostFromTokenEnvVar(name string) (string, error) {
-	enc, ok := strings.CutPrefix(name, registryTokenEnvPrefix)
-	bad := func() (string, error) {
+	host, ok := decodeTokenEnvVar(name)
+	// Only names that are exactly what TokenEnvVar produces count: that is
+	// what makes the two functions inverses of each other.
+	if c, err := canonicalHost(host); !ok || err != nil || c != host || TokenEnvVar(host) != name {
 		return "", fmt.Errorf("pack: %q is not a registry token variable name", name)
 	}
+	return host, nil
+}
+
+// GuessTokenEnvHost guesses the registry host meant by a
+// MOCKLY_REGISTRY_TOKEN_* name that HostFromTokenEnvVar refuses, for the
+// usual mistake: a port written with one "_" (as a dot) instead of "___"
+// ("..._LOCALHOST_5000" for localhost:5000). It returns the host and its
+// actual variable name, or ok false when there is no plausible guess.
+func GuessTokenEnvHost(name string) (host, envVar string, ok bool) {
+	decoded, ok := decodeTokenEnvVar(name)
+	if !ok || strings.ContainsAny(decoded, ":[") {
+		return "", "", false
+	}
+	i := strings.LastIndex(decoded, ".")
+	if i <= 0 || strings.Trim(decoded[i+1:], "0123456789") != "" {
+		return "", "", false
+	}
+	guess, err := canonicalHost(decoded[:i] + ":" + decoded[i+1:])
+	if err != nil || TokenEnvVar(guess) == name {
+		return "", "", false
+	}
+	return guess, TokenEnvVar(guess), true
+}
+
+// decodeTokenEnvVar decodes a MOCKLY_REGISTRY_TOKEN_* name character by
+// character, without checking the result is a valid host.
+func decodeTokenEnvVar(name string) (string, bool) {
+	enc, ok := strings.CutPrefix(name, registryTokenEnvPrefix)
 	if !ok || enc == "" {
-		return bad()
+		return "", false
 	}
 	var b strings.Builder
 	if strings.HasPrefix(enc, "_") { // an IPv6 literal
 		if len(enc) < 33 {
-			return bad()
+			return "", false
 		}
 		var raw [16]byte
 		if _, err := hex.Decode(raw[:], []byte(enc[1:33])); err != nil {
-			return bad()
+			return "", false
 		}
 		b.WriteString("[" + netip.AddrFrom16(raw).String() + "]")
 		enc = enc[33:]
@@ -128,16 +158,10 @@ func HostFromTokenEnvVar(name string) (string, error) {
 		case run%2 == 0:
 			b.WriteString(strings.Repeat("-", run/2))
 		default:
-			return bad()
+			return "", false
 		}
 	}
-	host := b.String()
-	// Only names that are exactly what TokenEnvVar produces count: that is
-	// what makes the two functions inverses of each other.
-	if c, err := canonicalHost(host); err != nil || c != host || TokenEnvVar(host) != name {
-		return bad()
-	}
-	return host, nil
+	return b.String(), true
 }
 
 // canonicalHost validates a registry host and returns the one spelling used

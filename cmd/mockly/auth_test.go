@@ -492,8 +492,29 @@ func TestAuthStatusChecksTokensFromTheEnvironment(t *testing.T) {
 	t.Setenv("MOCKLY_REGISTRY_TOKEN_PACKS-ACME", "x")
 	t.Setenv("MOCKLY_REGISTRY_TOKEN_", "x")
 	out, err = auth(t, "", "status")
-	if err != nil || !strings.Contains(out, "MOCKLY_REGISTRY_TOKEN_PACKS-ACME is set, but is not the variable of any registry host") {
+	if err != nil || !strings.Contains(out, "MOCKLY_REGISTRY_TOKEN_PACKS-ACME is set but does not name a registry host") {
 		t.Fatalf("status with a stray token variable: %v\n%s", err, out)
+	}
+
+	// A port written with one "_" decodes to something that looks like a
+	// host ("127.0.0.1.5077") but is none: it is reported as a stray, with
+	// the variable that was meant, not checked against an invented host.
+	t.Setenv("MOCKLY_REGISTRY_TOKEN_127_0_0_1_5077", "x")
+	t.Setenv("MOCKLY_REGISTRY_TOKEN_LOCALHOST_5000", "x")
+	out, err = auth(t, "", "status", "--offline")
+	if err != nil {
+		t.Fatalf("status with a misnamed variable: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"MOCKLY_REGISTRY_TOKEN_127_0_0_1_5077 is set but does not name a registry host, so mockly ignores it; the variable for host 127.0.0.1:5077 is MOCKLY_REGISTRY_TOKEN_127_0_0_1___5077",
+		"MOCKLY_REGISTRY_TOKEN_LOCALHOST_5000 is set but does not name a registry host, so mockly ignores it; the variable for host localhost:5000 is MOCKLY_REGISTRY_TOKEN_LOCALHOST___5000",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "127.0.0.1.5077") || strings.Contains(out, "localhost.5000") {
+		t.Errorf("status reports a host no variable names:\n%s", out)
 	}
 }
 

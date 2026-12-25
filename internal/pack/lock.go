@@ -252,10 +252,16 @@ func (e LockEntry) problem() string {
 	if len(parts) != 3 || validateHost(parts[0]) != nil || !segmentRe.MatchString(parts[1]) || !segmentRe.MatchString(parts[2]) {
 		return fmt.Sprintf("has the ref %q, which is not host/namespace/name", truncateForError(e.Ref))
 	}
-	if validateTag(e.Tag, e.Ref) != nil {
+	if err := validateTag(e.Tag, e.Ref); err != nil {
+		if why := tagProblem(strings.TrimLeft(e.Tag, "^~")); why != "" && len(e.Tag) <= maxTagLen {
+			return fmt.Sprintf("(%s) has the tag %q, which is not a version, a ^ or ~ range, or latest: %s", e.Ref, e.Tag, why)
+		}
 		return fmt.Sprintf("(%s) has the tag %q, which is not a version, a ^ or ~ range, or latest", e.Ref, truncateForError(e.Tag))
 	}
 	if !isSemver(e.ResolvedTag) {
+		if why := tagProblem(e.ResolvedTag); why != "" && len(e.ResolvedTag) <= maxTagLen {
+			return fmt.Sprintf("(%s) has the resolved_tag %q, which is not a version: %s", e.Ref, e.ResolvedTag, why)
+		}
 		return fmt.Sprintf("(%s) has the resolved_tag %q, which is not a version", e.Ref, truncateForError(e.ResolvedTag))
 	}
 	if _, err := integrityHex(e.Integrity); err != nil {

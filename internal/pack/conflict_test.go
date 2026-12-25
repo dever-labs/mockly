@@ -107,3 +107,49 @@ func TestCheckConflictsGraphQLSinglePath(t *testing.T) {
 		t.Errorf("different paths: err = %v", err)
 	}
 }
+
+// TestPortMismatchAdviceIsSomethingThatWorks is the regression test for the
+// "use port_offset to line the ports up" advice, which is impossible to
+// follow when the pack's port is the higher one: offsets can't be negative.
+func TestPortMismatchAdviceIsSomethingThatWorks(t *testing.T) {
+	redis := func(port int) pack.Footprint { return pack.Footprint{"redis": {{Port: port}}} }
+
+	// The pack is below the local port: an offset on the pack does it, and
+	// the message gives the number (on top of any offset it already has).
+	err := pack.CheckConflicts(redis(6400), []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6379), PortOffset: 1}})
+	if err == nil || !strings.Contains(err.Error(), "set port_offset: 21 on h/a:1") {
+		t.Errorf("pack below local: err = %v, want the offset that lines them up", err)
+	}
+	// The pack is above the local port: no offset can bring it down.
+	err = pack.CheckConflicts(redis(6379), []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6400)}})
+	if err == nil || !strings.Contains(err.Error(), "cannot move a pack's ports down") || !strings.Contains(err.Error(), "protocols.redis.port in the local config to 6400") ||
+		strings.Contains(err.Error(), "set port_offset") {
+		t.Errorf("pack above local: err = %v, want advice to move the local port", err)
+	}
+	// Two packs, the later one above: raise the earlier pack instead.
+	err = pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/a:1", Footprint: redis(6379)}, {Ref: "h/b:1", Footprint: redis(6400)}})
+	if err == nil || !strings.Contains(err.Error(), "raise the port_offset of h/a:1 by 21") {
+		t.Errorf("later pack above earlier: err = %v, want advice to offset the earlier pack", err)
+	}
+
+	// The merge words it the same way.
+	local := cfgYAML(t, "protocols:\n  redis:\n    enabled: true\n    port: 6379\n")
+	p := packCfg(t, "a", "protocols:\n  redis:\n    enabled: true\n    port: 6400\n")
+	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err == nil || !strings.Contains(err.Error(), "protocols.redis.port in the local config to 6400") {
+		t.Errorf("merge, pack above local: err = %v", err)
+	}
+	local = cfgYAML(t, "protocols:\n  redis:\n    enabled: true\n    port: 6400\n")
+	p = packCfg(t, "a", "protocols:\n  redis:\n    enabled: true\n    port: 6379\n")
+	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err == nil || !strings.Contains(err.Error(), "set port_offset: 21 on reg.example/team/a:1.0.0") {
+		t.Errorf("merge, pack below local: err = %v", err)
+	}
+}
+
+// TestCheckConflictsPortOffsetOverflow: the pre-check already refuses an
+// offset that pushes a port out of range, naming the pack and the protocol.
+func TestCheckConflictsPortOffsetOverflow(t *testing.T) {
+	err := pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/a:1", PortOffset: 600, Footprint: pack.Footprint{"http": {{Port: 8080}, {Port: 65000}}}}})
+	if err == nil || !strings.Contains(err.Error(), "h/a:1") || !strings.Contains(err.Error(), "http port 65000 to 65600") || !strings.Contains(err.Error(), "port_offset 600") {
+		t.Fatalf("err = %v, want the overflowing port named", err)
+	}
+}

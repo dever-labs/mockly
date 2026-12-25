@@ -53,10 +53,11 @@ func startCmd() *cobra.Command {
 				mode = pack.ModeFrozen
 			}
 			// Also applies --ui-port/--api-port.
-			cfg, err := loadEffectiveConfig(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
+			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
 			if err != nil {
 				return err
 			}
+			cfg := proj.cfg
 			if errs := config.Validate(cfg); len(errs) > 0 {
 				for _, e := range errs {
 					fmt.Fprintln(os.Stderr, "error:", e)
@@ -64,12 +65,15 @@ func startCmd() *cobra.Command {
 				return fmt.Errorf("%s: %d validation error(s) found", cfgFile, len(errs))
 			}
 
-			return runServers(cfg, watch)
+			// What the packs contributed, one line each, ahead of the
+			// servers they are served by.
+			printPackSummary(os.Stdout, proj.merged)
+			return runServers(cfg, watch, frozenLockfile)
 		},
 	}
 	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
-	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the lock's digests (cached packs are re-hashed). Packs missing from the cache are still downloaded")
+	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing, empty or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the digests pinned in mockly.lock — cached packs included (the cached tarball must have the pinned digest and the extracted files must be exactly its content). Packs missing from the cache are still downloaded")
 	cmd.Flags().BoolVar(&watch, "watch", false, "Watch the config file (and any included files) for changes and reload mocks in place, without restarting")
 	return cmd
 }
@@ -82,7 +86,7 @@ func launch(ctx context.Context, errCh chan<- error, start func(context.Context)
 	go func() { errCh <- start(ctx) }()
 }
 
-func runServers(cfg *config.Config, watch bool) error {
+func runServers(cfg *config.Config, watch, frozen bool) error {
 	store := state.New()
 	engine.SetStore(store) // wires "state"/"state_set" template functions to this store
 	sc := scenarios.New(cfg.Scenarios)
@@ -418,7 +422,7 @@ func runServers(cfg *config.Config, watch bool) error {
 					reload(newCfg)
 				}
 			}
-			if err := watchConfig(ctx, cfgFile, applyReload); err != nil {
+			if err := watchConfig(ctx, cfgFile, cfg, frozen, applyReload); err != nil {
 				fmt.Fprintln(os.Stderr, "error: config watcher stopped:", err)
 			}
 		}()

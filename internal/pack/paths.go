@@ -46,8 +46,10 @@ func BuildStorePath(ref Reference) (string, error) {
 	return filepath.Join(root, "builds", ref.Host, ref.Namespace, ref.Name, ref.tagOrLatest(), TarballName), nil
 }
 
-// PackCacheDir is the shared content-addressed cache directory for a downloaded
-// pack, keyed by its tarball sha256 (hex, no "sha256-" prefix).
+// PackCacheDir is the shared content-addressed cache entry of a downloaded
+// pack, keyed by its tarball sha256 (hex, no "sha256-" prefix). The entry
+// holds the tarball (pack.tar.gz) and, under content/, its extracted files;
+// CachedPack.Dir is that content directory.
 func PackCacheDir(sha256hex string) (string, error) {
 	root, err := CacheRoot()
 	if err != nil {
@@ -72,4 +74,14 @@ func PacksRoot() (string, error) {
 		return "", err
 	}
 	return filepath.Join(root, "packs"), nil
+}
+
+// LocksRoot holds the lock files that serialise writers of the cache across
+// processes. `mockly cache clean` removes it along with the caches.
+func LocksRoot() (string, error) {
+	root, err := CacheRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "locks"), nil
 }

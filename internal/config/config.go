@@ -55,7 +55,8 @@ type Config struct {
 	// files (e.g. one per external service being mocked) instead of living
 	// in a single monolithic config. Only processed on the top-level file
 	// passed to Load; an included file's own Include field is ignored, so
-	// include chains can't form (accidentally or otherwise).
+	// include chains can't form (accidentally or otherwise). An included
+	// file may not declare Packs: that is an error (see mergeIncludes).
 	Include []string `yaml:"include,omitempty" json:"include,omitempty"`
 	// Packs lists distributable mock packs this config pulls in from a
 	// registry, by fully-qualified reference ([host/]namespace/name:tag). Each
@@ -383,6 +384,15 @@ type HTTPRequest struct {
 	// PathRegex matches the request path against a regular expression.
 	// When set it takes priority over Path.
 	PathRegex string `yaml:"path_regex,omitempty" json:"path_regex,omitempty"`
+
+	// PathPrefix confines the mock to one part of the URL space: the request
+	// path must be PathPrefix itself or continue with "/" after it, and what
+	// follows (with its leading "/"; "/" if nothing follows) is what Path /
+	// PathRegex are matched against. It is set by the pack merge for a pack
+	// declared with path_prefix — never read from YAML — so that a pack's
+	// own patterns, whatever they are, cannot match outside the prefix. See
+	// engine.MatchRequestPath.
+	PathPrefix string `yaml:"-" json:"path_prefix,omitempty"`
 
 	// Query matches URL query parameters (exact value or "*" wildcard).
 	Query map[string]string `yaml:"query,omitempty" json:"query,omitempty"`
@@ -1330,13 +1340,15 @@ type CoAPConfig struct {
 }
 
 type CoAPMock struct {
-	ID        string          `yaml:"id" json:"id"`
-	Method    string          `yaml:"method" json:"method"`
-	Path      string          `yaml:"path" json:"path"`
-	PathRegex string          `yaml:"path_regex,omitempty" json:"path_regex,omitempty"`
-	Response  CoAPResponse    `yaml:"response" json:"response"`
-	Delay     Duration        `yaml:"delay,omitempty" json:"delay,omitempty"`
-	State     *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
+	ID        string `yaml:"id" json:"id"`
+	Method    string `yaml:"method" json:"method"`
+	Path      string `yaml:"path" json:"path"`
+	PathRegex string `yaml:"path_regex,omitempty" json:"path_regex,omitempty"`
+	// PathPrefix: see HTTPRequest.PathPrefix (set by the pack merge only).
+	PathPrefix string          `yaml:"-" json:"path_prefix,omitempty"`
+	Response   CoAPResponse    `yaml:"response" json:"response"`
+	Delay      Duration        `yaml:"delay,omitempty" json:"delay,omitempty"`
+	State      *StateCondition `yaml:"state,omitempty" json:"state,omitempty"`
 }
 
 type CoAPResponse struct {
@@ -1846,6 +1858,16 @@ func mergeIncludes(cfg *Config, baseDir, mainAbs string, patterns []string, opts
 			inc, err := loadFile(m, opts)
 			if err != nil {
 				return fmt.Errorf("include %q: %w", m, err)
+			}
+			// packs: belongs to the project, not to one of its files:
+			// mockly.lock sits next to the top-level config, `mockly fetch
+			// --save` edits that file, and the order of the list decides
+			// which pack wins. A list in an included file used to be
+			// dropped without a word — and with it every mock of those
+			// packs, and the --frozen-lockfile check.
+			if len(inc.Packs) > 0 {
+				return fmt.Errorf("include %q: it declares packs:, which is only allowed in the top-level config (%s) — declare packs in the top-level config: move the %d entr%s there",
+					m, mainAbs, len(inc.Packs), map[bool]string{true: "y", false: "ies"}[len(inc.Packs) == 1])
 			}
 			mergeIncludedConfig(cfg, inc)
 		}

@@ -66,16 +66,17 @@ func warnSessionsOnce(msg string) {
 }
 
 // NormalizeHost returns host as the session store and the token env var key
-// it: lower-cased and without a trailing dot on the hostname, so
-// "Registry.Acme.Internal." and "registry.acme.internal" are one host.
+// it — the canonical spelling TokenEnvVar uses: lower-cased, without a
+// trailing dot on the hostname, without leading zeros on the port, and with
+// an IPv6 literal in its canonical text form. So "Registry.Acme.Internal.",
+// "registry.acme.internal" and (with ports) "127.0.0.1:05600" and
+// "127.0.0.1:5600" are each one host. A string that is not a valid registry
+// host is only trimmed and lower-cased.
 func NormalizeHost(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	name, port := host, ""
-	// A bracketed IPv6 literal contains colons of its own.
-	if i := strings.LastIndex(host, ":"); i >= 0 && !strings.HasSuffix(host, "]") {
-		name, port = host[:i], host[i:]
+	if c, err := canonicalHost(host); err == nil {
+		return c
 	}
-	return strings.TrimSuffix(name, ".") + port
+	return strings.ToLower(strings.TrimSpace(host))
 }
 
 // ValidateHost reports whether host is a well-formed registry host[:port],
@@ -192,23 +193,7 @@ func (s *Sessions) saveTo(path string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".sessions-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after a successful rename
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close() //nolint:errcheck,gosec // already failing
-		return err
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close() //nolint:errcheck,gosec // already failing
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return WriteFileAtomicPerm(path, append(data, '\n'), 0o600)
 }
 
 // Get returns host's session, or nil.
@@ -306,39 +291,6 @@ func RunCredentialHelper(ctx context.Context, helper, host string) (string, erro
 		return "", fmt.Errorf("pack: credential helper %s returned no token for %s", helper, host)
 	}
 	return string(out), nil
-}
-
-// TokenEnvConflict reports an error if a set MOCKLY_REGISTRY_TOKEN_<HOST>
-// variable is the env var of more than one of hosts. The variable name maps
-// every non-alphanumeric character of the host to "_", so "packs.acme.com"
-// and "packs-acme.com" share one; without this check a config naming the
-// lookalike would be sent the real registry's token. Callers pass every host
-// a command is about to talk to (the project's pack hosts and the default
-// registry host) before any request is made.
-func TokenEnvConflict(hosts []string) error {
-	byVar := map[string][]string{}
-	seen := map[string]bool{}
-	for _, h := range hosts {
-		h = NormalizeHost(h)
-		if h == "" || seen[h] {
-			continue
-		}
-		seen[h] = true
-		byVar[TokenEnvVar(h)] = append(byVar[TokenEnvVar(h)], h)
-	}
-	var conflicts []string
-	for name, hs := range byVar {
-		if len(hs) > 1 && strings.TrimSpace(os.Getenv(name)) != "" {
-			sort.Strings(hs)
-			conflicts = append(conflicts, fmt.Sprintf("%s is set but stands for %s", name, strings.Join(hs, " and ")))
-		}
-	}
-	if len(conflicts) == 0 {
-		return nil
-	}
-	sort.Strings(conflicts)
-	return fmt.Errorf("pack: refusing to send a registry token: %s — unset it and use `mockly auth login <host>` for the registry it is meant for",
-		strings.Join(conflicts, "; "))
 }
 
 // DefaultHost is the registry host an unqualified reference resolves to in

@@ -3,6 +3,7 @@ package pack_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dever-labs/mockly/internal/pack"
@@ -154,5 +155,64 @@ func TestLockSaveIsAtomic(t *testing.T) {
 	got, err := pack.LoadLock(target)
 	if err != nil || got.Find("a.io/ns/name") == nil {
 		t.Fatalf("LoadLock = %+v, %v", got, err)
+	}
+}
+
+// TestLoadLockEmptyFile is the regression test for a zero-byte mockly.lock
+// (a `touch`, or a write that was cut short) failing every command with
+// "unsupported version 0": a lock with nothing in it pins nothing, and is
+// filled in by the next resolve — except under --frozen-lockfile, which says
+// that it is empty.
+func TestLoadLockEmptyFile(t *testing.T) {
+	for name, content := range map[string]string{
+		"zero bytes":    "",
+		"whitespace":    " \n\t\n",
+		"only comments": "# managed by mockly\n\n# nothing yet\n",
+		"yaml null":     "---\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), pack.LockFileName)
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := pack.LoadLock(path)
+			if err != nil {
+				t.Fatalf("LoadLock: %v", err)
+			}
+			if lock == nil || lock.Version != pack.LockVersion || len(lock.Packs) != 0 {
+				t.Fatalf("LoadLock = %+v, want an empty lock of the current version", lock)
+			}
+			if err := lock.CheckDrift(nil); err != nil {
+				t.Fatalf("nothing declared: %v", err)
+			}
+			ref, _ := pack.ParseReference("h.io/ns/name:^1.0.0")
+			err = lock.CheckDrift([]pack.Reference{ref})
+			if err == nil || !strings.Contains(err.Error(), "mockly.lock is empty") {
+				t.Fatalf("frozen check on an empty lock: err = %v, want it to say the lock is empty", err)
+			}
+			// It can be filled in and saved like any other.
+			lock.Upsert(pack.LockEntry{Ref: "h.io/ns/name", Tag: "^1.0.0", ResolvedTag: "1.2.0", Integrity: "sha256-aa", ManifestIntegrity: "sha256-bb"})
+			if err := lock.Save(path); err != nil {
+				t.Fatal(err)
+			}
+			if again, err := pack.LoadLock(path); err != nil || again.Find("h.io/ns/name") == nil {
+				t.Fatalf("after Save: %+v, %v", again, err)
+			}
+		})
+	}
+
+	// A file that has content but no usable version is still an error.
+	for name, content := range map[string]string{
+		"packs without a version": "packs:\n  - ref: h.io/ns/name\n    tag: 1.0.0\n",
+		"future version":          "version: 2\npacks: []\n",
+		"not yaml":                "{{{{",
+	} {
+		path := filepath.Join(t.TempDir(), pack.LockFileName)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if lock, err := pack.LoadLock(path); err == nil {
+			t.Errorf("%s: LoadLock = %+v, want an error", name, lock)
+		}
 	}
 }

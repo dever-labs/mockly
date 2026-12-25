@@ -1,0 +1,214 @@
+package pack_test
+
+import (
+	"math/rand"
+	"strings"
+	"testing"
+
+	"github.com/dever-labs/mockly/internal/pack"
+)
+
+func TestTokenEnvVarExamples(t *testing.T) {
+	for host, want := range map[string]string{
+		"mockly-packs.dever.dk":              "MOCKLY_REGISTRY_TOKEN_MOCKLY__PACKS_DEVER_DK",
+		"mockly-registry.acme.internal:5000": "MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL___5000",
+		"localhost:5000":                     "MOCKLY_REGISTRY_TOKEN_LOCALHOST___5000",
+		"127.0.0.1:8080":                     "MOCKLY_REGISTRY_TOKEN_127_0_0_1___8080",
+		"xn--bcher-kva.example":              "MOCKLY_REGISTRY_TOKEN_XN____BCHER__KVA_EXAMPLE",
+		"[::1]:5000":                         "MOCKLY_REGISTRY_TOKEN__00000000000000000000000000000001___5000",
+		// One registry, one variable, however the host is spelled.
+		"Mockly-Packs.Dever.DK.": "MOCKLY_REGISTRY_TOKEN_MOCKLY__PACKS_DEVER_DK",
+		"localhost:05000":        "MOCKLY_REGISTRY_TOKEN_LOCALHOST___5000",
+		"[0:0:0:0:0:0:0:1]:5000": "MOCKLY_REGISTRY_TOKEN__00000000000000000000000000000001___5000",
+	} {
+		if got := pack.TokenEnvVar(host); got != want {
+			t.Errorf("TokenEnvVar(%q) = %s, want %s", host, got, want)
+		}
+	}
+}
+
+// TestTokenEnvVarLookalikeHostsDoNotShareAToken is the regression test for
+// every non-alphanumeric host character mapping to "_": a config naming
+// packs-acme.com was sent the token set for packs.acme.com.
+func TestTokenEnvVarLookalikeHostsDoNotShareAToken(t *testing.T) {
+	pairs := [][2]string{
+		{"packs.acme.com", "packs-acme.com"},
+		{"a.b.example", "a-b.example"},
+		{"reg.example:5000", "reg.example.5000"},
+		{"reg.example:5000", "reg.example-5000"},
+		{"a--b.example", "a.b.example"},
+		{"a-b.example", "a--b.example"},
+		{"[::1]", "0.0.0.1"},
+	}
+	for _, p := range pairs {
+		real, lookalike := p[0], p[1]
+		t.Run(real+" vs "+lookalike, func(t *testing.T) {
+			if pack.TokenEnvVar(real) == pack.TokenEnvVar(lookalike) {
+				t.Errorf("%s and %s share %s", real, lookalike, pack.TokenEnvVar(real))
+			}
+			t.Setenv(pack.TokenEnvVar(real), "REAL-SECRET")
+			if got := pack.TokenFromEnv(lookalike); got != "" {
+				t.Errorf("lookalike host %s would be sent the token of %s", lookalike, real)
+			}
+			if got := pack.TokenFromEnv(real); got != "REAL-SECRET" {
+				t.Errorf("TokenFromEnv(%s) = %q", real, got)
+			}
+		})
+	}
+}
+
+func TestTokenFromEnvIgnoresInvalidHosts(t *testing.T) {
+	for _, host := range []string{"", "a..b", "-a.example", "a.example:", "a/b", "a_b.example", "[::1", "a.example:99999"} {
+		t.Setenv(pack.TokenEnvVar(host), "s3cret")
+		if got := pack.TokenFromEnv(host); got != "" {
+			t.Errorf("TokenFromEnv(%q) = %q, want nothing for an invalid host", host, got)
+		}
+	}
+}
+
+// TestTokenEnvVarIsInjectiveExhaustive enumerates every string up to 8
+// characters over an alphabet that covers each structural character of a
+// host, keeps the valid hosts, and requires distinct (canonical) hosts to get
+// distinct variable names that decode back to the host.
+func TestTokenEnvVarIsInjectiveExhaustive(t *testing.T) {
+	const alphabet = "a1-.:"
+	maxLen := 8
+	if testing.Short() {
+		maxLen = 6
+	}
+	seen := map[string]string{} // variable name -> canonical host
+	valid := 0
+	var walk func(prefix []byte)
+	walk = func(prefix []byte) {
+		if len(prefix) > 0 {
+			host := string(prefix)
+			if canon, err := pack.CanonicalHost(host); err == nil {
+				valid++
+				name := pack.TokenEnvVar(host)
+				if prev, dup := seen[name]; dup && prev != canon {
+					t.Fatalf("%s and %s share %s", prev, canon, name)
+				}
+				seen[name] = canon
+				back, err := pack.HostFromTokenEnvVar(name)
+				if err != nil || back != canon {
+					t.Fatalf("HostFromTokenEnvVar(TokenEnvVar(%q)) = %q, %v; want %q", host, back, err, canon)
+				}
+			}
+		}
+		if len(prefix) == maxLen {
+			return
+		}
+		for i := 0; i < len(alphabet); i++ {
+			walk(append(prefix, alphabet[i]))
+		}
+	}
+	walk(nil)
+	if valid < 1000 {
+		t.Fatalf("only %d valid hosts enumerated; the test is not exercising the grammar", valid)
+	}
+}
+
+// randomHost generates a valid registry host from the grammar validateHost
+// accepts: a hostname or IPv4 address, or a bracketed IPv6 literal, with an
+// optional port.
+func randomHost(r *rand.Rand) string {
+	const alnum = "abcdefghijklmnopqrstuvwxyz0123456789ABCXYZ"
+	var b strings.Builder
+	if r.Intn(6) == 0 {
+		b.WriteByte('[')
+		groups := 8
+		compressAt := -1
+		if r.Intn(2) == 0 {
+			compressAt = r.Intn(7)
+			groups = 7 - r.Intn(3)
+		}
+		for i := 0; i < groups; i++ {
+			if i == compressAt {
+				b.WriteString(":")
+				if i == 0 {
+					b.WriteString(":")
+				}
+				continue
+			}
+			b.WriteString(strings.Repeat("0", r.Intn(2)) + string("0123456789abcdefABCDEF"[r.Intn(22)]))
+			if i < groups-1 {
+				b.WriteByte(':')
+			}
+		}
+		b.WriteByte(']')
+	} else {
+		labels := 1 + r.Intn(4)
+		for i := 0; i < labels; i++ {
+			if i > 0 {
+				b.WriteByte('.')
+			}
+			n := 1 + r.Intn(6)
+			for j := 0; j < n; j++ {
+				if j > 0 && j < n-1 && r.Intn(3) == 0 {
+					b.WriteByte('-')
+				} else {
+					b.WriteByte(alnum[r.Intn(len(alnum))])
+				}
+			}
+		}
+		if r.Intn(8) == 0 {
+			b.WriteByte('.')
+		}
+	}
+	if r.Intn(2) == 0 {
+		b.WriteString(":" + strings.Repeat("0", r.Intn(2)) + []string{"1", "80", "443", "5000", "65535"}[r.Intn(5)])
+	}
+	return b.String()
+}
+
+func TestTokenEnvVarIsInjectiveRandom(t *testing.T) {
+	r := rand.New(rand.NewSource(20261225))
+	seen := map[string]string{}
+	valid, ipv6 := 0, 0
+	rounds := 200000
+	if raceEnabled || testing.Short() {
+		rounds = 40000 // several times slower under the race detector
+	}
+	for i := 0; i < rounds; i++ {
+		host := randomHost(r)
+		canon, err := pack.CanonicalHost(host)
+		if err != nil {
+			continue // e.g. a trailing dot before a port is fine, "::" twice is not
+		}
+		valid++
+		if strings.HasPrefix(canon, "[") {
+			ipv6++
+		}
+		name := pack.TokenEnvVar(host)
+		if strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != "" {
+			t.Fatalf("TokenEnvVar(%q) = %q is not a portable variable name", host, name)
+		}
+		if prev, dup := seen[name]; dup && prev != canon {
+			t.Fatalf("%s and %s share %s", prev, canon, name)
+		}
+		seen[name] = canon
+		if back, err := pack.HostFromTokenEnvVar(name); err != nil || back != canon {
+			t.Fatalf("HostFromTokenEnvVar(TokenEnvVar(%q)) = %q, %v; want %q", host, back, err, canon)
+		}
+	}
+	if valid < rounds/2 || ipv6 < rounds/40 {
+		t.Fatalf("generator produced %d valid hosts (%d IPv6); not exercising the grammar", valid, ipv6)
+	}
+}
+
+func TestHostFromTokenEnvVarRejectsNonCanonicalNames(t *testing.T) {
+	for _, name := range []string{
+		"MOCKLY_REGISTRY_TOKEN_",
+		"OTHER_PREFIX_A",
+		"MOCKLY_REGISTRY_TOKEN_A_____B",                                   // five underscores: nothing encodes to that
+		"MOCKLY_REGISTRY_TOKEN_A_",                                        // trailing dot is never emitted
+		"MOCKLY_REGISTRY_TOKEN_a_b",                                       // lower case is never emitted
+		"MOCKLY_REGISTRY_TOKEN_A___B",                                     // a port is digits
+		"MOCKLY_REGISTRY_TOKEN__0000000000000000000000000000000G",         // not hex
+		"MOCKLY_REGISTRY_TOKEN__00000000000000000000000000000001_EXAMPLE", // nothing follows an address but a port
+	} {
+		if host, err := pack.HostFromTokenEnvVar(name); err == nil {
+			t.Errorf("HostFromTokenEnvVar(%q) = %q, want an error", name, host)
+		}
+	}
+}

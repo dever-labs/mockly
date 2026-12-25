@@ -45,19 +45,51 @@ type Reference struct {
 	MockID string
 }
 
+// Length caps of the reference grammar. Each part ends up as a path segment
+// on a registry's disk and in the local build store, where a name longer
+// than the filesystem allows would otherwise surface as an I/O error
+// (ENAMETOOLONG) instead of an invalid reference. 128 is Docker's limit for
+// a tag, and far more than a readable name or version needs.
+const (
+	maxSegmentLen = 128 // a namespace or a name
+	maxTagLen     = 128 // a tag as written, including a ^ or ~ range prefix
+)
+
+// cappedRegexp is a regexp that additionally refuses strings longer than max
+// bytes. Every use of the grammar gets the length cap by construction.
+type cappedRegexp struct {
+	re  *regexp.Regexp
+	max int
+}
+
+func (c cappedRegexp) MatchString(s string) bool {
+	return len(s) <= c.max && c.re.MatchString(s)
+}
+
 var (
 	// segmentRe validates a namespace or name segment: lowercase alphanumeric
-	// runs separated by single ., _ or - (the Docker repository grammar).
-	segmentRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	// runs separated by single ., _ or - (the Docker repository grammar), at
+	// most maxSegmentLen long.
+	segmentRe = cappedRegexp{regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`), maxSegmentLen}
 	// hostnameRe validates a registry hostname: dot-separated labels of
 	// letters, digits and inner hyphens (the Docker domain grammar).
 	hostnameRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
 	// semverRe is the official semver.org 2.0.0 grammar (MAJOR.MINOR.PATCH
-	// with optional -prerelease and +build).
-	semverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
+	// with optional -prerelease and +build), at most maxTagLen long.
+	semverRe = cappedRegexp{regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
 		`(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?` +
-		`(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
+		`(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`), maxTagLen}
 )
+
+// truncateForError shortens an over-long (rejected) part of a reference so
+// an error message quoting it stays readable.
+func truncateForError(s string) string {
+	const keep = 64
+	if len(s) <= keep {
+		return s
+	}
+	return fmt.Sprintf("%s… (%d characters)", s[:keep], len(s))
+}
 
 // defaultHost returns the host used for references with no host segment.
 func defaultHost() string {
@@ -168,6 +200,11 @@ func ParseReference(s string) (Reference, error) {
 		}
 	}
 
+	for what, seg := range map[string]string{"namespace": namespace, "name": name} {
+		if len(seg) > maxSegmentLen {
+			return Reference{}, fmt.Errorf("pack: %s %q is %d characters long, over the limit of %d", what, truncateForError(seg), len(seg), maxSegmentLen)
+		}
+	}
 	if !segmentRe.MatchString(namespace) {
 		return Reference{}, fmt.Errorf("pack: invalid namespace %q in reference %q", namespace, s)
 	}
@@ -182,10 +219,19 @@ func ParseReference(s string) (Reference, error) {
 	return ref, nil
 }
 
+// RefHasHost reports whether a reference string names its registry host
+// itself, as opposed to leaving it to the default.
+func RefHasHost(s string) bool {
+	return isHostSegment(strings.Split(strings.TrimSpace(s), "/")[0])
+}
+
 // validateTag checks an as-written tag: empty/latest are fine; a ^/~ prefix
 // marks a range whose remainder must be semver; anything else must be an exact
 // semver version. Range resolution against a registry index happens later.
 func validateTag(tag, orig string) error {
+	if len(tag) > maxTagLen {
+		return fmt.Errorf("pack: tag %q is %d characters long, over the limit of %d", truncateForError(tag), len(tag), maxTagLen)
+	}
 	switch {
 	case tag == "" || tag == LatestTag:
 		return nil

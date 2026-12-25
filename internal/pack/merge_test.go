@@ -3,7 +3,6 @@ package pack_test
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -67,10 +66,11 @@ func TestMergePrecedence(t *testing.T) {
 	local := cfgYAML(t, httpCfg("8080", httpMock("shared", "/local", "local")))
 	a := packCfg(t, "a", httpCfg("8080", httpMock("shared", "/a", "a"), httpMock("dup", "/a2", "a")))
 	b := packCfg(t, "b", httpCfg("8080", httpMock("dup", "/b2", "b"), httpMock("b-only", "/b3", "b")))
-	warnings, err := pack.MergePacks(local, []pack.PackConfig{a, b})
+	res, err := pack.MergePacks(local, []pack.PackConfig{a, b})
 	if err != nil {
 		t.Fatal(err)
 	}
+	warnings := res.Warnings
 	m := mocksByID(local)
 	if m["shared"].Request.Path != "/local" {
 		t.Errorf("local must win: shared = %s", m["shared"].Request.Path)
@@ -136,31 +136,74 @@ func TestMergeRemaps(t *testing.T) {
 	y := httpCfg("7980",
 		httpMock("lit", "/x", "p"),
 		"      - id: rx\n        request: {method: GET, path_regex: \"^/r/[0-9]+$\"}\n        response: {status: 200}\n",
-	) + "  websocket:\n    enabled: true\n    port: 7981\n    mocks:\n      - id: ws\n        path: /ws\n"
+	) + "  websocket:\n    enabled: true\n    port: 7981\n    mocks:\n      - id: ws\n        path: /ws\n      - id: ws-root\n        path: /\n" +
+		"  coap:\n    enabled: true\n    port: 5583\n    mocks:\n      - {id: c, method: GET, path: /temp, response: {code: \"2.05\"}}\n" +
+		"  ftp:\n    enabled: true\n    port: 2021\n    passive_port_start: 30000\n    files: []\n"
 	p := packCfg(t, "a", y, func(s *pack.Spec) { s.PortOffset = 100; s.PathPrefix = "/pay" })
 	if _, err := pack.MergePacks(local, []pack.PackConfig{p}); err != nil {
 		t.Fatal(err)
 	}
+	// Nothing the pack wrote is rewritten: the prefix sits next to it.
 	m := mocksByID(local)
-	if m["lit"].Request.Path != "/pay/x" || m["lit"].Listener != "" {
-		t.Errorf("lit = %+v (want /pay/x on the default 8080 listener)", m["lit"].Request)
+	if r := m["lit"].Request; r.Path != "/x" || r.PathPrefix != "/pay" || m["lit"].Listener != "" {
+		t.Errorf("lit = %+v (want /x under /pay on the default 8080 listener)", r)
 	}
-	if rx := regexp.MustCompile(m["rx"].Request.PathRegex); !rx.MatchString("/pay/r/7") || rx.MatchString("/r/7") || m["rx"].Request.Path != "" {
-		t.Errorf("regex path must move under the prefix: %+v", m["rx"].Request)
+	if r := m["rx"].Request; r.PathRegex != "^/r/[0-9]+$" || r.PathPrefix != "/pay" || r.Path != "" {
+		t.Errorf("rx = %+v, want the regex as written, under /pay", r)
+	}
+	if r := m["l"].Request; r.PathPrefix != "" || r.Path != "/x" {
+		t.Errorf("the local mock was changed: %+v", r)
 	}
 	ws := local.Protocols.WebSocket
-	if ws == nil || ws.Port != 8081 || ws.Mocks[0].Path != "/pay/ws" {
+	if ws == nil || ws.Port != 8081 || ws.Mocks[0].Path != "/pay/ws" || ws.Mocks[1].Path != "/pay" {
 		t.Errorf("websocket = %+v", ws)
+	}
+	if c := local.Protocols.CoAP; c == nil || c.Port != 5683 || c.Mocks[0].Path != "/temp" || c.Mocks[0].PathPrefix != "/pay" {
+		t.Errorf("coap = %+v", c)
+	}
+	// FTP binds a second port range, which moves with the pack too.
+	if f := local.Protocols.FTP; f == nil || f.Port != 2121 || f.PassivePortStart != 30100 {
+		t.Errorf("ftp = %+v, want port 2121 and passive_port_start 30100", f)
+	}
+}
+
+// TestMergePortOffsetOverflow: an offset that pushes a port past 65535 is an
+// error saying which port, not a bind failure at startup.
+func TestMergePortOffsetOverflow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		yaml string
+		off  int
+		want []string
+	}{
+		"default port":   {httpCfg("65000"), 600, []string{"http server", "65000", "65600"}},
+		"http listener":  {"protocols:\n  http:\n    enabled: true\n    port: 8080\n    listeners:\n      - {name: admin, port: 65500}\n    mocks: []\n", 100, []string{`http listener "admin"`, "65500", "65600"}},
+		"other protocol": {"protocols:\n  redis:\n    enabled: true\n    port: 65530\n", 6, []string{"redis server", "65530", "65536"}},
+		"ftp passive":    {"protocols:\n  ftp:\n    enabled: true\n    port: 2121\n    passive_port_start: 65000\n    files: []\n", 600, []string{"passive_port_start", "65000", "65600"}},
+		"below 1":        {httpCfg("80"), -80, []string{"http server", "from port 80 to 0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := packCfg(t, "a", tc.yaml, func(s *pack.Spec) { s.PortOffset = tc.off })
+			wantMergeError(t, cfgYAML(t, ""), []pack.PackConfig{p}, append(tc.want, "team/a:1.0.0", "port_offset")...)
+		})
+	}
+	// Up to the last port is fine, and a disabled protocol is not shifted
+	// into an error.
+	p := packCfg(t, "a", httpCfg("65000")+"  redis:\n    enabled: false\n    port: 65530\n", func(s *pack.Spec) { s.PortOffset = 535 })
+	local := cfgYAML(t, "")
+	mustMerge(t, local, p)
+	if local.Protocols.HTTP.Port != 65535 {
+		t.Fatalf("http port = %d", local.Protocols.HTTP.Port)
 	}
 }
 
 func TestMergeLocalDisabledProtocolStaysDisabled(t *testing.T) {
 	local := cfgYAML(t, "protocols:\n  http:\n    enabled: false\n    port: 8080\n")
 	p := packCfg(t, "a", httpCfg("8080", httpMock("p", "/p", "p")))
-	warnings, err := pack.MergePacks(local, []pack.PackConfig{p})
+	res, err := pack.MergePacks(local, []pack.PackConfig{p})
 	if err != nil {
 		t.Fatal(err)
 	}
+	warnings := res.Warnings
 	if local.Protocols.HTTP.Enabled || len(local.Protocols.HTTP.Mocks) != 0 || len(warnings) != 1 {
 		t.Fatalf("http = %+v warnings = %v", local.Protocols.HTTP, warnings)
 	}
@@ -181,10 +224,11 @@ func TestMergeGRPCMocksAcrossServices(t *testing.T) {
 	local := cfgYAML(t, grpc("keep"))
 	a := packCfg(t, "a", grpc("keep,shared"))
 	b := packCfg(t, "b", grpc("shared,b1"))
-	warnings, err := pack.MergePacks(local, []pack.PackConfig{a, b})
+	res, err := pack.MergePacks(local, []pack.PackConfig{a, b})
 	if err != nil {
 		t.Fatal(err)
 	}
+	warnings := res.Warnings
 	count := map[string]int{}
 	for _, svc := range local.Protocols.GRPC.Services {
 		for _, m := range svc.Mocks {
@@ -231,13 +275,28 @@ func TestCheckConflictsSingleServerProtocolOnTwoPorts(t *testing.T) {
 	}
 }
 
-func TestParseSpecsNormalizesPathPrefix(t *testing.T) {
-	specs, err := pack.ParseSpecs([]config.PackSpec{{Ref: "team/a", PathPrefix: "/pay/"}})
-	if err != nil || specs[0].PathPrefix != "/pay" {
+// TestParseSpecsValidatesRemaps: path_prefix is literal path segments only —
+// never something the matcher (or a router) would read as a pattern — and
+// port_offset stays within the port range.
+func TestParseSpecsValidatesRemaps(t *testing.T) {
+	specs, err := pack.ParseSpecs([]config.PackSpec{{Ref: "team/a", PathPrefix: "/pay/v2", PortOffset: 100}})
+	if err != nil || specs[0].PathPrefix != "/pay/v2" || specs[0].PortOffset != 100 {
 		t.Fatalf("specs = %+v err = %v", specs, err)
 	}
-	if _, err := pack.ParseSpecs([]config.PackSpec{{Ref: "team/a", PathPrefix: "pay"}}); err == nil {
-		t.Fatal("prefix without leading / should be rejected")
+	for _, prefix := range []string{"pay", "/pay/", "/", "/*", "/{t}", "/pay/..", "/./pay", "/a b", "/pay?x", "//pay", "/re:x"} {
+		_, err := pack.ParseSpecs([]config.PackSpec{{Ref: "team/a", PathPrefix: prefix}})
+		if err == nil || !strings.Contains(err.Error(), "path_prefix") || !strings.Contains(err.Error(), "team/a") || !strings.Contains(err.Error(), "literal path segments") {
+			t.Errorf("path_prefix %q: err = %v, want it rejected, naming the pack and the rule", prefix, err)
+		}
+	}
+	for _, off := range []int{-1, 65535, 70000} {
+		_, err := pack.ParseSpecs([]config.PackSpec{{Ref: "team/a", PortOffset: off}})
+		if err == nil || !strings.Contains(err.Error(), "port_offset") || !strings.Contains(err.Error(), "between 0 and 65534") {
+			t.Errorf("port_offset %d: err = %v, want it rejected with the range", off, err)
+		}
+	}
+	if _, err := pack.ParseSpecs([]config.PackSpec{{Ref: "team/a", PortOffset: 65534}}); err != nil {
+		t.Errorf("port_offset 65534: %v", err)
 	}
 }
 
@@ -327,6 +386,9 @@ func TestLoadPackConfigRejectsDefectivePack(t *testing.T) {
 			`listener "admin"`,
 		},
 		"duplicate mock id": {httpCfg("8080", httpMock("dup", "/a", "a"), httpMock("dup", "/b", "b")), "dup"},
+		// A WebSocket mock without a path is registered as a route when the
+		// server starts, which panics.
+		"websocket mock without a path": {"protocols:\n  websocket:\n    enabled: true\n    port: 8081\n    mocks:\n      - {id: chat}\n", `must start with "/"`},
 		"invalid regex": {
 			httpCfg("8080", "      - id: rx\n        request: {method: GET, path_regex: \"([\"}\n        response: {status: 200}\n"),
 			"validation error",

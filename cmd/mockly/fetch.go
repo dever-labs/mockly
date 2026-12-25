@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -190,9 +191,16 @@ func cacheCmd() *cobra.Command {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "clean",
 		Short: "Remove all downloaded packs and locally built pack tarballs",
-		Args:  cobra.NoArgs,
+		Long: `Remove the local pack cache: every downloaded pack (its verified tarball
+and the files extracted from it), every tarball built by "mockly pack" into
+the local build store, and the cache's lock files.
+
+Packs are downloaded again, and verified against mockly.lock, the next time
+they are needed. Don't run it while another mockly is fetching packs.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			for _, root := range []func() (string, error){pack.PacksRoot, pack.BuildsRoot} {
+			// The lock files go last: they guard the entries removed before.
+			for _, root := range []func() (string, error){pack.PacksRoot, pack.BuildsRoot, pack.LocksRoot} {
 				dir, err := root()
 				if err != nil {
 					return err
@@ -216,6 +224,9 @@ type packProject struct {
 	lockPath   string
 	specs      []pack.Spec
 	lock       *pack.LockFile // as on disk (see loadLock); nil if there is none yet
+	// merged is what the last mergePacks did to cfg (nil before it): the
+	// per-pack summary `mockly start` prints.
+	merged *pack.MergeResult
 }
 
 func loadPackProject(cfgPath string) (*packProject, error) {
@@ -326,7 +337,7 @@ func (p *packProject) resolve(ctx context.Context, specs []pack.Spec, opts pack.
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	in := &pack.Installer{Client: pack.NewClient()}
+	in := &pack.Installer{Client: pack.NewClient(), Log: func(msg string) { fmt.Fprintln(os.Stderr, "note:", msg) }}
 	return in.Install(ctx, specs, p.lock.Clone(), opts)
 }
 
@@ -340,13 +351,14 @@ func (p *packProject) mergePacks(installed []pack.Installed) error {
 	if err != nil {
 		return err
 	}
-	mergeWarnings, err := pack.MergePacks(p.cfg, packCfgs)
+	merged, err := pack.MergePacks(p.cfg, packCfgs)
 	if err != nil {
 		return err
 	}
-	for _, w := range append(warnings, mergeWarnings...) {
+	for _, w := range append(warnings, merged.Warnings...) {
 		fmt.Fprintln(os.Stderr, "warn:", w)
 	}
+	p.merged = merged
 	return nil
 }
 
@@ -387,6 +399,17 @@ func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.
 // looks at the config, so the conflict pre-check sees the ports Mockly will
 // really bind.
 func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOptions) (*config.Config, error) {
+	proj, err := loadEffectiveProject(ctx, path, opts)
+	if err != nil {
+		return nil, err
+	}
+	return proj.cfg, nil
+}
+
+// loadEffectiveProject is loadEffectiveConfig for callers that also want to
+// know what was merged: proj.cfg is the effective config and proj.merged the
+// per-pack summary (nil when the config declares no packs).
+func loadEffectiveProject(ctx context.Context, path string, opts pack.InstallOptions) (*packProject, error) {
 	proj, err := loadPackProject(path)
 	if err != nil {
 		return nil, err
@@ -398,7 +421,7 @@ func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOpti
 		proj.cfg.Mockly.API.Port = apiPort
 	}
 	if len(proj.specs) == 0 {
-		return proj.cfg, nil
+		return proj, nil
 	}
 	if err := proj.loadLock(); err != nil {
 		return nil, err
@@ -407,7 +430,20 @@ func loadEffectiveConfig(ctx context.Context, path string, opts pack.InstallOpti
 	if _, err := proj.install(ctx, proj.specs, opts); err != nil {
 		return nil, err
 	}
-	return proj.cfg, nil
+	return proj, nil
+}
+
+// printPackSummary prints what each merged pack contributed, one line per
+// pack in the style of the start banner: its ref and resolved version, its
+// served mocks by protocol, and its remaps. Nothing for a config without
+// packs (merged == nil).
+func printPackSummary(w io.Writer, merged *pack.MergeResult) {
+	if merged == nil {
+		return
+	}
+	for _, p := range merged.Packs {
+		fmt.Fprintf(w, "→ Pack              %s\n", p)
+	}
 }
 
 // localFootprint is what the local config itself binds: its protocols plus

@@ -242,23 +242,14 @@ func (s *Server) storeUpload(ref pack.Reference, staged, digest string) (manifes
 	if origin == originUpstream {
 		return nil, false, errUpstreamName
 	}
-	ix, err := s.layout.ReadIndex(ref.Namespace, ref.Name)
-	if err != nil {
+	existed = s.versionComplete(ref)
+	before, _ := os.Stat(s.layout.VersionFile(ref, "", ""))
+	if _, err := s.layout.PublishFile(ref, staged, digest, s.now()); err != nil {
 		return nil, false, err
 	}
-	existed = ix.Find(ref.Tag) != nil
-
-	body, err := os.ReadFile(staged) //nolint:gosec // our own staging file
-	if err != nil {
-		return nil, false, err
-	}
-	// What is published must be what was received, not merely what the
-	// staging file holds by now.
-	if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != digest {
-		return nil, false, fmt.Errorf("staged upload for %s:%s changed on disk (received sha256 %s)", ref.Repository(), ref.Tag, digest)
-	}
-	if _, err := s.layout.Publish(ref, body, s.now()); err != nil {
-		return nil, false, err
+	if after, err := os.Stat(s.layout.VersionFile(ref, "", "")); err != nil || before == nil ||
+		!os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) || before.Size() != after.Size() {
+		existed = false // the index was (re)written: the stored state changed
 	}
 	s.summaries.invalidate()
 	manifestJSON, err = os.ReadFile(s.layout.VersionFile(ref, ref.Tag, "manifest.json"))

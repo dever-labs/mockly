@@ -139,6 +139,25 @@ func (s *Server) prepareStorage() error {
 	if err := os.Mkdir(staging, 0o700); err != nil {
 		return fmt.Errorf("registry: creating %s: %w", staging, err)
 	}
+	// Whatever a crashed predecessor left half-written is cleared away, and
+	// every pack's index is made to agree with its version directories, so
+	// reads are repaired too and not only the next publish to each pack.
+	if n, err := s.layout.CleanTemps(); err != nil {
+		s.log.Warn("removing leftover temporary files", "err", err)
+	} else if n > 0 {
+		s.log.Info("removed leftover temporary files", "count", n)
+	}
+	reports, err := s.layout.ReconcileAll()
+	if err != nil {
+		s.log.Error("reconciling storage", "err", err)
+	}
+	for i := range reports {
+		level := slog.LevelInfo
+		if len(reports[i].Missing) > 0 {
+			level = slog.LevelError
+		}
+		s.log.Log(s.ctx, level, "reconciled pack", "report", reports[i].String())
+	}
 	return nil
 }
 
@@ -465,8 +484,8 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p, contentTyp
 // SearchResponse is the body of GET /v1/search. Total counts every match;
 // Results is the page selected by the offset and limit parameters.
 type SearchResponse struct {
-	Results []pack.PackSummary `json:"results"`
-	Total   int                `json:"total"`
+	Results []pack.IndexSummary `json:"results"`
+	Total   int                 `json:"total"`
 }
 
 const (
@@ -486,7 +505,7 @@ type summaryCache struct {
 }
 
 type searchItem struct {
-	summary pack.PackSummary
+	summary pack.IndexSummary
 	hay     string // lower-cased text the query terms are matched against
 }
 
@@ -562,7 +581,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "listing packs", err)
 		return
 	}
-	resp := SearchResponse{Results: []pack.PackSummary{}}
+	resp := SearchResponse{Results: []pack.IndexSummary{}}
 	for _, item := range all {
 		if !matches(item.hay, terms) {
 			continue

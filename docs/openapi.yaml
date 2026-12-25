@@ -2682,6 +2682,14 @@ components:
           type: string
           description: URL path (exact or with wildcards)
           example: /users/{id}
+        path_prefix:
+          type: string
+          description: >-
+            Set on mocks that come from a mock pack declared with
+            path_prefix. The request path must be this prefix or continue
+            with "/" after it; path / path_regex are matched against what
+            follows. Cannot be set in mockly.yaml.
+          example: /payments
         headers:
           type: object
           additionalProperties:

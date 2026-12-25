@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dever-labs/mockly/internal/pack"
 	"github.com/dever-labs/mockly/internal/registry"
 )
 
@@ -121,6 +122,9 @@ Examples:
 			if err != nil {
 				return err
 			}
+			// The storage layer's warnings (a directory that could not be
+			// fsynced, say) go to the same log, in the same format.
+			pack.Warning = func(msg string) { log.Warn(msg) }
 			if f.tokenEnv != "" {
 				log.Info("--token-env: accepting the token held in this environment variable for publishing to every namespace; "+
 					"it is named after the variable in logs and whoami", "env", f.tokenEnv, "token", f.tokenEnv, "publish", "*")

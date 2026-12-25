@@ -418,7 +418,7 @@ func (m *mirror) pull(ref pack.Reference, listed pack.IndexVersion) (int, error)
 		return http.StatusBadGateway, err
 	}
 	defer os.Remove(staged.Name()) //nolint:errcheck // best-effort; staging is emptied at startup
-	digest, _, err := m.client.DownloadTarball(ctx, ref, ref.Tag, staged)
+	digest, size, err := m.client.DownloadTarball(ctx, ref, ref.Tag, staged)
 	if cerr := staged.Close(); err == nil {
 		err = cerr
 	}
@@ -439,15 +439,11 @@ func (m *mirror) pull(ref pack.Reference, listed pack.IndexVersion) (int, error)
 		// Published here while the pull was running: it is a local pack now.
 		return http.StatusNotFound, nil
 	}
-	tarball, err := os.ReadFile(staged.Name())
-	if err != nil {
-		return http.StatusBadGateway, err
-	}
-	if err := s.layout.Import(ref, manifestRaw, infoRaw, tarball, listed.PublishedAt); err != nil {
+	if err := s.layout.ImportFile(ref, manifestRaw, infoRaw, staged.Name(), listed.PublishedAt); err != nil {
 		return http.StatusBadGateway, err
 	}
 	s.summaries.invalidate()
-	s.log.Info("mirrored", "pack", ref.Repository()+":"+ref.Tag, "sha256", digest, "bytes", len(tarball))
+	s.log.Info("mirrored", "pack", ref.Repository()+":"+ref.Tag, "sha256", digest, "bytes", size)
 	return http.StatusOK, nil
 }
 

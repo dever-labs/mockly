@@ -53,6 +53,12 @@ func (ix *Index) Find(tag string) *IndexVersion {
 // and recomputing Latest.
 func (ix *Index) add(v IndexVersion) error {
 	ix.Versions = append(ix.Versions, v)
+	return ix.normalize()
+}
+
+// normalize puts Versions in index order — by publish time, then tag — and
+// recomputes Latest from them.
+func (ix *Index) normalize() error {
 	sort.SliceStable(ix.Versions, func(i, j int) bool {
 		a, b := ix.Versions[i], ix.Versions[j]
 		if !a.PublishedAt.Equal(b.PublishedAt) {
@@ -60,6 +66,10 @@ func (ix *Index) add(v IndexVersion) error {
 		}
 		return a.Tag < b.Tag
 	})
+	if len(ix.Versions) == 0 {
+		ix.Latest = ""
+		return nil
+	}
 	latest, err := ResolveTag(Reference{Tag: LatestTag}, ix.Tags())
 	if err != nil {
 		return err

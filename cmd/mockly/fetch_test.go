@@ -1,8 +1,15 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/pack"
 )
 
@@ -201,6 +209,97 @@ func (f *packFixture) publishConfig(nameTag, mocklyYAML string) {
 	if _, err := f.layout.Publish(ref, []byte(readFile(f.t, res.TarballPath)), time.Now()); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// publishRaw publishes namespace/name:tag as a hand-made tarball around the
+// given mockly.yaml, the way a tool other than `mockly pack` (or an older
+// one) could: nothing checks that the pack loads. The manifest's footprint is
+// the config's real one unless mutate changes it.
+func (f *packFixture) publishRaw(nameTag, mocklyYAML string, mutate func(*pack.Manifest)) {
+	f.t.Helper()
+	ref, err := pack.ParseReference(f.host + "/" + nameTag)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	src := filepath.Join(f.t.TempDir(), "mockly.yaml")
+	writeTestFile(f.t, src, mocklyYAML)
+	cfg, err := config.Load(src)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	m := &pack.Manifest{SchemaVersion: pack.SchemaVersion, Name: ref.Repository(), Tag: ref.Tag, Entrypoint: "mockly.yaml", Footprint: pack.ComputeFootprint(cfg)}
+	if mutate != nil {
+		mutate(m)
+	}
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	info := fmt.Sprintf(`{"schema_version":%d,"name":%q,"tag":%q}`, pack.SchemaVersion, m.Name, m.Tag)
+	sum := sha256.Sum256([]byte(mocklyYAML))
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range [][2]string{
+		{"manifest.json", string(manifest)}, {"info.json", info}, {"mockly.yaml", mocklyYAML},
+		{"CHECKSUMS.sha256", hex.EncodeToString(sum[:]) + "  mockly.yaml\n"},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: e[0], Mode: 0o644, Size: int64(len(e[1])), Typeflag: tar.TypeReg}); err != nil {
+			f.t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e[1])); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.layout.Publish(ref, buf.Bytes(), time.Now()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// captureOutput runs fn with os.Stdout and os.Stderr redirected, and returns
+// what it wrote to each.
+func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+	redirect := func(target **os.File) (restore func() string) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig := *target
+		*target = w
+		out := make(chan string, 1)
+		go func() {
+			data, _ := io.ReadAll(r)
+			out <- string(data)
+		}()
+		return func() string {
+			*target = orig
+			w.Close() //nolint:errcheck,gosec // test pipe
+			return <-out
+		}
+	}
+	restoreOut, restoreErr := redirect(&os.Stdout), redirect(&os.Stderr)
+	// Deferred, so both are put back even if fn ends the test.
+	defer func() { stdout, stderr = restoreOut(), restoreErr() }()
+	fn()
+	return
+}
+
+// execCmd executes one command constructor with args, returning its error.
+func execCmd(c func() *cobra.Command, args ...string) error {
+	cmd := c()
+	cmd.SetArgs(args)
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	return cmd.Execute()
 }
 
 // run executes a command against the fixture's project and returns its error.
@@ -427,7 +526,7 @@ func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
 	}
 	paths := map[string]string{}
 	for _, m := range cfg.Protocols.HTTP.Mocks {
-		paths[m.ID] = m.Request.Path
+		paths[m.ID] = m.Request.DisplayPath()
 	}
 	if paths["local"] != "/local" || paths["from-pack"] != "/api/x" {
 		t.Fatalf("merged mocks = %v", paths)
@@ -438,7 +537,7 @@ func TestLoadEffectiveConfigMergesPacks(t *testing.T) {
 
 	// A --watch reload is offline + frozen: works with the registry gone.
 	srv.Close()
-	if _, err := reloadConfig(cfgPath); err != nil {
+	if _, err := reloadConfig(cfgPath, false); err != nil {
 		t.Fatalf("offline reload: %v", err)
 	}
 }

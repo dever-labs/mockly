@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +72,7 @@ func TestPublishInput(t *testing.T) {
 	if err != nil || ref.String() != refStr || len(data) == 0 {
 		t.Fatalf("dir: %v %d %v", ref, len(data), err)
 	}
-	if _, err := pack.ReadArchive(data); err != nil {
+	if _, err := pack.InspectArchive(bytes.NewReader(data)); err != nil {
 		t.Fatal(err)
 	}
 	storePath, _ := pack.BuildStorePath(ref)

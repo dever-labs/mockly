@@ -27,6 +27,25 @@ func Validate(cfg *Config) []error {
 	errs = append(errs, validateAMQPTopology(cfg)...)
 	errs = append(errs, validateTLSConfigs(cfg)...)
 	errs = append(errs, validateHTTPListeners(cfg)...)
+	errs = append(errs, validateWebSocketPaths(cfg)...)
+	return errs
+}
+
+// validateWebSocketPaths requires every mock of an enabled WebSocket server
+// to have a path starting with "/". The path is registered as a route when
+// the server starts, and the router panics on anything else — an empty path
+// (a mock without "path:") took the whole process down at startup.
+func validateWebSocketPaths(cfg *Config) []error {
+	var errs []error
+	ws := cfg.Protocols.WebSocket
+	if ws == nil || !ws.Enabled {
+		return errs
+	}
+	for i, m := range ws.Mocks {
+		if !strings.HasPrefix(m.Path, "/") {
+			errs = append(errs, fmt.Errorf("protocols.websocket.mocks[%d] (%q): path %q must start with \"/\"", i, m.ID, m.Path))
+		}
+	}
 	return errs
 }
 

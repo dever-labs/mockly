@@ -1,6 +1,7 @@
 package pack
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -41,6 +42,9 @@ type LockEntry struct {
 
 // LoadLock reads mockly.lock. A missing file is not an error: it returns
 // (nil, nil), signalling "no lock yet" so callers can resolve and create one.
+// A file with nothing in it is no lock yet either, but one that exists: it
+// loads as an empty lockfile (which --frozen-lockfile rejects as such, see
+// CheckDrift).
 func LoadLock(path string) (*LockFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -50,8 +54,16 @@ func LoadLock(path string) (*LockFile, error) {
 		return nil, fmt.Errorf("pack: reading %s: %w", path, err)
 	}
 	var lf LockFile
-	if err := yaml.Unmarshal(data, &lf); err != nil {
-		return nil, fmt.Errorf("pack: parsing %s: %w", path, err)
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := yaml.Unmarshal(data, &lf); err != nil {
+			return nil, fmt.Errorf("pack: parsing %s: %w", path, err)
+		}
+	}
+	if lf.Version == 0 && len(lf.Packs) == 0 {
+		// Nothing in it at all (zero bytes, whitespace, only comments — a
+		// `touch mockly.lock`, or a write cut short by an older version): a
+		// lock that pins nothing, to be filled in by the next resolve.
+		return &LockFile{Version: LockVersion}, nil
 	}
 	if lf.Version != LockVersion {
 		return nil, fmt.Errorf("pack: %s has unsupported version %d (expected %d)", path, lf.Version, LockVersion)
@@ -140,6 +152,9 @@ func (l *LockFile) CheckDrift(declared []Reference) error {
 	if l == nil {
 		return fmt.Errorf("pack: %s is missing (run `mockly start` once to create it, then commit it)", LockFileName)
 	}
+	if len(l.Packs) == 0 && len(declared) > 0 {
+		return fmt.Errorf("pack: %s is empty: it pins none of the %d pack(s) %s declares (run `mockly fetch` to fill it in, then commit it)", LockFileName, len(declared), "mockly.yaml")
+	}
 	for _, ref := range declared {
 		e := l.Find(ref.RepositoryRef())
 		if e == nil {
@@ -163,17 +178,23 @@ func DigestBytes(data []byte) string {
 	return FormatIntegrity(hex.EncodeToString(sum[:]))
 }
 
+// IntegrityError reports content whose digest is not the one expected.
+type IntegrityError struct {
+	Want, Got string // "sha256-<hex>"
+}
+
+func (e *IntegrityError) Error() string {
+	return fmt.Sprintf("pack: integrity mismatch: expected %s, got %s", e.Want, e.Got)
+}
+
 // VerifyIntegrity checks that data matches the given integrity string, which
-// must be of the form "sha256-<hex>".
+// must be of the form "sha256-<hex>". A mismatch is an *IntegrityError.
 func VerifyIntegrity(data []byte, integrity string) error {
-	hexDigest, ok := strings.CutPrefix(integrity, integrityPrefix)
-	if !ok {
+	if !strings.HasPrefix(integrity, integrityPrefix) {
 		return fmt.Errorf("pack: unsupported integrity %q (expected %q prefix)", integrity, integrityPrefix)
 	}
-	sum := sha256.Sum256(data)
-	got := hex.EncodeToString(sum[:])
-	if got != hexDigest {
-		return fmt.Errorf("pack: integrity mismatch: expected %s, got %s%s", integrity, integrityPrefix, got)
+	if got := DigestBytes(data); got != integrity {
+		return &IntegrityError{Want: integrity, Got: got}
 	}
 	return nil
 }

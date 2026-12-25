@@ -48,9 +48,6 @@ Examples:
 			if err := checkTarball(tarball, ref); err != nil {
 				return err
 			}
-			if err := pack.TokenEnvConflict([]string{ref.Host, pack.DefaultHost()}); err != nil {
-				return err
-			}
 			m, created, err := pack.NewClient().PublishFile(commandContext(cmd), ref, tarball)
 			if err != nil {
 				return err
@@ -153,17 +150,19 @@ func checkTarball(path string, ref pack.Reference) error {
 	if fi.Size() > pack.MaxTarballBytes {
 		return fmt.Errorf("%s is %d bytes, over the %d-byte pack limit", path, fi.Size(), pack.MaxTarballBytes)
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // the user named this file
-	if err != nil {
-		return err
-	}
-	archive, err := pack.ReadArchive(data)
+	// Streamed: the tarball is never held in memory, here or by the upload.
+	archive, err := pack.InspectArchiveFile(path)
 	if err != nil {
 		return fmt.Errorf("%s is not a valid pack: %w", path, err)
 	}
 	if archive.Manifest.Name != ref.Repository() || archive.Manifest.Tag != ref.Tag {
 		return fmt.Errorf("%s was built as %s:%s, not %s:%s (rebuild with `mockly pack -t %s`)",
 			path, archive.Manifest.Name, archive.Manifest.Tag, ref.Repository(), ref.Tag, ref)
+	}
+	// A published version is immutable: one that consumers can't load would
+	// burn its tag. Load it exactly as they will before sending anything.
+	if _, err := pack.CheckLoadable(path); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
 }

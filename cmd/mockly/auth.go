@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,20 +46,23 @@ func authLoginCmd() *cobra.Command {
   --token-stdin              read the token from stdin (keeps it out of shell
                              history and the process list)
   --token <TOKEN>            pass the token as an argument
-  --credential-helper <path> run a program for a fresh token on every use
+  --credential-helper <path> run a program for a fresh token when one is needed
                              (Docker credential-helper protocol: invoked as
                              "<path> get" with the host on stdin; prints
-                             {"Secret": "..."} or the bare token)
+                             {"Secret": "..."} or the bare token). A name is
+                             looked up on PATH; the absolute path is stored.
 
-The credential is checked against the registry before it is stored.
+The credential is checked against the registry before it is stored, and
+replaces any credential already stored for the host.
 
 Examples:
   echo "$TOKEN" | mockly auth login registry.acme.internal --token-stdin
   mockly auth login registry.acme.internal --credential-helper /usr/local/bin/acme-token`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			host := args[0]
-			if err := validateHost(host); err != nil {
+			out := cmd.OutOrStdout()
+			host, err := registryHostArg(args[0])
+			if err != nil {
 				return err
 			}
 			set := 0
@@ -69,7 +75,11 @@ Examples:
 				return errors.New("give exactly one of --token-stdin, --token or --credential-helper (interactive and browser login aren't supported yet)")
 			}
 
+			ctx, cancel := context.WithTimeout(commandContext(cmd), authCheckTimeout)
+			defer cancel()
+
 			sess := &pack.Session{CreatedAt: time.Now().UTC()}
+			checkToken, what := "", "token"
 			switch {
 			case tokenStdin:
 				data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
@@ -80,55 +90,60 @@ Examples:
 				if sess.Token == "" {
 					return errors.New("no token on stdin")
 				}
+				checkToken = sess.Token
 			case token != "":
-				sess.Token = token
+				sess.Token = strings.TrimSpace(token)
+				if sess.Token == "" {
+					return errors.New("--token is empty")
+				}
+				checkToken = sess.Token
 			default:
-				sess.CredentialHelper = helper
-			}
-
-			checkToken := sess.Token
-			if sess.CredentialHelper != "" {
-				t, err := pack.RunCredentialHelper(cmd.Context(), sess.CredentialHelper, host)
+				// Stored absolute, so the session works from any directory.
+				abs, err := resolveHelper(helper)
 				if err != nil {
 					return err
 				}
-				checkToken = t
+				sess.CredentialHelper = abs
+				what = "token from credential helper " + abs
+				if checkToken, err = pack.RunCredentialHelper(ctx, abs, host); err != nil {
+					return err
+				}
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), authCheckTimeout)
-			defer cancel()
+
 			id, err := pack.NewClient().WhoAmI(ctx, host, checkToken)
+			var status *pack.StatusError
 			switch {
 			case errors.Is(err, pack.ErrNoWhoAmI):
-				fmt.Printf("Note: %s can't verify tokens; storing it unchecked.\n", host)
+				fmt.Fprintf(out, "Note: %s can't verify tokens; storing it unchecked.\n", host)
+			case errors.As(err, &status) && status.Status == http.StatusUnauthorized:
+				return fmt.Errorf("not logged in: %s rejected by %s (%s)", what, host, status.Detail)
 			case err != nil:
 				return fmt.Errorf("not logged in: %w", err)
 			}
 
-			sessions, err := pack.LoadSessions()
-			if err != nil {
-				return err
-			}
-			sessions.Sessions[host] = sess
-			if err := sessions.Save(); err != nil {
+			if err := pack.UpdateSessions(func(s *pack.Sessions) error {
+				s.Set(host, sess)
+				return nil
+			}); err != nil {
 				return err
 			}
 			if id != nil {
-				fmt.Printf("Logged in to %s as %s\n", host, id.Name)
+				fmt.Fprintf(out, "Logged in to %s as %s\n", host, id.Name)
 				if len(id.Publish) > 0 {
-					fmt.Printf("  may publish to: %s\n", strings.Join(id.Publish, ", "))
+					fmt.Fprintf(out, "  may publish to: %s\n", strings.Join(id.Publish, ", "))
 				}
 			} else {
-				fmt.Printf("Stored credential for %s\n", host)
+				fmt.Fprintf(out, "Stored credential for %s\n", host)
 			}
-			if os.Getenv(pack.TokenEnvVar(host)) != "" {
-				fmt.Printf("Note: %s is set and takes precedence over this session.\n", pack.TokenEnvVar(host))
+			if pack.TokenFromEnv(host) != "" {
+				fmt.Fprintf(out, "Note: %s is set and takes precedence over this session.\n", pack.TokenEnvVar(host))
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&token, "token", "", "Token to store (prefer --token-stdin)")
 	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Read the token from stdin")
-	cmd.Flags().StringVar(&helper, "credential-helper", "", "Program that prints a token for the host")
+	cmd.Flags().StringVar(&helper, "credential-helper", "", "Program that prints a token for the host (path, or a name on PATH)")
 	return cmd
 }
 
@@ -138,21 +153,24 @@ func authLogoutCmd() *cobra.Command {
 		Short: "Remove the stored credential for a registry host",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			host := args[0]
-			sessions, err := pack.LoadSessions()
+			out := cmd.OutOrStdout()
+			host, err := registryHostArg(args[0])
 			if err != nil {
 				return err
 			}
-			if _, ok := sessions.Sessions[host]; !ok {
-				return fmt.Errorf("not logged in to %s", host)
-			}
-			delete(sessions.Sessions, host)
-			if err := sessions.Save(); err != nil {
+			had := false
+			if err := pack.UpdateSessions(func(s *pack.Sessions) error {
+				had = s.Delete(host)
+				return nil
+			}); err != nil {
 				return err
 			}
-			fmt.Printf("Logged out of %s\n", host)
-			if os.Getenv(pack.TokenEnvVar(host)) != "" {
-				fmt.Printf("Note: %s is still set and will keep being used.\n", pack.TokenEnvVar(host))
+			if !had {
+				return fmt.Errorf("not logged in to %s", host)
+			}
+			fmt.Fprintf(out, "Logged out of %s\n", host)
+			if pack.TokenFromEnv(host) != "" {
+				fmt.Fprintf(out, "Note: %s is still set and will keep being used.\n", pack.TokenEnvVar(host))
 			}
 			return nil
 		},
@@ -164,51 +182,84 @@ func authStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "List registry hosts with stored credentials and check them",
-		Args:  cobra.NoArgs,
+		Long: `List the registry hosts with a stored credential and check each against its
+registry. When MOCKLY_REGISTRY_TOKEN_<HOST> is set for a host, that token is
+the one mockly uses, so it is the one checked.
+
+Exits non-zero if any checked credential is rejected or can't be checked
+because of an error (use --offline to only list).`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
 			sessions, err := pack.LoadSessions()
 			if err != nil {
+				if errors.Is(err, pack.ErrSessionsCorrupt) {
+					return fmt.Errorf("%w — run `mockly auth login <host>` to replace it", err)
+				}
 				return err
 			}
 			hosts := sessions.Hosts()
 			var envVars []string
 			for _, kv := range os.Environ() {
-				if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "MOCKLY_REGISTRY_TOKEN_") {
+				if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "MOCKLY_REGISTRY_TOKEN_") && strings.TrimSpace(value) != "" {
 					envVars = append(envVars, name)
 				}
 			}
 			if len(hosts) == 0 && len(envVars) == 0 {
-				fmt.Println("Not logged in to any registry.")
+				fmt.Fprintln(out, "Not logged in to any registry.")
 				return nil
 			}
 			client := pack.NewClient()
+			failed := 0
 			for _, host := range hosts {
 				sess := sessions.Sessions[host]
 				kind := "token"
 				if sess.CredentialHelper != "" {
 					kind = "credential helper " + sess.CredentialHelper
 				}
-				fmt.Printf("%s\n  %s, stored %s\n", host, kind, sess.CreatedAt.Format(time.DateOnly))
-				if os.Getenv(pack.TokenEnvVar(host)) != "" {
-					fmt.Printf("  overridden by %s\n", pack.TokenEnvVar(host))
+				fmt.Fprintf(out, "%s\n  %s, stored %s\n", host, kind, sess.CreatedAt.Format(time.DateOnly))
+				envTok := pack.TokenFromEnv(host)
+				checked := "stored " + kind
+				if envTok != "" {
+					checked = pack.TokenEnvVar(host)
+					fmt.Fprintf(out, "  overridden by %s — that is the credential mockly uses and the one checked here\n", checked)
 				}
 				if offline {
 					continue
 				}
-				ctx, cancel := context.WithTimeout(cmd.Context(), authCheckTimeout)
-				id, err := client.WhoAmI(ctx, host, "")
+				ctx, cancel := context.WithTimeout(commandContext(cmd), authCheckTimeout)
+				tok, err := envTok, error(nil)
+				switch {
+				case envTok != "":
+				case sess.CredentialHelper != "":
+					tok, err = pack.RunCredentialHelper(ctx, sess.CredentialHelper, host)
+				default:
+					tok = sess.Token
+				}
+				var id *pack.Identity
+				if err == nil {
+					id, err = client.WhoAmI(ctx, host, tok)
+				}
 				cancel()
+				var status *pack.StatusError
 				switch {
 				case errors.Is(err, pack.ErrNoWhoAmI):
-					fmt.Println("  can't be checked (registry has no whoami endpoint)")
+					fmt.Fprintln(out, "  can't be checked (registry has no whoami endpoint)")
+				case errors.As(err, &status) && status.Status == http.StatusUnauthorized:
+					failed++
+					fmt.Fprintf(out, "  ✗ %s rejected by %s (%s)\n", checked, host, status.Detail)
 				case err != nil:
-					fmt.Printf("  ✗ %v\n", err)
+					failed++
+					fmt.Fprintf(out, "  ✗ %s: %v\n", checked, err)
 				default:
-					fmt.Printf("  ✓ valid, as %s\n", id.Name)
+					fmt.Fprintf(out, "  ✓ %s is valid, as %s\n", checked, id.Name)
 				}
 			}
 			for _, v := range envVars {
-				fmt.Printf("env: %s is set\n", v)
+				fmt.Fprintf(out, "env: %s is set\n", v)
+			}
+			if failed > 0 {
+				return fmt.Errorf("%d of %d stored registry credential(s) failed the check", failed, len(hosts))
 			}
 			return nil
 		},
@@ -217,10 +268,37 @@ func authStatusCmd() *cobra.Command {
 	return cmd
 }
 
-// validateHost rejects things that are clearly not a registry host[:port].
-func validateHost(host string) error {
-	if host == "" || strings.ContainsAny(host, "/ \t") || strings.Contains(host, "://") {
-		return fmt.Errorf("%q is not a registry host — give host[:port] only, e.g. registry.acme.internal", host)
+// registryHostArg normalises and validates a host given on the command line
+// (lower-case, no trailing dot), so login, logout and lookups agree on the
+// session key.
+func registryHostArg(arg string) (string, error) {
+	host := pack.NormalizeHost(arg)
+	if host == "" || strings.Contains(arg, "://") || pack.ValidateHost(host) != nil {
+		return "", fmt.Errorf("%q is not a registry host — give host[:port] only, e.g. registry.acme.internal", arg)
 	}
-	return nil
+	return host, nil
+}
+
+// resolveHelper turns --credential-helper into the absolute path of an
+// executable: a bare name is looked up on PATH, a relative path is resolved
+// against the current directory.
+func resolveHelper(helper string) (string, error) {
+	found, err := exec.LookPath(helper)
+	if err != nil {
+		return "", fmt.Errorf("credential helper %q: %w", helper, err)
+	}
+	abs, err := filepath.Abs(found)
+	if err != nil {
+		return "", fmt.Errorf("credential helper %q: %w", helper, err)
+	}
+	return abs, nil
+}
+
+// commandContext is cmd's context, or Background when the command is run
+// without one (cobra only sets it via ExecuteContext).
+func commandContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A snapshot is a private copy of a verified pack: the files of its tarball,
@@ -44,6 +45,15 @@ var snapshotHook func(tarballPath string)
 // removeLockFile deletes a snapshot's lock file; tests replace it to give
 // it Windows' rule that an open file can't be deleted.
 var removeLockFile = os.Remove
+
+// removeSnapshotDir deletes a snapshot directory; tests replace it to make
+// the removal fail, as it does on Windows while a file in it is open.
+var removeSnapshotDir = os.RemoveAll
+
+// snapshotLockedHook, if set, is called with a snapshot lock file's path
+// once tryLockSnapshot holds the lock and before it checks the file is still
+// the one at that path. Tests use it to replace the file in between.
+var snapshotLockedHook func(lockPath string)
 
 // snapshotSet is the snapshots of one Installer.
 type snapshotSet struct {
@@ -87,16 +97,40 @@ func newSnapshotSet() (*snapshotSet, error) {
 	}
 }
 
+// lockLessSnapshotAge is how old a snapshot directory without a lock file
+// must be before removeDeadSnapshots removes it. Such a directory is dead
+// whatever its age (see removeDeadSnapshots); the age is a margin — it also
+// covers a listing that, not being atomic, missed a lock file made while it
+// was read but saw the directory made just after.
+const lockLessSnapshotAge = time.Hour
+
 // removeDeadSnapshots deletes every snapshot directory under root whose
-// lock nobody holds. Best-effort.
+// lock nobody holds, and the lock file with it once the directory is gone:
+// a directory that could not be removed (on Windows, a file in it still
+// open) keeps its lock file, so the next pass tries again. Best-effort.
+//
+// It also deletes snapshot directories that have no lock file at all and
+// are older than lockLessSnapshotAge. Nothing live looks like that: a
+// snapshot's lock file is created (and locked) before its directory, and is
+// deleted only after the directory is gone (close, releaseSnapshotLock), so
+// a directory without one was left behind by a process that is no longer
+// using it — before Mockly kept the lock file of a directory it failed to
+// remove, every such failure left one.
 func removeDeadSnapshots(root string) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
+	names := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		names[e.Name()] = true
+	}
 	for _, e := range entries {
 		id, isLock := strings.CutSuffix(e.Name(), ".lock")
 		if !isLock {
+			if e.IsDir() && !names[e.Name()+".lock"] {
+				removeLockLessSnapshot(root, e)
+			}
 			continue
 		}
 		lockPath := filepath.Join(root, e.Name())
@@ -104,9 +138,22 @@ func removeDeadSnapshots(root string) {
 		if err != nil {
 			continue // in use, or already being cleared away
 		}
-		os.RemoveAll(filepath.Join(root, id))   //nolint:errcheck,gosec // best-effort
+		if removeSnapshotDir(filepath.Join(root, id)) != nil {
+			lock.Unlock() //nolint:errcheck,gosec // the lock file stays for the next pass
+			continue
+		}
 		_ = releaseSnapshotLock(lock, lockPath) // best-effort, like the removal
 	}
+}
+
+// removeLockLessSnapshot removes the snapshot directory e under root, which
+// has no lock file, if it is old enough (see removeDeadSnapshots).
+func removeLockLessSnapshot(root string, e os.DirEntry) {
+	info, err := e.Info()
+	if err != nil || time.Since(info.ModTime()) < lockLessSnapshotAge {
+		return
+	}
+	removeSnapshotDir(filepath.Join(root, e.Name())) //nolint:errcheck,gosec // best-effort
 }
 
 // tryLockSnapshot takes the lock on a snapshot's lock file, and makes sure
@@ -118,6 +165,9 @@ func tryLockSnapshot(lockPath string) (*FileLock, error) {
 	lock, err := TryLockFile(lockPath)
 	if err != nil {
 		return nil, err
+	}
+	if snapshotLockedHook != nil {
+		snapshotLockedHook(lockPath)
 	}
 	locked, err1 := lock.File().Stat()
 	now, err2 := os.Stat(lockPath)
@@ -178,11 +228,14 @@ func (s *snapshotSet) add(p *CachedPack, integrity string) (*CachedPack, error) 
 	return &CachedPack{Dir: content, Manifest: info.Manifest, integrity: integrity, tarball: p.TarballPath()}, nil
 }
 
-// close removes the set's directory and gives up its lock.
+// close removes the set's directory and gives up its lock. The lock file is
+// deleted only once the directory is gone: if the removal fails, the file
+// stays, unlocked, and the next process that makes a snapshot finds the
+// directory dead and removes both.
 func (s *snapshotSet) close() error {
-	err := os.RemoveAll(s.dir)
-	if uerr := releaseSnapshotLock(s.lock, s.dir+".lock"); err == nil {
-		err = uerr
+	if err := removeSnapshotDir(s.dir); err != nil {
+		s.lock.Unlock() //nolint:errcheck,gosec // already failing
+		return err
 	}
-	return err
+	return releaseSnapshotLock(s.lock, s.dir+".lock")
 }

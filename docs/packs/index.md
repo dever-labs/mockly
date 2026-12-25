@@ -1,0 +1,107 @@
+# Mock Packs
+
+A **mock pack** is a versioned bundle of Mockly config — an ordinary
+`mockly.yaml` plus the files it needs — that is published to a registry and
+pulled into other projects by reference, the way a Docker image or an npm
+package is. The team that owns a service publishes its mocks once; every team
+that depends on the service declares one line and gets the same mocks, pinned
+by digest.
+
+```yaml
+# mockly.yaml
+packs:
+  - ref: mockly-registry.acme.internal/payments-team/payments-api:^2.3.0
+```
+
+```sh
+mockly start        # resolves, downloads, verifies and merges the pack, then starts
+```
+
+- [Using packs](using-packs.md) — declare packs, `mockly fetch` / `mockly update`,
+  `mockly.lock`, the cache, how packs merge into `mockly start`, conflicts and
+  remaps, `--frozen-lockfile`, CI.
+- [Authoring packs](authoring-packs.md) — `mockly new`, `pack.yaml`,
+  `mockly pack`, what a pack may contain, `mockly publish`, `mockly auth`.
+- [Pack Registry](../registry/index.md) — run your own registry with
+  `mockly registry serve`.
+
+## How it fits together
+
+| Piece | What it is |
+|---|---|
+| **Reference** | `host/namespace/name:tag` — names a pack and the registry it lives on. The host segment *is* the registry; there is no list of registries to configure. |
+| **Registry** | An HTTP server (or any static file host) serving `index.json`, `manifest.json`, `info.json` and `pack.tar.gz` per version. Run one with [`mockly registry serve`](../registry/index.md). |
+| **`pack.tar.gz`** | The pack: its entrypoint config, the files it lists, and checksums. Built by `mockly pack`. |
+| **`mockly.lock`** | Written next to `mockly.yaml`: the exact version and sha256 digests each declared pack resolved to. Commit it. |
+| **Cache** | Verified, extracted packs on the local machine, keyed by digest. A pack that is locked and cached needs no network. |
+
+## A two-minute tour
+
+Everything below runs on one machine, against a registry on `localhost`
+(plain HTTP is only used for loopback hosts; any other host is contacted over
+HTTPS).
+
+```sh
+# 1. A registry, with a token that may publish to the "payments-team" namespace
+mockly registry token
+#   token:  mkr_68b4…8d66
+#   sha256: b8038c30…a53e
+cat > registry.yaml <<'EOF'
+listen: "127.0.0.1:5000"
+storage: ./registry-data
+tokens:
+  - name: ci
+    sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e
+    publish: ["payments-team"]
+EOF
+mockly registry serve --config registry.yaml &
+
+# 2. Scaffold, build and publish a pack
+mockly new ./payments-api                 # then edit pack.yaml and mockly.yaml
+mockly pack ./payments-api -t localhost:5000/payments-team/payments-api:1.0.0
+echo "$TOKEN" | mockly auth login localhost:5000 --token-stdin
+mockly publish localhost:5000/payments-team/payments-api:1.0.0
+
+# 3. Use it from another project
+cat >> shop/mockly.yaml <<'EOF'
+packs:
+  - ref: localhost:5000/payments-team/payments-api:^1.0.0
+EOF
+cd shop
+mockly fetch                              # optional: `mockly start` does this too
+mockly start --frozen-lockfile
+curl http://localhost:8080/payments/pay_123
+#   {"id":"pay_123","status":"captured"}
+```
+
+`mockly fetch` prints what each pack resolved to and writes `mockly.lock`:
+
+```
+  localhost:5000/payments-team/payments-api ^1.0.0 → 1.0.0  sha256-73080a2a70fd1fb49c2efc2d9a7f7a66fa8cfd41e7f84969cd74bb31f63902c0
+```
+
+## Packs and presets
+
+[Presets](../presets.md) are configs compiled into the Mockly binary; packs are
+configs published to a registry. `mockly new <dir> --from-preset <name>` turns a
+preset into a pack source directory you can edit and publish
+(see [Authoring packs](authoring-packs.md#scaffold-a-pack-with-mockly-new)).
+
+## Not yet available
+
+The pack design ([#229](https://github.com/dever-labs/mockly/issues/229))
+describes more than is implemented. These do **not** exist yet:
+
+- `mockly search`, `mockly info` and `mockly show`. The registry does serve a
+  search endpoint ([`GET /v1/search`](../registry/index.md#search)) and each
+  version's `info.json`, which you can query with `curl`.
+- A registry web UI. The registry is an HTTP API only.
+- Enforcement of `mockly_min_version`. The field is accepted in `pack.yaml` and
+  recorded in `manifest.json`, but no Mockly version refuses a pack because of it.
+- Inline single-mock references (`from: host/ns/name:tag#mock-id`). A reference
+  with a `#fragment` is rejected in `packs:`.
+- Interactive or browser login. `mockly auth login` takes a token or a
+  credential helper.
+- Pack signing. Integrity is by sha256 digest, pinned in `mockly.lock`.
+- Deleting or replacing a published version (see
+  [Versioning and immutability](authoring-packs.md#versioning-and-immutability)).

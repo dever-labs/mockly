@@ -182,3 +182,50 @@ docker compose up
 ```
 
 ---
+
+## Mock packs in CI
+
+If your config declares [`packs:`](packs/using-packs.md), commit `mockly.lock`
+and start Mockly in strict mode:
+
+```sh
+mockly start -c mockly.yaml --frozen-lockfile &
+```
+
+`--frozen-lockfile` fails when `mockly.lock` is missing or out of sync with
+`packs:`, never resolves a newer version, and re-verifies cached packs. It is
+not an offline mode: packs missing from the runner's cache are downloaded, so
+the job needs network access to the registry — and, for a registry that
+requires one, a token in `MOCKLY_REGISTRY_TOKEN_<HOST>`:
+
+```yaml
+env:
+  # for packs on mockly-registry.acme.internal
+  MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL: ${{ secrets.MOCKLY_REGISTRY_TOKEN }}
+  # optional: a directory your CI caches between runs, keyed on mockly.lock
+  MOCKLY_CACHE_DIR: ${{ runner.temp }}/mockly-cache
+```
+
+With the Docker image, mount the lockfile next to the config. The image's
+home directory is `/config`, so the pack cache lands in `/config/.cache/mockly`
+and is lost with the container unless you point `MOCKLY_CACHE_DIR` at a
+volume:
+
+```sh
+# Once: a cache volume the image's user (uid 65532) can write to
+docker run --rm --user 0 -v mockly-cache:/cache --entrypoint chown \
+  ghcr.io/dever-labs/mockly:latest 65532:65532 /cache
+
+docker run --rm \
+  -v "$PWD/mockly.yaml:/config/mockly.yaml:ro" \
+  -v "$PWD/mockly.lock:/config/mockly.lock:ro" \
+  -v mockly-cache:/cache -e MOCKLY_CACHE_DIR=/cache \
+  -e MOCKLY_REGISTRY_TOKEN_MOCKLY_REGISTRY_ACME_INTERNAL \
+  -p 8080:8080 -p 9091:9091 \
+  ghcr.io/dever-labs/mockly:latest \
+  start -c /config/mockly.yaml --frozen-lockfile
+```
+
+See [Using packs in CI](packs/using-packs.md#using-packs-in-ci) for the token
+naming rule, read-only mounts and what `--frozen-lockfile` does and does not
+guarantee.

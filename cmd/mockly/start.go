@@ -64,7 +64,7 @@ func startCmd() *cobra.Command {
 				return fmt.Errorf("%s: %d validation error(s) found", cfgFile, len(errs))
 			}
 
-			return runServers(cfg, watch)
+			return runServers(cfg, watch, frozenLockfile)
 		},
 	}
 	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
@@ -82,7 +82,7 @@ func launch(ctx context.Context, errCh chan<- error, start func(context.Context)
 	go func() { errCh <- start(ctx) }()
 }
 
-func runServers(cfg *config.Config, watch bool) error {
+func runServers(cfg *config.Config, watch, frozen bool) error {
 	store := state.New()
 	engine.SetStore(store) // wires "state"/"state_set" template functions to this store
 	sc := scenarios.New(cfg.Scenarios)
@@ -418,7 +418,7 @@ func runServers(cfg *config.Config, watch bool) error {
 					reload(newCfg)
 				}
 			}
-			if err := watchConfig(ctx, cfgFile, applyReload); err != nil {
+			if err := watchConfig(ctx, cfgFile, cfg, frozen, applyReload); err != nil {
 				fmt.Fprintln(os.Stderr, "error: config watcher stopped:", err)
 			}
 		}()

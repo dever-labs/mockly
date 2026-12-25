@@ -1,0 +1,225 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/pack"
+)
+
+// watched starts watchConfig on path (as started from the config that is
+// there now) and returns a counter of applied reloads.
+func watched(t *testing.T, path string, frozen bool) *atomic.Int64 {
+	t.Helper()
+	running, err := reloadConfig(path, frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	var applied atomic.Int64
+	go func() {
+		defer close(stopped)
+		_ = watchConfig(ctx, path, running, frozen, func(*config.Config) { applied.Add(1) })
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+	time.Sleep(200 * time.Millisecond) // let it register its watches
+	return &applied
+}
+
+// settles reports the number of applied reloads once no more can be on the
+// way (the debounce is 200ms).
+func settles(applied *atomic.Int64) int64 {
+	time.Sleep(700 * time.Millisecond)
+	return applied.Load()
+}
+
+func waitFor(t *testing.T, applied *atomic.Int64, n int64, what string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for applied.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %d reload(s) applied, want %d", what, applied.Load(), n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestWatchIgnoresFilesTheConfigIsNotLoadedFrom is the regression test for
+// --watch reloading on any event in the config's directory: an unrelated
+// file, output redirected into the directory (which made it loop), another
+// process's temp files.
+func TestWatchIgnoresFilesTheConfigIsNotLoadedFrom(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFile(t, dir, "mockly.yaml", "include: [\"extra/*.yaml\"]\nprotocols:\n  http:\n    enabled: true\n    port: 8080\n")
+	if err := os.Mkdir(filepath.Join(dir, "extra"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mock := func(id string) string {
+		return "protocols:\n  http:\n    mocks:\n      - id: " + id + "\n        request: {method: GET, path: /" + id + "}\n        response: {status: 200}\n"
+	}
+	writeFile(t, filepath.Join(dir, "extra"), "a.yaml", mock("a"))
+	applied := watched(t, path, false)
+
+	// None of these is a file the config is loaded from.
+	out, err := os.Create(filepath.Join(dir, "server.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close() //nolint:errcheck
+	for i := 0; i < 20; i++ {
+		if _, err := out.WriteString("→ Config reloaded\n"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	writeFile(t, dir, "unrelated.txt", "x")
+	writeFile(t, dir, "notes.yaml", "not: included\n")
+	writeFile(t, dir, ".mockly.lock.tmp-123", "x")
+	writeFile(t, dir, "mockly.yaml~", "x")
+	writeFile(t, dir, "mockly.lock", "") // a project without packs never reads it
+	writeFile(t, filepath.Join(dir, "extra"), "readme.md", "x")
+	writeFile(t, filepath.Join(dir, "extra"), ".b.yaml.tmp-9", "x")
+	if n := settles(applied); n != 0 {
+		t.Fatalf("%d reload(s) applied for files the config is not loaded from", n)
+	}
+
+	// The files it is loaded from still do: an included file edited, a new
+	// file the include glob now matches, and the main config.
+	writeFile(t, filepath.Join(dir, "extra"), "a.yaml", mock("a2"))
+	waitFor(t, applied, 1, "edit of an included file")
+	if n := settles(applied); n != 1 {
+		t.Fatalf("%d reloads for one edit, want 1 (debounced)", n)
+	}
+	writeFile(t, filepath.Join(dir, "extra"), "b.yaml", mock("b"))
+	waitFor(t, applied, 2, "new file matching the include glob")
+	settles(applied)
+	writeFile(t, dir, "mockly.yaml", "include: [\"extra/*.yaml\"]\nprotocols:\n  http:\n    enabled: true\n    port: 8080\n# edited\n")
+	waitFor(t, applied, 3, "edit of the main config")
+}
+
+// TestWatchReloadsOnLockChange: with packs declared, mockly.lock is one of
+// the files the effective config is loaded from.
+func TestWatchReloadsOnLockChange(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustStart(pack.InstallOptions{})
+	applied := watched(t, f.cfgPath, false)
+
+	writeTestFile(t, f.lockPath, readFile(t, f.lockPath)+"# reviewed\n")
+	waitFor(t, applied, 1, "edit of mockly.lock")
+}
+
+// TestWatchReloadAfterFrozenStartStaysFrozen is the regression test for a
+// --watch reload dropping the guarantee of the --frozen-lockfile start it
+// belongs to: reloads ran in locked mode, so a cached pack modified after
+// the start was served, and a drifted lock was not reported as one.
+func TestWatchReloadAfterFrozenStartStaysFrozen(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd)
+	f.mustStart(pack.InstallOptions{Mode: pack.ModeFrozen})
+	if _, err := reloadConfig(f.cfgPath, true); err != nil {
+		t.Fatalf("frozen reload of an untouched project: %v", err)
+	}
+
+	entrypoint := cachedEntrypoint(t)
+	writeTestFile(t, entrypoint, strings.ReplaceAll(readFile(t, entrypoint), "team/api:1.0.0", "tampered"))
+	f.requests.Store(0)
+	_, err := reloadConfig(f.cfgPath, true)
+	if err == nil || !strings.Contains(err.Error(), "is not what mockly.lock pins as") {
+		t.Fatalf("frozen reload of a tampered cache: err = %v, want the pack refused", err)
+	}
+	if n := f.requests.Load(); n != 0 {
+		t.Fatalf("a reload made %d registry request(s)", n)
+	}
+	// (A reload after a plain start does not re-verify: that is the
+	// difference being remembered.)
+	if cfg, err := reloadConfig(f.cfgPath, false); err != nil || cfg.Protocols.HTTP.Mocks[0].Response.Body.Literal != "tampered" {
+		t.Fatalf("non-frozen reload: %v", err)
+	}
+
+	// Through the watcher itself: the reload is not applied.
+	applied := watched2(t, f.cfgPath, true)
+	writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"# edited\n")
+	if n := settles(applied); n != 0 {
+		t.Fatalf("a frozen watcher applied a reload over a tampered cache (%d)", n)
+	}
+}
+
+// watched2 is watched for a project whose current state no longer loads:
+// the instance is taken to be running an empty config.
+func watched2(t *testing.T, path string, frozen bool) *atomic.Int64 {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	var applied atomic.Int64
+	go func() {
+		defer close(stopped)
+		_ = watchConfig(ctx, path, &config.Config{}, frozen, func(*config.Config) { applied.Add(1) })
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+	time.Sleep(200 * time.Millisecond)
+	return &applied
+}
+
+// TestWatchDoesNotApplyAReloadThatChangesListeners is the regression test
+// for a reload that changes what Mockly listens on being half-applied: after
+// removing the pack that supplied the HTTP default port, the other pack's
+// mocks moved to the default listener while the servers kept the old ports,
+// so its port answered "no mock matched" until a restart.
+func TestWatchDoesNotApplyAReloadThatChangesListeners(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/a:1.0.0\n  - ref: HOST/team/b:1.0.0\n")
+	f.publishConfig("team/a:1.0.0", testHTTP("8080", "a GET /a"))
+	f.publishConfig("team/b:1.0.0", testHTTP("9000", "b GET /b"))
+	running := f.mustStart(pack.InstallOptions{})
+	if got := servedBy(t, running, 9000, "GET", "/b"); got != "b" {
+		t.Fatalf("GET /b on 9000 served by %q", got)
+	}
+
+	var applied atomic.Int64
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	var stderr string
+	go func() {
+		defer close(stopped)
+		_, stderr = captureOutput(t, func() {
+			_ = watchConfig(ctx, f.cfgPath, running, false, func(*config.Config) { applied.Add(1) })
+		})
+	}()
+	time.Sleep(200 * time.Millisecond)
+
+	// An edit that keeps the listeners is applied...
+	writeTestFile(t, f.cfgPath, readFile(t, f.cfgPath)+"# edited\n")
+	waitFor(t, &applied, 1, "an edit that keeps the listeners")
+	settles(&applied)
+
+	// ... dropping pack a is not: b would now own the default port.
+	writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/b:1.0.0\n")
+	if n := settles(&applied); n != 1 {
+		t.Fatalf("%d reloads applied, want the listener-changing one refused", n)
+	}
+	cancel()
+	<-stopped
+	if !strings.Contains(stderr, "needs a restart") || !strings.Contains(stderr, "http on :8080") || !strings.Contains(stderr, `http listener "pack-b" on :9000`) {
+		t.Fatalf("stderr = %q, want the reload reported as needing a restart, naming the ports", stderr)
+	}
+
+	// The comparison itself.
+	reloaded, err := reloadConfig(f.cfgPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := restartNeeded(running, reloaded); !strings.Contains(why, "no longer used: http listener \"pack-b\" on :9000, http on :8080") || !strings.Contains(why, "new: http on :9000") {
+		t.Fatalf("restartNeeded = %q", why)
+	}
+	if why := restartNeeded(running, running); why != "" {
+		t.Fatalf("restartNeeded(same) = %q", why)
+	}
+}

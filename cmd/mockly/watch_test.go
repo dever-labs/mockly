@@ -23,7 +23,7 @@ protocols:
         request: { method: GET, path: /m1 }
         response: { status: 200 }
 `)
-	cfg, err := reloadConfig(path)
+	cfg, err := reloadConfig(path, false)
 	if err != nil {
 		t.Fatalf("reloadConfig: %v", err)
 	}
@@ -35,7 +35,7 @@ protocols:
 func TestReloadConfig_InvalidYAML_ReturnsError(t *testing.T) {
 	dir := t.TempDir()
 	path := writeFile(t, dir, "mockly.yaml", "this: [is not: valid yaml")
-	if _, err := reloadConfig(path); err == nil {
+	if _, err := reloadConfig(path, false); err == nil {
 		t.Fatal("expected a parse error for invalid YAML, got nil")
 	}
 }
@@ -56,7 +56,7 @@ protocols:
         request: { method: GET, path: /b }
         response: { status: 200 }
 `)
-	if _, err := reloadConfig(path); err == nil {
+	if _, err := reloadConfig(path, false); err == nil {
 		t.Fatal("expected a validation error for duplicate mock IDs, got nil")
 	}
 }
@@ -100,7 +100,7 @@ protocols:
 		done <- struct{}{}
 	}
 
-	go func() { _ = watchConfig(ctx, path, apply) }()
+	go func() { _ = watchConfig(ctx, path, mustLoad(t, path), false, apply) }()
 
 	// Give the watcher a moment to register its fsnotify.Add before
 	// editing the file, avoiding a race where the write happens first.
@@ -159,7 +159,7 @@ protocols:
 		mu.Unlock()
 	}
 
-	go func() { _ = watchConfig(ctx, path, apply) }()
+	go func() { _ = watchConfig(ctx, path, mustLoad(t, path), false, apply) }()
 	time.Sleep(200 * time.Millisecond)
 
 	if err := os.WriteFile(path, []byte("this: [is not: valid yaml"), 0o600); err != nil {
@@ -175,6 +175,16 @@ protocols:
 	if applied != 0 {
 		t.Fatalf("apply was called %d time(s) for invalid YAML, want 0", applied)
 	}
+}
+
+// mustLoad loads the config a watched instance is started with.
+func mustLoad(t *testing.T, path string) *config.Config {
+	t.Helper()
+	cfg, err := reloadConfig(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 func writeFile(t *testing.T, dir, name, content string) string {

@@ -114,35 +114,52 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 	return cfg, warnings, nil
 }
 
-// checkFootprint requires the footprint a pack's manifest declares to be the
-// footprint of the config the pack really contains (computed by the function
-// Build uses, on the config as a consumer loads it). The conflict pre-check
-// runs on the manifest's footprint before anything is downloaded; a manifest
-// that understates it would defer a port clash to a bind error at startup, or
-// slip a protocol past the check altogether.
-func checkFootprint(m *Manifest, cfg *config.Config, label string) error {
+// checkFootprint requires a pack's manifest to declare everything the config
+// the pack really contains binds. The conflict pre-check runs on the
+// manifest's footprint before anything is downloaded; a manifest that
+// understates it would defer a port clash to a bind error at startup, or slip
+// a protocol past the check altogether. See compareFootprints for exactly
+// what is compared — not the output of ComputeFootprint as a whole, so that a
+// pack is not tied to the version of Mockly that built it.
+//
+// A manifest that declares more than the config binds is accepted, with a
+// warning: the pre-check then only reserves too much for the pack.
+func checkFootprint(m *Manifest, cfg *config.Config, label string) (warnings []string, err error) {
 	actual := ComputeFootprint(cfg)
-	if sameFootprint(m.Footprint, actual) {
-		return nil
+	missing, extra := compareFootprints(m.Footprint, actual)
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("pack %s: its manifest.json does not declare everything its mock config binds: %s (declared %s, actual %s); "+
+			"the port pre-check relies on the manifest, so the pack is refused — it was not built by `mockly pack`, or was altered afterwards",
+			label, strings.Join(missing, "; "), footprintString(m.Footprint), footprintString(actual))
 	}
-	return fmt.Errorf("pack %s: its manifest.json declares a footprint that is not the one its mock config has (declared %s, actual %s); "+
-		"the port pre-check relies on the manifest, so the pack is refused — it was not built by this version's `mockly pack`, or was altered afterwards",
-		label, footprintString(m.Footprint), footprintString(actual))
+	if len(extra) > 0 {
+		warnings = append(warnings, fmt.Sprintf("pack %s: its manifest.json declares %s, which its mock config does not bind; the port pre-check reserves it for the pack all the same",
+			label, strings.Join(extra, "; ")))
+	}
+	return warnings, nil
 }
 
-// footprintString renders a footprint compactly, for error messages.
+// footprintString renders what a footprint binds compactly, for error
+// messages.
 func footprintString(fp Footprint) string {
 	var parts []string
 	for _, protocol := range sortedProtocols(fp) {
-		var ports []string
-		for _, ep := range fp[protocol] {
-			s := fmt.Sprint(ep.Port)
-			if n := len(ep.Paths) + len(ep.Services); n > 0 {
-				s += fmt.Sprintf(" (%d path(s))", n)
-			}
-			ports = append(ports, s)
+		b := bindingsOf(protocol, fp[protocol])
+		if len(b.ports) == 0 {
+			continue
 		}
-		parts = append(parts, protocol+" on "+strings.Join(ports, ", "))
+		ports := make([]string, len(b.ports))
+		for i, port := range b.ports {
+			ports[i] = fmt.Sprint(port)
+			if path, ok := b.graphQLPaths[port]; ok {
+				ports[i] += " at " + path
+			}
+		}
+		s := protocol + " on " + strings.Join(ports, ", ")
+		for _, r := range b.passive {
+			s += fmt.Sprintf(" (passive ports %d-%d)", r.From, r.To)
+		}
+		parts = append(parts, s)
 	}
 	if len(parts) == 0 {
 		return "nothing"
@@ -160,7 +177,8 @@ func footprintString(fp Footprint) string {
 // immutable and a pack nobody can load burns its tag.
 //
 // The returned warnings are LoadPackConfig's (settings a consumer's Mockly
-// will ignore).
+// will ignore) and checkFootprint's (a manifest declaring more than the pack
+// binds).
 func CheckLoadable(tarballPath string) (warnings []string, err error) {
 	tmp, err := os.MkdirTemp("", "mockly-pack-check-")
 	if err != nil {
@@ -175,7 +193,9 @@ func CheckLoadable(tarballPath string) (warnings []string, err error) {
 	label := info.Manifest.Name + ":" + info.Manifest.Tag
 	cfg, warnings, err := LoadPackConfig(&CachedPack{Dir: dir, Manifest: info.Manifest}, label)
 	if err == nil {
-		err = checkFootprint(info.Manifest, cfg, label)
+		var fw []string
+		fw, err = checkFootprint(info.Manifest, cfg, label)
+		warnings = append(warnings, fw...)
 	}
 	if err != nil {
 		return nil, notLoadableError(err)

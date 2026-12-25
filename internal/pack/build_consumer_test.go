@@ -158,7 +158,7 @@ func TestCheckLoadableRefusesTarballConsumersCannotLoad(t *testing.T) {
 		want       []string
 	}{
 		"invalid config":             {dup, []string{"this pack would fail to load for consumers", `duplicate mock id "dup"`, "team/api:1.0.0"}},
-		"footprint not its config's": {httpCfg("8080", httpMock("a", "/a", "a")), []string{"this pack would fail to load for consumers", "declares a footprint that is not the one its mock config has", "declared nothing", "actual http on 8080"}},
+		"footprint not its config's": {httpCfg("8080", httpMock("a", "/a", "a")), []string{"this pack would fail to load for consumers", "does not declare everything its mock config binds: http on port 8080", "declared nothing", "actual http on 8080"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// entriesWithChecksums writes a manifest with an empty footprint.

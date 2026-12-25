@@ -860,10 +860,11 @@ func LoadInstalled(installed []Installed) ([]PackConfig, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := checkFootprint(in.Pack.Manifest, cfg, label); err != nil {
+		fw, err := checkFootprint(in.Pack.Manifest, cfg, label)
+		if err != nil {
 			return nil, nil, err
 		}
-		warnings = append(warnings, w...)
+		warnings = append(append(warnings, w...), fw...)
 		out = append(out, PackConfig{Spec: in.Spec, Label: label, Config: cfg})
 	}
 	return out, warnings, nil

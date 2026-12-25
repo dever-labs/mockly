@@ -153,3 +153,49 @@ func TestCheckConflictsPortOffsetOverflow(t *testing.T) {
 		t.Fatalf("err = %v, want the overflowing port named", err)
 	}
 }
+
+// TestCheckConflictsPassivePortRange: port_offset moves the FTP passive range
+// along with the FTP port, which the pre-check could not see — an offset that
+// pushes the range off the end of the port space was only reported after the
+// pack had been downloaded.
+func TestCheckConflictsPassivePortRange(t *testing.T) {
+	ftp := pack.Footprint{"ftp": {{Port: 2121, PassivePorts: &pack.PortRange{From: 50000, To: 50999}}}}
+
+	err := pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp, PortOffset: 15536}})
+	if err == nil {
+		t.Fatal("an offset moving the passive range past port 65535 was accepted")
+	}
+	for _, want := range []string{"h/f:1", "ftp passive port range", "50000", "65536", "port_offset 15536"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to mention %q", err, want)
+		}
+	}
+	if err := pack.CheckConflicts(pack.Footprint{}, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp, PortOffset: 15535}}); err != nil {
+		t.Errorf("an offset moving the range to start at 65535: %v", err)
+	}
+
+	// The FTP server takes the first free port of its range for each data
+	// connection, so a server inside the range is not a bind conflict: the
+	// default gRPC port lies in the default passive range.
+	grpc := pack.Footprint{"grpc": {{Port: 50051}}}
+	both := pack.Footprint{"grpc": grpc["grpc"], "ftp": ftp["ftp"]}
+	for name, tc := range map[string]struct {
+		local pack.Footprint
+		packs []pack.PackFootprint
+	}{
+		"in one config":            {both, []pack.PackFootprint{{Ref: "h/a:1", Footprint: both}}},
+		"pack server in local's":   {ftp, []pack.PackFootprint{{Ref: "h/g:1", Footprint: grpc}}},
+		"local server in a pack's": {grpc, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp}}},
+		"two packs' ranges":        {pack.Footprint{}, []pack.PackFootprint{{Ref: "h/f:1", Footprint: ftp}, {Ref: "h/f:2", Footprint: ftp}}},
+	} {
+		if err := pack.CheckConflicts(tc.local, tc.packs); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// A footprint's GraphQL endpoint with an empty path is at the default.
+	gq := func(paths ...string) pack.Footprint { return pack.Footprint{"graphql": {{Port: 8081, Paths: paths}}} }
+	if err := pack.CheckConflicts(gq("/graphql"), []pack.PackFootprint{{Ref: "h/q:1", Footprint: gq("")}, {Ref: "h/q:2", Footprint: gq()}}); err != nil {
+		t.Errorf("default GraphQL path written three ways: %v", err)
+	}
+}

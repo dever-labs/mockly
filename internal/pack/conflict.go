@@ -55,7 +55,14 @@ const defaultGraphQLPath = "/graphql"
 //     named listeners;
 //   - GraphQL is served at a single path, so every source must agree on it.
 //     A path_prefix that would move one pack's GraphQL endpoint away from the
-//     path another source uses is therefore an error, not a remap.
+//     path another source uses is therefore an error, not a remap;
+//   - a passive port range (Endpoint.PassivePorts: FTP data connections)
+//     moves with port_offset and must still start at a valid port. Its ports
+//     are NOT each claimed like a server port: the FTP server takes the
+//     first free port of the range for a data connection and skips the ones
+//     in use, so another server inside the range is not a bind conflict —
+//     the default gRPC port (50051) lies inside the default FTP passive
+//     range (50000-50999), and that configuration works.
 //
 // It returns an error naming the first conflict (and the involved parties), or
 // nil. port_offset/path_prefix remaps are the escape hatch to resolve a
@@ -92,6 +99,12 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 				return fmt.Errorf("pack: port_offset %d moves %s's %s port %d to %d, which is not a valid port (1-%d); use a smaller offset",
 					portOffset, owner, protocol, ep.Port, port, maxPort)
 			}
+			if r := ep.PassivePorts; r != nil {
+				if from := r.From + portOffset; from < 1 || from > maxPort {
+					return fmt.Errorf("pack: port_offset %d moves %s's %s passive port range, which starts at port %d, to %d, which is not a valid port (1-%d); use a smaller offset",
+						portOffset, owner, protocol, r.From, from, maxPort)
+				}
+			}
 			if existing, taken := ports[port]; taken && existing.protocol != protocol {
 				return fmt.Errorf("pack: port %d conflict: %s wants it for %s, but %s already binds it for %s",
 					port, owner, protocol, existing.owner, existing.protocol)
@@ -103,11 +116,7 @@ func claimFootprint(ports map[int]*claim, protoPorts map[string]*claim, owner st
 			}
 			mine := &claim{protocol: protocol, owner: owner, port: port}
 			if protocol == "graphql" {
-				mine.path = defaultGraphQLPath
-				if len(ep.Paths) > 0 {
-					mine.path = ep.Paths[0]
-				}
-				mine.path = pathPrefix + mine.path
+				mine.path = pathPrefix + graphQLEndpointPath(ep)
 			}
 			prev, ok := protoPorts[protocol]
 			if !ok {

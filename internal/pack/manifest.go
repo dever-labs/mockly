@@ -17,7 +17,22 @@ type Endpoint struct {
 	Port     int      `json:"port"`
 	Paths    []string `json:"paths,omitempty"`
 	Services []string `json:"services,omitempty"`
+	// PassivePorts is the pool of ports the protocol's server opens
+	// short-lived listeners in, besides Port: the FTP passive data-port range
+	// (protocols.ftp.passive_port_start). port_offset moves it along with
+	// Port. Nil when the server has no such pool.
+	PassivePorts *PortRange `json:"passive_ports,omitempty"`
 }
+
+// PortRange is an inclusive range of ports.
+type PortRange struct {
+	From int `json:"from"`
+	To   int `json:"to"`
+}
+
+// ftpPassiveRangeSize is how many ports the FTP server's passive range spans
+// from passive_port_start (rangeSize in ftpserver's listenPassive).
+const ftpPassiveRangeSize = 1000
 
 // Footprint declares a pack's protocol/port/path surface, keyed by protocol
 // name ("http", "grpc", ...). It is small by construction and is the input to
@@ -74,7 +89,15 @@ type Info struct {
 // will actually bind a port at runtime) are included. Path/service detail is
 // best-effort for HTTP/WebSocket/gRPC/GraphQL; every other protocol contributes
 // a port-only endpoint, read generically so new protocols are covered without
-// changes here.
+// changes here. FTP's endpoint also carries its passive port range.
+//
+// Published packs are immutable and carry the footprint computed when they
+// were built, and every consumer checks it against the pack's config (see
+// checkFootprint). Changing the paths/services detail here is free. Making
+// this report a port — or a GraphQL path — it did not report before, for a
+// config that could already be packed, makes every such published pack
+// understate its footprint and be refused: gate a change like that on the
+// version of Mockly that built the pack.
 func ComputeFootprint(cfg *config.Config) Footprint {
 	fp := Footprint{}
 	if cfg == nil {
@@ -138,6 +161,10 @@ func ComputeFootprint(cfg *config.Config) Footprint {
 	handled := map[string]bool{"http": true, "websocket": true, "grpc": true, "graphql": true}
 	for name, port := range portOnlyProtocols(p, handled) {
 		fp[name] = []Endpoint{{Port: port}}
+	}
+	// FTP also listens, per data connection, on a port of its passive range.
+	if f := p.FTP; f != nil && f.Enabled && f.PassivePortStart > 0 {
+		fp["ftp"][0].PassivePorts = &PortRange{From: f.PassivePortStart, To: min(f.PassivePortStart+ftpPassiveRangeSize-1, maxPort)}
 	}
 	return fp
 }

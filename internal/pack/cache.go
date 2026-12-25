@@ -379,7 +379,7 @@ func storeCached(ctx context.Context, integrity string, obtain func(dst string) 
 		return nil, &IntegrityError{Want: integrity, Got: FormatIntegrity(got)}
 	}
 	content := filepath.Join(stage, cacheContentDirName)
-	info, err := extractArchiveFile(tarball, content, true)
+	info, err := extractArchiveFile(tarball, content)
 	if err != nil {
 		return nil, err
 	}
@@ -463,12 +463,18 @@ func removeStaleCacheTemps(dir, ownHex string) {
 
 // extractArchiveFile validates the tarball at path as a stream (see
 // InspectArchive) while writing every entry — metadata documents included,
-// byte for byte — under dir, which it creates. With durable set each file is
-// fsynced, and every directory once its files are in place (a cache entry
-// must survive a crash; a snapshot that is thrown away need not). dir must
-// be somewhere that is discarded if this fails: entries are written before
-// the archive as a whole is known to be valid.
-func extractArchiveFile(path, dir string, durable bool) (*ArchiveInfo, error) {
+// byte for byte — under dir, which it creates. Each file is fsynced, and
+// every directory once its files are in place. dir must be somewhere that
+// is discarded if this fails: entries are written before the archive as a
+// whole is known to be valid.
+func extractArchiveFile(path, dir string) (*ArchiveInfo, error) {
+	return extractArchive(path, dir, true)
+}
+
+// extractArchive is extractArchiveFile with the fsyncs optional: a cache
+// entry must survive a crash (durable); a snapshot that is thrown away
+// afterwards need not.
+func extractArchive(path, dir string, durable bool) (*ArchiveInfo, error) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return nil, err
 	}

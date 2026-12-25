@@ -1,6 +1,7 @@
 package pack
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -97,7 +98,7 @@ func (r *jsonReader) end() error {
 }
 
 func (r *jsonReader) literal(word string) bool {
-	if strings.HasPrefix(string(r.data[r.pos:min(len(r.data), r.pos+len(word))]), word) {
+	if bytes.HasPrefix(r.data[r.pos:], []byte(word)) {
 		r.pos += len(word)
 		return true
 	}

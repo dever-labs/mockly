@@ -189,7 +189,11 @@ and the files extracted from it), every tarball built by "mockly pack" into
 the local build store, and the cache's lock files.
 
 Packs are downloaded again, and verified against mockly.lock, the next time
-they are needed. Don't run it while another mockly is fetching packs.`,
+they are needed. Don't run it while another mockly is fetching packs.
+
+The private copies a running "mockly start --frozen-lockfile" loaded its
+packs from (the cache's snapshots directory) are left alone; they are removed
+when that mockly exits.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The lock files go last: they guard the entries removed before.

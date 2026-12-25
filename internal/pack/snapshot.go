@@ -126,7 +126,7 @@ func (s *snapshotSet) add(p *CachedPack, integrity string) (*CachedPack, error) 
 		snapshotHook(p.TarballPath())
 	}
 	content := filepath.Join(dir, cacheContentDirName)
-	info, err := extractArchiveFile(p.TarballPath(), content, false)
+	info, err := extractArchive(p.TarballPath(), content, false)
 	if err != nil {
 		return nil, fmt.Errorf("cached %s: %w", TarballName, err)
 	}

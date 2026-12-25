@@ -499,3 +499,67 @@ func TestServedConfigsCloseAllWaitsForAGraceCloseInFlight(t *testing.T) {
 	}
 	waitSnapshotSets(t, 0, "after closeAll")
 }
+
+// TestResetAfterAFrozenReloadRestoresTheCurrentConfig: POST /api/reset
+// restores the mocks of the config being served — the one the last --watch
+// reload applied — not the one Mockly started with. Under
+// --frozen-lockfile the started-with config's pack snapshot is gone once
+// the reload's grace period is over, so restoring it served body files
+// that no longer exist; and for any config it undid the reload.
+func TestResetAfterAFrozenReloadRestoresTheCurrentConfig(t *testing.T) {
+	attempt := func(t *testing.T) bool {
+		ports := freePorts(t, 2)
+		cfg := func(body string) string {
+			return fmt.Sprintf("mockly:\n  ui: {enabled: false}\n  api: {port: %d}\nprotocols:\n  http:\n    enabled: true\n    port: %d\n    mocks:\n      - id: local\n        request: {method: GET, path: /local}\n        response: {status: 200, body: %q}\npacks:\n  - ref: HOST/team/bodies:1.0.0\n", ports[0], ports[1], body)
+		}
+		f := bodyPackFixture(t, cfg("v0"), ports[1])
+		t.Setenv(reloadGraceEnv, "0s")
+		p := startChildCLI(t, "--config", f.cfgPath, "start", "--watch", "--frozen-lockfile")
+		defer func() {
+			p.cmd.Process.Kill() //nolint:errcheck,gosec // test
+			<-p.exited
+		}()
+		if !p.waitFor("Watching config") {
+			if strings.Contains(readFile(t, p.stderr), "address already in use") {
+				return false
+			}
+			t.Fatalf("mockly exited early\nstdout: %s\nstderr: %s", readFile(t, p.stdout), readFile(t, p.stderr))
+		}
+		get := func(path string) string {
+			t.Helper()
+			resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", ports[1], path)) //nolint:noctx // test
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close() //nolint:errcheck // test
+			data, _ := io.ReadAll(resp.Body)
+			return fmt.Sprintf("%d %s", resp.StatusCode, data)
+		}
+		writeTestFile(t, f.cfgPath, strings.ReplaceAll(cfg("v1"), "HOST", f.host))
+		p.waitForCount("Config reloaded", 1)
+		// The grace period (0s) is over once the started-with config's
+		// snapshot is gone.
+		waitSnapshotSets(t, 1, "after the reload")
+
+		resp, err := http.Post(fmt.Sprintf("http://127.0.0.1:%d/api/reset", ports[0]), "application/json", nil) //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close() //nolint:errcheck,gosec // test
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/reset = %d", resp.StatusCode)
+		}
+		if got, want := get("/p"), "200 from the pack's body file"; got != want {
+			t.Errorf("GET /p after the reset = %q, want %q", got, want)
+		}
+		if got, want := get("/local"), "200 v1"; got != want {
+			t.Errorf("GET /local after the reset = %q, want %q (the reloaded mock)", got, want)
+		}
+		return true
+	}
+	for try := 1; !attempt(t); try++ {
+		if try == 5 {
+			t.Fatal("no free ports for mockly to start on, five times in a row")
+		}
+	}
+}

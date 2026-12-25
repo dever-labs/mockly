@@ -108,6 +108,9 @@ type resolved struct {
 //     require the manifest bundled inside to be the one the registry served
 //     (so the footprint that was pre-checked is the footprint that gets
 //     installed), and move it into the cache.
+//
+// A pack whose manifest states a mockly_min_version newer than the running
+// binary is refused (see CheckMinVersion).
 func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, opts InstallOptions) ([]Installed, *LockFile, error) {
 	if lock == nil {
 		if opts.Mode == ModeFrozen {
@@ -159,6 +162,9 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 			if p, err = in.fetch(ctx, r); err != nil {
 				return err
 			}
+		}
+		if err := CheckMinVersion(p.Manifest, r.spec.Ref.RepositoryRef()+":"+r.entry.ResolvedTag); err != nil {
+			return err
 		}
 		out[i] = Installed{Spec: r.spec, Entry: r.entry, Pack: p}
 		return nil
@@ -238,6 +244,9 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 				return nil, fmt.Errorf("pack: %s pins %s:%s to %s, but that tarball is %s:%s",
 					LockFileName, ref.RepositoryRef(), locked.ResolvedTag, locked.Integrity, cached.Manifest.Name, cached.Manifest.Tag)
 			}
+			if err := CheckMinVersion(cached.Manifest, label); err != nil {
+				return nil, err
+			}
 			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached, locked: locked}, nil
 		}
 
@@ -257,6 +266,9 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 		}
 		if now := FormatIntegrity(m.Tarball.SHA256); now != locked.Integrity {
 			return nil, changedOnRegistry(ref, locked.ResolvedTag, TarballName, locked.Integrity, now)
+		}
+		if err := CheckMinVersion(m, label); err != nil {
+			return nil, err
 		}
 		entry := *locked
 		if locked.ManifestIntegrity == "" && opts.Mode != ModeFrozen && !opts.NoLockUpdate[ref.RepositoryRef()] {
@@ -315,6 +327,9 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 		if locked.ManifestIntegrity == "" && !opts.NoLockUpdate[ref.RepositoryRef()] {
 			in.note("%s: %s had no manifest_integrity for this pack; recorded %s", label, LockFileName, entry.ManifestIntegrity)
 		}
+	}
+	if err := CheckMinVersion(m, label); err != nil {
+		return nil, err
 	}
 	cached, err := LoadCached(entry.Integrity)
 	if err != nil {

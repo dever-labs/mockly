@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	yaml "gopkg.in/yaml.v3"
 )
 
@@ -79,6 +80,11 @@ func (p *PackFile) Validate() error {
 	}
 	if esc, _ := escapesRoot(ep); esc {
 		return fmt.Errorf("entrypoint %q must stay within the pack directory", ep)
+	}
+	if p.MocklyMinVersion != "" {
+		if _, err := semver.NewVersion(p.MocklyMinVersion); err != nil {
+			return fmt.Errorf("mockly_min_version %q is not a version (expected e.g. 1.4.0)", p.MocklyMinVersion)
+		}
 	}
 	for _, g := range p.Include {
 		if filepath.IsAbs(g) {

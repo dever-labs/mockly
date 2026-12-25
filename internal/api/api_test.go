@@ -73,6 +73,12 @@ func (s *stubHTTP) CallCount(mockID string) int64 {
 	}
 	return s.callCounts[mockID]
 }
+func (s *stubHTTP) CallCountOf(source, mockID string) int64 {
+	if source == "" {
+		return s.CallCount(mockID)
+	}
+	return s.callCounts[source+"\x00"+mockID]
+}
 func (s *stubHTTP) ResetCallCounts() { s.callCounts = nil }
 
 type stubWS struct {

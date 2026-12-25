@@ -42,7 +42,7 @@ Examples:
   mockly fetch acme.internal/payments-team/payments-api:2.3.0 --save`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if save && len(args) == 0 {
-				return fmt.Errorf("--save needs at least one <ref>")
+				return usageErrorf(cmd, "--save needs at least one <ref>")
 			}
 			proj, err := loadPackProject(cfgFile)
 			if err != nil {
@@ -68,7 +68,7 @@ Examples:
 
 			adhoc, err := specsFromArgs(args)
 			if err != nil {
-				return err
+				return asUsageError(cmd, err)
 			}
 			if save {
 				return proj.fetchAndSave(cmd.Context(), args, adhoc)
@@ -144,7 +144,7 @@ Examples:
 			for _, arg := range args {
 				ref, err := pack.ParseReference(arg)
 				if err != nil {
-					return err
+					return asUsageError(cmd, err)
 				}
 				key := ref.RepositoryRef()
 				if !proj.declares(key) {

@@ -44,14 +44,14 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if tag == "" {
-				return fmt.Errorf("-t/--tag is required (e.g. -t host/namespace/name:1.0.0)")
+				return usageErrorf(cmd, "-t/--tag is required (e.g. -t host/namespace/name:1.0.0)")
 			}
 			ref, err := pack.ParseReference(tag)
 			if err != nil {
-				return err
+				return asUsageError(cmd, err)
 			}
 			if ref.MockID != "" {
-				return fmt.Errorf("pack reference %q must not include a #mock-id fragment", tag)
+				return usageErrorf(cmd, "pack reference %q must not include a #mock-id fragment", tag)
 			}
 
 			res, err := pack.Build(args[0], ref, pack.BuildOptions{OutputPath: output, DryRun: dryRun})
@@ -151,7 +151,7 @@ Examples:
 			if fromPreset != "" {
 				p, err := presets.Find(fromPreset)
 				if err != nil {
-					return err
+					return asUsageError(cmd, err)
 				}
 				data, err := presets.Read(fromPreset)
 				if err != nil {

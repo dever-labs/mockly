@@ -53,10 +53,11 @@ func startCmd() *cobra.Command {
 				mode = pack.ModeFrozen
 			}
 			// Also applies --ui-port/--api-port.
-			cfg, err := loadEffectiveConfig(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
+			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
 			if err != nil {
 				return err
 			}
+			cfg := proj.cfg
 			if errs := config.Validate(cfg); len(errs) > 0 {
 				for _, e := range errs {
 					fmt.Fprintln(os.Stderr, "error:", e)
@@ -64,6 +65,9 @@ func startCmd() *cobra.Command {
 				return fmt.Errorf("%s: %d validation error(s) found", cfgFile, len(errs))
 			}
 
+			// What the packs contributed, one line each, ahead of the
+			// servers they are served by.
+			printPackSummary(os.Stdout, proj.merged)
 			return runServers(cfg, watch, frozenLockfile)
 		},
 	}

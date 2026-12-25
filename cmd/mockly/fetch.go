@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -430,6 +431,19 @@ func loadEffectiveProject(ctx context.Context, path string, opts pack.InstallOpt
 		return nil, err
 	}
 	return proj, nil
+}
+
+// printPackSummary prints what each merged pack contributed, one line per
+// pack in the style of the start banner: its ref and resolved version, its
+// served mocks by protocol, and its remaps. Nothing for a config without
+// packs (merged == nil).
+func printPackSummary(w io.Writer, merged *pack.MergeResult) {
+	if merged == nil {
+		return
+	}
+	for _, p := range merged.Packs {
+		fmt.Fprintf(w, "→ Pack              %s\n", p)
+	}
 }
 
 // localFootprint is what the local config itself binds: its protocols plus

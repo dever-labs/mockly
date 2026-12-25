@@ -1401,7 +1401,7 @@ func (s *Server) getHTTPCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mockID := chi.URLParam(r, "mockId")
-	entries := s.log.EntriesByMockID(pack, mockID)
+	entries := s.log.EntriesByMockID("http", pack, mockID)
 	if entries == nil {
 		entries = []logger.Entry{}
 	}
@@ -1425,7 +1425,7 @@ func (s *Server) clearHTTPMockCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mockID := chi.URLParam(r, "mockId")
-	s.log.ClearByMockID(pack, mockID)
+	s.log.ClearByMockID("http", pack, mockID)
 	s.http.ResetCallCount(pack, mockID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 }
@@ -1473,7 +1473,7 @@ func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	entries, err := s.log.WaitFor(ctx, pack, mockID, req.Count)
+	entries, err := s.log.WaitFor(ctx, "http", pack, mockID, req.Count)
 	if err != nil {
 		body := map[string]interface{}{
 			"error":   "timeout waiting for calls",

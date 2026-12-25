@@ -60,3 +60,24 @@ func TestDisplayPath(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateWebSocketPath is the regression test for a WebSocket mock
+// without a usable path passing validation and then panicking the router at
+// startup ("chi: routing pattern must begin with '/'").
+func TestValidateWebSocketPath(t *testing.T) {
+	ws := func(enabled bool, path string) *Config {
+		return &Config{Protocols: ProtocolsConfig{WebSocket: &WebSocketConfig{Enabled: enabled, Port: 8081, Mocks: []WebSocketMock{{ID: "chat", Path: path}}}}}
+	}
+	for _, path := range []string{"", "ws", "*"} {
+		errs := Validate(ws(true, path))
+		if len(errs) != 1 || !strings.Contains(errs[0].Error(), `protocols.websocket.mocks[0] ("chat")`) || !strings.Contains(errs[0].Error(), `must start with "/"`) {
+			t.Errorf("path %q: errs = %v, want it rejected", path, errs)
+		}
+	}
+	if errs := Validate(ws(true, "/ws")); len(errs) != 0 {
+		t.Errorf("a valid path was rejected: %v", errs)
+	}
+	if errs := Validate(ws(false, "")); len(errs) != 0 {
+		t.Errorf("a disabled server's mocks were validated: %v", errs)
+	}
+}

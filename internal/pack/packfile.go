@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -116,7 +117,7 @@ func unknownKeyError(err error) error {
 // (glob matching is checked later, at build time).
 func (p *PackFile) Validate() error {
 	ep := p.EntrypointOrDefault()
-	if filepath.IsAbs(ep) {
+	if isAbsAnywhere(ep) {
 		return fmt.Errorf("entrypoint %q must be a relative path", ep)
 	}
 	if esc, _ := escapesRoot(ep); esc {
@@ -128,7 +129,7 @@ func (p *PackFile) Validate() error {
 		}
 	}
 	for _, g := range p.Include {
-		if filepath.IsAbs(g) {
+		if isAbsAnywhere(g) {
 			return fmt.Errorf("include glob %q must be a relative path", g)
 		}
 		if esc, _ := escapesRoot(g); esc {
@@ -141,8 +142,25 @@ func (p *PackFile) Validate() error {
 // escapesRoot reports whether a cleaned relative path would resolve outside its
 // root directory (equals ".." or starts with "../"). The cleaned path is
 // returned for the caller's convenience.
+//
+// pack.yaml is the same file on every OS, so a backslash counts as a
+// separator wherever the check runs: `..\x` climbs out on Windows, and a pack.yaml
+// must not be accepted on one OS and refused on another.
 func escapesRoot(rel string) (bool, string) {
 	clean := filepath.Clean(rel)
-	esc := clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator))
+	slashed := path.Clean(strings.ReplaceAll(rel, `\`, "/"))
+	esc := slashed == ".." || strings.HasPrefix(slashed, "../")
 	return esc, clean
+}
+
+// isAbsAnywhere reports whether p is absolute, or anchored to a drive or
+// root, on any OS mockly runs on: `/x` and `\x` (the current drive's root on
+// Windows), `C:\x` and `C:x` (a drive, absolute or relative to that
+// drive's working directory) and `\\server\share` (UNC). filepath.IsAbs
+// alone misses "/x" on Windows and everything with a drive on Linux.
+func isAbsAnywhere(p string) bool {
+	if filepath.IsAbs(p) || filepath.VolumeName(p) != "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return true
+	}
+	return len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
 }

@@ -65,7 +65,11 @@ and merged in first.
 
 ## `mockly config validate [file]`
 
-Load and validate a config without starting anything.
+Load and validate a config without starting anything. It never touches the
+network and never writes `mockly.lock`, with or without `--frozen-lockfile`:
+declared packs are taken from `mockly.lock` and the local cache only, so a
+pack that is not pinned or not cached fails validation, which says to run
+`mockly fetch` first.
 
 | Flag | Description |
 |---|---|
@@ -142,7 +146,9 @@ Upload a pack to the registry named by its reference.
 The reference must pin an exact version (`2.3.0`, `2.3.0-rc.1`; no build
 metadata such as `+build.5`, no leading zeros). Exits 0 when the version was
 created or already existed with identical content; 1 otherwise. A registry
-that answers 429 or 503 is retried for a while.
+that answers 429, or 503 with `Retry-After`, is retried, up to six attempts in
+all. A 503 without `Retry-After` (read-only storage, an unreachable upstream)
+is not retried.
 
 ### `mockly fetch [<ref> ...]`
 
@@ -186,7 +192,7 @@ machine. [More](../packs/authoring-packs.md#mockly-auth).
 |---|---|
 | `mockly auth login <host>` | Store a credential for a registry host, after checking it against the registry. |
 | `mockly auth logout <host>` | Remove the stored credential for a registry host. |
-| `mockly auth status` | List every registry host mockly has a credential for — a stored session, a `MOCKLY_REGISTRY_TOKEN_<HOST>` variable, or both (the variable wins and is the one checked) — and check each against its registry. Exits 0 when all were accepted (or with `--offline`), 1 when at least one was rejected (401), 2 when none was rejected but at least one could not be checked. |
+| `mockly auth status` | List every registry host mockly has a credential for — a stored session, a `MOCKLY_REGISTRY_TOKEN_<HOST>` variable, or both (the variable wins and is the one checked) — and check each against its registry. Exits 0 when all were accepted (or with `--offline`), 1 when at least one was rejected (401), 2 when none was rejected but at least one could not be checked. A registry without a whoami endpoint (a static file server) is listed as `can't be checked (registry has no whoami endpoint)` and does not change the exit status. |
 
 | Flag | Command | Description |
 |---|---|---|
@@ -249,6 +255,7 @@ inside config files is described in
 | `MOCKLY_DEFAULT_REGISTRY_HOST` | `mockly-packs.dever.dk` | Registry host (`host[:port]`) used for references written without a host. |
 | `MOCKLY_CACHE_DIR` | `mockly` under the user cache directory (`~/.cache/mockly` on Linux) | Where downloaded packs (`packs/`) and locally built tarballs (`builds/`) are kept. |
 | `MOCKLY_SESSIONS_FILE` | `~/.mockly/sessions.json` | Where `mockly auth` stores registry credentials. |
+| `MOCKLY_REGISTRY_MIN_RATE` | `16384` | The slowest a pack download or upload may run, in bytes per second, averaged over two minutes, before it is aborted. `0` turns the rule off, for a link that really is that slow. Anything that is not a non-negative integer is ignored with a warning. Independently, a transfer that moves no byte for 60 seconds is aborted. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | — | Honoured for all registry requests. |
 
 ### Registry server (`registry serve`)

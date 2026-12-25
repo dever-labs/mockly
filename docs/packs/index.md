@@ -43,16 +43,20 @@ Everything below runs on one machine, against a registry on `localhost`
 HTTPS).
 
 ```sh
-# 1. A registry, with a token that may publish to the "payments-team" namespace
-mockly registry token
-#   token:  mkr_68b4…8d66
-#   sha256: b8038c30…a53e
-cat > registry.yaml <<'EOF'
+# 1. A registry, with a token that may publish to the "payments-team" namespace.
+#    Every run makes a new token, so take yours from the output, not this page:
+#      token:  mkr_68b4…8d66      (secret: what clients send)
+#      sha256: b8038c30…a53e      (its hash: what the registry is configured with)
+mockly registry token > token.txt
+TOKEN=$(awk '/^token:/ {print $2}' token.txt)
+SHA256=$(awk '/^sha256:/ {print $2}' token.txt)
+rm token.txt
+cat > registry.yaml <<EOF
 listen: "127.0.0.1:5000"
 storage: ./registry-data
 tokens:
   - name: ci
-    sha256: b8038c308701fe55d6f5f9705629a913fc5897e2bc88586f5d90212f4a3aa53e
+    sha256: $SHA256
     publish: ["payments-team"]
 EOF
 mockly registry serve --config registry.yaml &

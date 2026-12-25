@@ -427,9 +427,16 @@ mistake adds the usage text.
 | 503 | The registry is shutting down, its storage is read-only, or a mirror could not reach its upstream to check the name. | `…: 503 <reason> — <host> can't take this right now` | 1 |
 | 507 | The registry is out of space, or the pack would go over one of its quotas. | `…: 507 <reason> — <host> can't store this (out of space or over a quota); its operator has to make room` | 1 |
 
-The upload is sent with `Expect: 100-continue`, so a 401, 403, 409 or 413 is
-answered before the tarball leaves your machine. A 429, or a 503 that comes
-with `Retry-After`, is retried — up to six attempts in all, waiting as long as
+The upload is sent with `Expect: 100-continue`. Everything the registry can
+decide without the tarball is answered before it leaves your machine: 401,
+403, 413 (from the declared size), 429, 503 (shutting down, read-only
+storage, a mirror's unreachable upstream), 507 (low space, a quota), the 400
+for a pack that has as many versions as it may have, and on a mirror the 409
+for a name that belongs to the upstream. A 409 for different content, a 400
+for an invalid pack and a 408 come only once the upload is in, and so can a
+503 (the registry started shutting down) or a 507 (the volume filled up)
+during it. A 429, or a 503 that
+comes with `Retry-After` (the registry is shutting down), is retried — up to six attempts in all, waiting as long as
 the registry asks. On a 401, a credential helper is asked once more for a
 fresh token before giving up. An upload is never redirected: a registry that
 answers with a redirect is an error naming where it pointed. The upload has
@@ -527,6 +534,11 @@ variable of any valid host is reported as ignored, with the naming rule.
 | 0 | Every credential was accepted (or `--offline`). |
 | 1 | At least one was rejected (the registry answered 401). |
 | 2 | None was rejected, but at least one could not be checked (the registry could not be reached, or a credential helper failed). |
+
+A registry without a `/v1/auth/whoami` endpoint (for example a static file
+server) can't check a token. It is listed as
+`can't be checked (registry has no whoami endpoint)` and does not change the
+exit status.
 
 `--offline` only lists, without contacting any registry. With nothing stored
 and no variable set it prints `Not logged in to any registry.`

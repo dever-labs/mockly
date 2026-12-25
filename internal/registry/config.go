@@ -103,8 +103,9 @@ type Config struct {
 	// cap.
 	MaxNamespaceBytes ByteSize `yaml:"max_namespace_bytes,omitempty"`
 	// MaxVersionsPerPack caps the versions one pack may have; publishing
-	// another is refused with 400. 0 means no cap other than the 4MiB an
-	// index.json may be.
+	// another is refused with 400. 0 means no cap other than the 10,000
+	// versions (and 4 MiB) an index.json may hold, which clients enforce;
+	// a value above 10,000 is never reached.
 	MaxVersionsPerPack int `yaml:"max_versions_per_pack,omitempty"`
 	// Upstream turns the registry into a pull-through mirror of another one.
 	Upstream *UpstreamConfig `yaml:"upstream,omitempty"`

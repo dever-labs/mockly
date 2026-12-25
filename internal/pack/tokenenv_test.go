@@ -165,7 +165,11 @@ func TestTokenEnvVarIsInjectiveRandom(t *testing.T) {
 	r := rand.New(rand.NewSource(20261225))
 	seen := map[string]string{}
 	valid, ipv6 := 0, 0
-	for i := 0; i < 200000; i++ {
+	rounds := 200000
+	if raceEnabled || testing.Short() {
+		rounds = 40000 // several times slower under the race detector
+	}
+	for i := 0; i < rounds; i++ {
 		host := randomHost(r)
 		canon, err := pack.CanonicalHost(host)
 		if err != nil {
@@ -187,7 +191,7 @@ func TestTokenEnvVarIsInjectiveRandom(t *testing.T) {
 			t.Fatalf("HostFromTokenEnvVar(TokenEnvVar(%q)) = %q, %v; want %q", host, back, err, canon)
 		}
 	}
-	if valid < 100000 || ipv6 < 5000 {
+	if valid < rounds/2 || ipv6 < rounds/40 {
 		t.Fatalf("generator produced %d valid hosts (%d IPv6); not exercising the grammar", valid, ipv6)
 	}
 }

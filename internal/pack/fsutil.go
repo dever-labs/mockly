@@ -44,6 +44,8 @@ var (
 	currentUID        = os.Geteuid // -1 where the platform has no uids
 	// inPlaceWrite writes data at the start of f.
 	inPlaceWrite = func(f *os.File, data []byte) (int, error) { return f.WriteAt(data, 0) }
+	// tempWrite writes data to the temp file of the atomic route.
+	tempWrite = func(f *os.File, data []byte) (int, error) { return f.Write(data) }
 )
 
 // WriteFileAtomic replaces the file at path with data so that readers — and a
@@ -278,7 +280,7 @@ func (w atomicWrite) viaRename() (stage int, err error) {
 		return stageCreateTemp, err
 	}
 	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after a successful rename
-	if _, err := tmp.Write(w.data); err != nil {
+	if _, err := tempWrite(tmp, w.data); err != nil {
 		tmp.Close() //nolint:errcheck,gosec // already failing
 		return stageWriteTemp, err
 	}

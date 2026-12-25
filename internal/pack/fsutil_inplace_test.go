@@ -294,3 +294,30 @@ func TestWriteFileAtomicNeverFallsBackOnAFailedWrite(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteFileAtomicNeverFallsBackOnAFailedTempWrite: the same with the
+// errnos that do send a failed create or rename to the in-place route
+// (permission, read-only filesystem, busy, cross-device): from the write of
+// the temp file they are still a genuine failure, reported as it is.
+func TestWriteFileAtomicNeverFallsBackOnAFailedTempWrite(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EPERM, syscall.EACCES, syscall.EROFS, syscall.EBUSY, syscall.EXDEV, syscall.ENOSPC} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "mockly.lock")
+		writeFile(t, path, "old")
+		restore := pack.StubTempWrite(func(f *os.File, data []byte) (int, error) {
+			return 0, &os.PathError{Op: "write", Path: f.Name(), Err: errno}
+		})
+		err := pack.WriteFileAtomic(path, []byte("new"))
+		restore()
+		if err == nil || !errors.Is(err, errno) {
+			t.Fatalf("%v: err = %v, want the write's own error", errno, err)
+		}
+		if strings.Contains(err.Error(), "in place") {
+			t.Errorf("%v: err = %v: an in-place write was attempted", errno, err)
+		}
+		if got := mustRead(t, path); got != "old" {
+			t.Fatalf("%v: the file was changed: %q", errno, got)
+		}
+		noTempsLeft(t, dir, "mockly.lock")
+	}
+}

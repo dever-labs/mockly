@@ -47,6 +47,15 @@ func StubInPlaceWrite(write func(f *os.File, data []byte) (int, error)) (restore
 	return func() { inPlaceWrite = w }
 }
 
+// StubTempWrite replaces the write of the atomic route's temp file and
+// returns a function restoring it, so a test can make it fail with any
+// errno.
+func StubTempWrite(write func(f *os.File, data []byte) (int, error)) (restore func()) {
+	w := tempWrite
+	tempWrite = write
+	return func() { tempWrite = w }
+}
+
 // StubOwnership replaces how file owners are read, who the current user is
 // and how a file is given away (nil keeps the real one), and returns a
 // function restoring them — for the paths that otherwise take two users.
@@ -191,6 +200,14 @@ func SetBuildOutputHook(hook func(path string)) (restore func()) {
 func SetChecksumsHook(hook func()) (restore func()) {
 	checksumsHook = hook
 	return func() { checksumsHook = nil }
+}
+
+// SetStagedHook installs a function Build calls once its staged copies of
+// the source files are checked and loaded, and returns a function removing
+// it.
+func SetStagedHook(hook func()) (restore func()) {
+	stagedHook = hook
+	return func() { stagedHook = nil }
 }
 
 // SetLayoutHook installs a function a Layout store calls at named points

@@ -206,6 +206,21 @@ func TestLockEntryWithoutManifestIntegrity(t *testing.T) {
 			t.Fatalf("entry = %+v, log = %q; want the entry untouched and nothing noted", got[0].Entry, log.String())
 		}
 	})
+	t.Run("re-resolved to the same pin, lock not to be updated: nothing noted", func(t *testing.T) {
+		// `mockly fetch <ref>` of a declared pack with another tag that
+		// resolves to the pinned version: the entry is not updated, so
+		// there is no digest being recorded to tell anybody about.
+		var log logged
+		other := specs(reg.ref("team/api:1.0.0"))
+		got, lock, err := log.installer().Install(context.Background(), other, unpinned(),
+			pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{want.Ref: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[0].Entry.ResolvedTag != "1.0.0" || lock.Find(want.Ref).ManifestIntegrity != "" || log.String() != "" {
+			t.Fatalf("entry = %+v, lock entry = %+v, log = %q; want the lock entry untouched and nothing noted", got[0].Entry, lock.Find(want.Ref), log.String())
+		}
+	})
 	t.Run("still pins the tarball", func(t *testing.T) {
 		// Same manifest-less entry, but the registry now serves other
 		// content for the version.

@@ -232,6 +232,9 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, notLoadableError(err)
 	}
 	manifest.Footprint = ComputeFootprint(cfg)
+	if stagedHook != nil {
+		stagedHook()
+	}
 	info := &Info{
 		SchemaVersion: SchemaVersion,
 		Name:          ref.Repository(),
@@ -393,6 +396,11 @@ var buildOutputHook func(path string)
 // source files (staging, then the check that they are unchanged). Tests use
 // it to change a file in that window.
 var checksumsHook func()
+
+// stagedHook, if set, is called once the staged copies have been checked
+// and loaded, before anything is written from them. Tests use it to change
+// the source directory after the point where Build stops reading it.
+var stagedHook func()
 
 // sourceFile is one file to bundle: its path in the pack and where its
 // content is read from.

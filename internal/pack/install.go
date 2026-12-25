@@ -126,7 +126,7 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 		lock = &LockFile{Version: LockVersion}
 	}
 	for _, s := range specs {
-		if err := checkLockedHost(lock, s); err != nil {
+		if err := checkLockedHost(lock, s, specs); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -373,7 +373,11 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 // same ref read without it (or the other way round). Treating that as "not
 // locked yet" would silently fetch the pack from a different registry, and
 // under --frozen-lockfile report a perfectly good lock as incomplete.
-func checkLockedHost(lock *LockFile, s Spec) error {
+//
+// An entry that another declared spec claims (declared lists every spec of
+// the install) is that pack's pin, not a stale one of this ref: the same
+// namespace/name may be declared from two registries at once.
+func checkLockedHost(lock *LockFile, s Spec, declared []Spec) error {
 	if !s.HostImplicit || lock.Find(s.Ref.RepositoryRef()) != nil {
 		return nil
 	}
@@ -381,6 +385,9 @@ func checkLockedHost(lock *LockFile, s Spec) error {
 	for _, e := range lock.Packs {
 		host, ok := strings.CutSuffix(e.Ref, suffix)
 		if !ok || host == s.Ref.Host || strings.Contains(host, "/") {
+			continue
+		}
+		if slices.ContainsFunc(declared, func(d Spec) bool { return d.Ref.RepositoryRef() == e.Ref }) {
 			continue
 		}
 		now := "the built-in default registry"

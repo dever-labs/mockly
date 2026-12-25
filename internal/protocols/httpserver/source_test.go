@@ -96,3 +96,31 @@ func TestHTTPServer_PerMockStateIsKeyedBySourceAndID(t *testing.T) {
 		})
 	}
 }
+
+// A mock captured in record mode is a local one: it goes after the local
+// mocks and before the packs', the order of a merged config.
+func TestHTTPServer_RecordedMockGoesBeforePackMocks(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("upstream"))
+	}))
+	defer upstream.Close()
+	seed := []config.HTTPMock{
+		{ID: "local", Request: config.HTTPRequest{Method: "GET", Path: "/local"}},
+		{ID: "pack-1", Source: "reg/acme/p", Request: config.HTTPRequest{Method: "GET", Path: "/p/1"}},
+		{ID: "pack-2", Source: "reg/acme/p", Request: config.HTTPRequest{Method: "GET", Path: "/p/2"}},
+	}
+	base, srv := startRecordingServer(t, upstream.URL, "", seed)
+	if got := body(t, "GET", base+"/recorded"); got != "upstream" {
+		t.Fatalf("body = %q", got)
+	}
+	var order []string
+	for _, m := range srv.GetMocks() {
+		if m.Request.Path != "/" { // the test helper's readiness probe, recorded too
+			order = append(order, m.Request.Path+"@"+m.Source)
+		}
+	}
+	want := []string{"/local@", "/recorded@", "/p/1@reg/acme/p", "/p/2@reg/acme/p"}
+	if len(order) != 4 || order[0] != want[0] || order[1] != want[1] || order[2] != want[2] || order[3] != want[3] {
+		t.Fatalf("order = %v, want %v", order, want)
+	}
+}

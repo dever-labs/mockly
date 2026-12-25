@@ -23,4 +23,7 @@ EXPOSE 8080 9091
 USER mockly
 
 ENTRYPOINT ["mockly"]
-CMD ["start", "-c", "/config/mockly.yaml"]
+# No -c: the working directory is /config, so a mounted /config/mockly.yaml is
+# picked up as the default config, and without one Mockly starts with its
+# built-in defaults. (A config named with -c must exist.)
+CMD ["start"]

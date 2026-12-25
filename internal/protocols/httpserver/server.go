@@ -634,7 +634,18 @@ func (s *Server) recordAndServe(w http.ResponseWriter, r *http.Request, listener
 	// on the upstream response above; skip appending a duplicate in that
 	// case so the recorded set (and save_to file) stays de-duplicated.
 	if !s.hasEquivalentMockLocked(mock.Listener, mock.Request) {
-		s.mocks = append(s.mocks, mock)
+		// A recorded mock is a local one: it goes after the other local
+		// mocks and before the packs' (the order of a merged config).
+		at := len(s.mocks)
+		for i := range s.mocks {
+			if s.mocks[i].Source != "" {
+				at = i
+				break
+			}
+		}
+		mocks := make([]config.HTTPMock, 0, len(s.mocks)+1)
+		mocks = append(append(append(mocks, s.mocks[:at]...), mock), s.mocks[at:]...)
+		s.mocks = mocks
 	}
 	s.mu.Unlock()
 

@@ -190,7 +190,7 @@ func TestFrozenLoadKeepsItsSnapshotFromOtherProcesses(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	other := startCLI(t, "--config", f.cfgPath, "config", "validate", "--frozen-lockfile")
+	other := startChildCLI(t, "--config", f.cfgPath, "config", "validate", "--frozen-lockfile")
 	select {
 	case <-other.exited:
 	case <-time.After(time.Minute):
@@ -220,7 +220,7 @@ func TestFrozenWatchSnapshotLifetime(t *testing.T) {
 		}
 		f := bodyPackFixture(t, cfg("v0"), ports[1])
 		t.Setenv(reloadGraceEnv, "0s")
-		p := startCLI(t, "--config", f.cfgPath, "start", "--watch", "--frozen-lockfile")
+		p := startChildCLI(t, "--config", f.cfgPath, "start", "--watch", "--frozen-lockfile")
 		if !p.waitFor("Watching config") {
 			if strings.Contains(readFile(t, p.stderr), "address already in use") {
 				return false

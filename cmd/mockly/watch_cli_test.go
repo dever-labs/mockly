@@ -42,22 +42,22 @@ func TestRunAsCLI(t *testing.T) {
 	os.Exit(run(args, os.Stderr))
 }
 
-// cliProcess is `mockly <args>` running as a child process.
-type cliProcess struct {
+// childCLI is `mockly <args>` running as a child process.
+type childCLI struct {
 	t              *testing.T
 	stdout, stderr string        // files the child's output goes to
 	exited         chan struct{} // closed once the child has exited
 	cmd            *exec.Cmd
 }
 
-func startCLI(t *testing.T, args ...string) *cliProcess {
+func startChildCLI(t *testing.T, args ...string) *childCLI {
 	t.Helper()
 	raw, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	logs := t.TempDir()
-	p := &cliProcess{t: t, stdout: filepath.Join(logs, "stdout"), stderr: filepath.Join(logs, "stderr"), exited: make(chan struct{})}
+	p := &childCLI{t: t, stdout: filepath.Join(logs, "stdout"), stderr: filepath.Join(logs, "stderr"), exited: make(chan struct{})}
 	stdout, err := os.Create(p.stdout)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func startCLI(t *testing.T, args ...string) *cliProcess {
 
 // waitFor waits until the child has printed one of want (to stdout or
 // stderr). It reports false if the child exited without doing so.
-func (p *cliProcess) waitFor(want ...string) bool {
+func (p *childCLI) waitFor(want ...string) bool {
 	p.t.Helper()
 	deadline := time.Now().Add(2 * time.Minute) // generous: it starts a process, and CI machines stall
 	for {
@@ -117,7 +117,7 @@ func (p *cliProcess) waitFor(want ...string) bool {
 
 // waitForCount waits until the child has printed want n times (stdout and
 // stderr together).
-func (p *cliProcess) waitForCount(want string, n int) {
+func (p *childCLI) waitForCount(want string, n int) {
 	p.t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
@@ -173,7 +173,7 @@ func TestStartWatchKeepsFrozenLockfile(t *testing.T) {
 		if frozen {
 			args = append(args, "--frozen-lockfile")
 		}
-		p := startCLI(t, args...)
+		p := startChildCLI(t, args...)
 		ok := p.waitFor("Watching config")
 		if ok {
 			entrypoint := cachedEntrypoint(t)

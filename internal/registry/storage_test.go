@@ -1057,6 +1057,49 @@ func TestStartupRefusesADamagedTarball(t *testing.T) {
 	}
 }
 
+// TestRepairCountsTheRestoredTarballOnce: the damaged file a reconcile
+// counted is replaced, not added to: after a repair the stored bytes (what
+// max_storage_bytes and max_namespace_bytes limit) are the published
+// tarball's size, whether the damaged file was larger or smaller, and a
+// namespace quota with room for that alone does not refuse the repair.
+func TestRepairCountsTheRestoredTarballOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(original string) string
+	}{
+		{"larger", func(o string) string { return o + strings.Repeat("x", 4096) }},
+		{"smaller", func(o string) string { return o[:len(o)/2] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newServer(t, nil)
+			s.publish("team/api:1.0.0", "v1")
+			s.close()
+			tarball := filepath.Join(s.storage, "v1", "packs", "team", "api", "1.0.0", pack.TarballName)
+			original := readFileT(t, tarball)
+			damaged := tc.damage(original)
+			write(t, tarball, damaged)
+
+			// Room for the larger of the two files, not for both.
+			quota := max(len(original), len(damaged)) + 16
+			s2 := newServer(t, func(c *registry.Config) { c.Storage, c.MaxNamespaceBytes = s.storage, registry.ByteSize(quota) })
+			stored := func() float64 {
+				_, body := s2.get("/metrics", "")
+				return metricValue(string(body), "mockly_registry_stored_bytes")
+			}
+			if got := stored(); got != float64(len(damaged)) {
+				t.Fatalf("stored bytes before the repair = %v, want the damaged file's %d", got, len(damaged))
+			}
+			resp, body := s2.do(http.MethodPut, "/v1/packs/team/api/1.0.0", strings.NewReader(original), map[string]string{"Authorization": "Bearer " + adminToken})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("the repair: %s %s, want 200", resp.Status, body)
+			}
+			if got := stored(); got != float64(len(original)) {
+				t.Fatalf("stored bytes after the repair = %v, want the published tarball's %d", got, len(original))
+			}
+		})
+	}
+}
+
 // TestRepublishRepairsADamagedTarball: re-publishing a damaged version's
 // published bytes (the digest the index records) puts the tarball back —
 // 200, under the pack's lock, served again from then on — while any other

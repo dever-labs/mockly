@@ -230,6 +230,14 @@ func MergePacks(local *config.Config, packs []PackConfig) (*MergeResult, error) 
 		if m.own[i] != nil {
 			local.PackServers = append(local.PackServers, *m.own[i])
 		}
+		for proto, role := range m.roles[i] {
+			if role == rolePrimary {
+				if local.PackProtocols == nil {
+					local.PackProtocols = map[string]string{}
+				}
+				local.PackProtocols[proto] = packs[i].Source()
+			}
+		}
 	}
 	local.Scenarios = append(local.Scenarios, scenarios...)
 	res.Warnings = m.warnings

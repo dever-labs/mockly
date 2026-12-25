@@ -69,6 +69,10 @@ type Config struct {
 	// PackServers are the protocol servers that packs run on ports of their
 	// own (see PackServer). Set by the pack merge.
 	PackServers []PackServer `yaml:"-" json:"-"`
+	// PackProtocols names, by protocol, the pack ("host/namespace/name")
+	// whose block a server of Protocols was taken from, because the local
+	// config does not declare the protocol. Set by the pack merge.
+	PackProtocols map[string]string `yaml:"-" json:"-"`
 }
 
 // PackSpec is one entry in the top-level packs: list. Ref is a fully-qualified

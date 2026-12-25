@@ -133,6 +133,31 @@ func serverSettings(cfg *config.Config) map[string]string {
 		}
 		flattenSettings(out, "protocols."+yamlName(protocols.Type().Field(i)), p.Elem())
 	}
+	// Whose servers they are. A reload hands a running server new entries;
+	// it must be the same source's server, or one source's entries would be
+	// served with the settings another started the server with: the packs
+	// that declared a protocol's server, and the servers packs run on ports
+	// of their own, block by block.
+	for proto, source := range cfg.PackProtocols {
+		out["protocols."+proto+" (declared by pack)"] = source
+	}
+	for _, own := range cfg.PackServers {
+		blocks := reflect.ValueOf(own.Protocols)
+		for i := 0; i < blocks.NumField(); i++ {
+			if b := blocks.Field(i); !b.IsNil() {
+				name := yamlName(blocks.Type().Field(i))
+				out["pack "+own.Source+" (own server): protocols."+name] = settingValue(reflect.ValueOf(packServerSettings(name, b.Elem())))
+			}
+		}
+	}
+	return out
+}
+
+// packServerSettings is the settings of a pack's own server as one value:
+// flattenSettings of its block, which leaves out the reloadable lists.
+func packServerSettings(name string, block reflect.Value) map[string]string {
+	out := map[string]string{}
+	flattenSettings(out, "protocols."+name, block)
 	return out
 }
 

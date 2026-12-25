@@ -552,6 +552,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 				case config.SequenceExhaustedNotFound:
 					status = http.StatusNotFound
 					respBody = `{"error":"sequence exhausted"}`
+					bodyErr = nil // the mock's own body is not used
 				default: // hold_last
 					entry := seq[len(seq)-1]
 					if entry.Status != 0 {
@@ -574,17 +575,6 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// A body file that can't be read is the server's fault, not the
-		// mock's content: answer a 500 that names the mock but not the
-		// file's path on this host, and log the path and error for the
-		// operator. A stream's events are its body, so it is unaffected.
-		if bodyErr != nil && stream == nil {
-			s.logBodyError(result.Source, matchedID, bodyErr)
-			status = http.StatusInternalServerError
-			respBody = bodyErrorResponse(result.Source, matchedID)
-			respHdrs = map[string]string{"Content-Type": "application/json"}
-		}
-
 		// Apply the first active scenario patch for this mock (if any).
 		if patch := s.scenarios.PatchFor(result.Source, matchedID); patch != nil {
 			stream = nil
@@ -593,6 +583,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 				respBody = `{"error":"mock disabled by active scenario"}`
 				matchedID, matchedSource = "", ""
 				delay = 0
+				bodyErr = nil // no body of the mock's is used
 			} else {
 				if patch.Status != 0 {
 					status = patch.Status
@@ -601,6 +592,7 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					respHdrs[k] = engine.Render(v, reqCtx)
 				}
 				if patch.Body != "" {
+					bodyErr = nil // the patch's body replaces the unreadable one
 					// Render with the same Content-Type-aware escaping used
 					// everywhere else a body is produced (engine.RenderHTTPBody).
 					// Applied after patch.Headers above so a patch that overrides
@@ -620,6 +612,21 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 					delay = patch.Delay.Duration
 				}
 			}
+		}
+
+		// A body file that can't be read is the server's fault, not the
+		// mock's content: answer a 500 that names the mock but not the
+		// file's path on this host, and log the path and error for the
+		// operator. A stream's events are its body, so it is unaffected.
+		// Judged after the sequence and the scenario patch, so only a body
+		// that is actually sent counts: a sequence entry, an exhausted
+		// sequence's 404 or a patch that replaces the body (or disables the
+		// mock) is answered as configured.
+		if bodyErr != nil && stream == nil {
+			s.logBodyError(result.Source, result.MockID, bodyErr)
+			status = http.StatusInternalServerError
+			respBody = bodyErrorResponse(result.Source, result.MockID)
+			respHdrs = map[string]string{"Content-Type": "application/json"}
 		}
 
 		// Per-mock fault (applied after scenario patches).

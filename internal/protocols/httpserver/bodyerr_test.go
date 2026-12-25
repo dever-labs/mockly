@@ -43,6 +43,11 @@ func (b *syncBuffer) String() string {
 // startServerWithErrLog starts a server whose error log goes to errLog.
 func startServerWithErrLog(t *testing.T, mocks []config.HTTPMock, errLog io.Writer) string {
 	t.Helper()
+	return startServerWithScenarios(t, mocks, scenarios.New(nil), errLog)
+}
+
+func startServerWithScenarios(t *testing.T, mocks []config.HTTPMock, sc *scenarios.Store, errLog io.Writer) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -50,7 +55,7 @@ func startServerWithErrLog(t *testing.T, mocks []config.HTTPMock, errLog io.Writ
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
 	cfg := &config.HTTPConfig{Enabled: true, Port: port, Mocks: mocks}
-	srv := httpserver.New(cfg, state.New(), scenarios.New(nil), logger.New(100), nil)
+	srv := httpserver.New(cfg, state.New(), sc, logger.New(100), nil)
 	srv.SetErrorLog(errLog)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -137,5 +142,63 @@ func TestHTTPServer_BodyFileReadFailure(t *testing.T) {
 
 	if status, body, _ := get("/fine"); status != 200 || body != "<p>ok</p>" {
 		t.Errorf("/fine: got %d %q, want 200 <p>ok</p>", status, body)
+	}
+}
+
+// TestHTTPServer_UnreadableBodyThatIsNotSentIsNoError: a mock whose own
+// body file can't be read answers as configured whenever that body is not
+// what it sends — a sequence entry with a body of its own, an exhausted
+// sequence's 404, a scenario patch that replaces the body or disables the
+// mock — and with the 500 only when it is (a patch of the status alone).
+func TestHTTPServer_UnreadableBodyThatIsNotSentIsNoError(t *testing.T) {
+	gone := config.HTTPBody{File: filepath.Join(t.TempDir(), "gone.json")}
+	mocks := []config.HTTPMock{
+		{
+			ID:                "seq",
+			Request:           config.HTTPRequest{Method: "GET", Path: "/seq"},
+			Response:          config.HTTPResponse{Status: 200, Body: gone},
+			Sequence:          []config.HTTPResponse{{Status: 201, Body: config.NewHTTPBodyLiteral("first")}},
+			SequenceExhausted: config.SequenceExhaustedNotFound,
+		},
+		{ID: "patched-body", Request: config.HTTPRequest{Method: "GET", Path: "/patched-body"}, Response: config.HTTPResponse{Status: 200, Body: gone}},
+		{ID: "patched-off", Request: config.HTTPRequest{Method: "GET", Path: "/patched-off"}, Response: config.HTTPResponse{Status: 200, Body: gone}},
+		{ID: "patched-status", Request: config.HTTPRequest{Method: "GET", Path: "/patched-status"}, Response: config.HTTPResponse{Status: 200, Body: gone}},
+	}
+	sc := scenarios.New([]config.Scenario{{ID: "s", Patches: []config.MockPatch{
+		{MockID: "patched-body", Body: `{"down":true}`},
+		{MockID: "patched-off", Disabled: true},
+		{MockID: "patched-status", Status: 503},
+	}}})
+	sc.Activate("s")
+	errLog := &syncBuffer{}
+	base := startServerWithScenarios(t, mocks, sc, errLog)
+	for _, tc := range []struct {
+		path   string
+		status int
+		body   string
+	}{
+		{"/seq", 201, "first"},
+		{"/seq", 404, "sequence exhausted"},
+		{"/seq", 404, "sequence exhausted"},
+		{"/patched-body", 200, `{"down":true}`},
+		{"/patched-off", 404, "disabled by active scenario"},
+		{"/patched-status", 500, `could not be read`},
+	} {
+		resp, err := http.Get(base + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.status || !strings.Contains(string(b), tc.body) {
+			t.Errorf("%s: %d %q, want %d with %q", tc.path, resp.StatusCode, b, tc.status, tc.body)
+		}
+	}
+	logged := errLog.String()
+	if strings.Contains(logged, `"seq"`) || strings.Contains(logged, "patched-body") || strings.Contains(logged, "patched-off") {
+		t.Errorf("a body that was not sent was logged as unreadable:\n%s", logged)
+	}
+	if !strings.Contains(logged, "patched-status") {
+		t.Errorf("the unreadable body that was sent is not logged:\n%s", logged)
 	}
 }

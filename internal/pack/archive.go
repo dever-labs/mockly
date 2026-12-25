@@ -62,7 +62,8 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 		return nil, err
 	}
 
-	entrypoint := pf.EntrypointOrDefault()
+	// Cleaned, so "./mockly.yaml" names the same tarball entry the manifest does.
+	entrypoint := filepath.Clean(pf.EntrypointOrDefault())
 	entrypointPath := filepath.Join(sourceDir, entrypoint)
 	if _, err := os.Stat(entrypointPath); err != nil {
 		return nil, fmt.Errorf("pack: entrypoint %q not found in %q", entrypoint, sourceDir)
@@ -81,13 +82,39 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 	// then the included allow-list, sorted and de-duplicated.
 	sourceFiles := dedupeSorted(append([]string{filepath.ToSlash(entrypoint)}, included...))
 
+	// The same name rules the reader applies, so a pack that can't be
+	// published or installed everywhere is refused here, by name.
+	names := newNameSet(maxArchiveEntries)
+	for _, rel := range sourceFiles {
+		for _, meta := range metadataNames {
+			if rel == meta {
+				return nil, fmt.Errorf("pack: cannot bundle %q: that name is reserved for the pack's own metadata", rel)
+			}
+		}
+		if err := checkPackPath(rel); err != nil {
+			return nil, fmt.Errorf("pack: cannot bundle %q: %w", rel, err)
+		}
+		if err := names.add(rel); err != nil {
+			return nil, fmt.Errorf("pack: cannot bundle %q: the pack would have %w", rel, err)
+		}
+	}
+	if len(sourceFiles)+len(metadataNames) > maxArchiveEntries {
+		return nil, fmt.Errorf("pack: %d files is over the limit of %d per pack", len(sourceFiles), maxArchiveEntries-len(metadataNames))
+	}
+
 	var totalBytes int64
 	for _, rel := range sourceFiles {
 		fi, err := os.Stat(filepath.Join(sourceDir, filepath.FromSlash(rel)))
 		if err != nil {
 			return nil, fmt.Errorf("pack: stat %q: %w", rel, err)
 		}
+		if !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("pack: cannot bundle %q: not a regular file", rel)
+		}
 		totalBytes += fi.Size()
+	}
+	if totalBytes > maxUnpackedBytes {
+		return nil, fmt.Errorf("pack: the bundled files total %d bytes, over the %d-byte limit per pack", totalBytes, maxUnpackedBytes)
 	}
 
 	manifest := &Manifest{
@@ -140,7 +167,19 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 	}
 
 	tb, err := writeTarball(outPath, sourceDir, sourceFiles, manifest, info)
+	if err == nil {
+		// Whatever was just written must be something a registry and a
+		// client will accept: read it back through the same validation.
+		var built *ArchiveInfo
+		if built, err = InspectArchiveFile(outPath); err == nil && built.Tarball.SHA256 != tb.SHA256 {
+			err = fmt.Errorf("pack: %s changed while it was being checked", outPath)
+		}
+		if err != nil {
+			err = fmt.Errorf("pack: the built tarball is not a valid pack: %w", err)
+		}
+	}
 	if err != nil {
+		os.Remove(outPath) //nolint:errcheck,gosec // don't leave an unusable tarball behind
 		return nil, err
 	}
 	result.TarballPath = outPath
@@ -207,7 +246,7 @@ func writeTarball(outPath, sourceDir string, sourceFiles []string, manifest *Man
 	}
 
 	// Per-file checksums over the bundled source files (sha256sum format).
-	checksums, err := buildChecksums(sourceDir, sourceFiles)
+	checksums, sizes, err := buildChecksums(sourceDir, sourceFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -220,11 +259,7 @@ func writeTarball(outPath, sourceDir string, sourceFiles []string, manifest *Man
 		return nil, err
 	}
 	for _, rel := range sourceFiles {
-		data, err := os.ReadFile(filepath.Join(sourceDir, filepath.FromSlash(rel)))
-		if err != nil {
-			return nil, fmt.Errorf("pack: reading %q: %w", rel, err)
-		}
-		if err := writeTarBytes(tw, rel, data); err != nil {
+		if err := writeTarFile(tw, rel, filepath.Join(sourceDir, filepath.FromSlash(rel)), sizes[rel]); err != nil {
 			return nil, err
 		}
 	}
@@ -262,20 +297,65 @@ func writeTarBytes(tw *tar.Writer, name string, data []byte) error {
 	return nil
 }
 
-// buildChecksums produces sha256sum-style "<hex>  <relpath>\n" lines for the
-// bundled source files, sorted by path.
-func buildChecksums(sourceDir string, sourceFiles []string) ([]byte, error) {
-	lines := make([]string, 0, len(sourceFiles))
-	for _, rel := range sourceFiles {
-		data, err := os.ReadFile(filepath.Join(sourceDir, filepath.FromSlash(rel)))
-		if err != nil {
-			return nil, fmt.Errorf("pack: reading %q for checksum: %w", rel, err)
+// writeTarFile streams one source file into the tarball as a regular-file
+// entry with deterministic metadata. size is the size its checksum was taken
+// over: a file that changed since then fails the build rather than producing
+// a tarball whose checksums don't match.
+func writeTarFile(tw *tar.Writer, name, src string, size int64) error {
+	f, err := os.Open(src) //nolint:gosec // a file of the pack being built
+	if err != nil {
+		return fmt.Errorf("pack: reading %q: %w", name, err)
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	hdr := &tar.Header{
+		Name:    path.Clean(name),
+		Mode:    0o644,
+		Size:    size,
+		ModTime: fixedModTime,
+		Format:  tar.FormatPAX,
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return fmt.Errorf("pack: writing tar header for %q: %w", name, err)
+	}
+	if n, err := io.Copy(tw, f); err != nil || n != size {
+		if err == nil {
+			err = fmt.Errorf("it changed while being packed (%d bytes, was %d)", n, size)
 		}
-		sum := sha256.Sum256(data)
-		lines = append(lines, fmt.Sprintf("%s  %s", hex.EncodeToString(sum[:]), rel))
+		return fmt.Errorf("pack: writing tar body for %q: %w", name, err)
+	}
+	return nil
+}
+
+// buildChecksums produces sha256sum-style "<hex>  <relpath>\n" lines for the
+// bundled source files, sorted by path, and the size of each file as hashed.
+func buildChecksums(sourceDir string, sourceFiles []string) ([]byte, map[string]int64, error) {
+	lines := make([]string, 0, len(sourceFiles))
+	sizes := make(map[string]int64, len(sourceFiles))
+	for _, rel := range sourceFiles {
+		sum, n, err := hashFile(filepath.Join(sourceDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, nil, fmt.Errorf("pack: reading %q for checksum: %w", rel, err)
+		}
+		sizes[rel] = n
+		lines = append(lines, fmt.Sprintf("%s  %s", sum, rel))
 	}
 	sort.Strings(lines)
-	return []byte(strings.Join(lines, "\n") + "\n"), nil
+	return []byte(strings.Join(lines, "\n") + "\n"), sizes, nil
+}
+
+// hashFile returns the sha256 (hex) and size of the file at path, read as a
+// stream.
+func hashFile(path string) (sum string, size int64, err error) {
+	f, err := os.Open(path) //nolint:gosec // callers pass their own files
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	h := sha256.New()
+	if size, err = io.Copy(h, f); err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), size, nil
 }
 
 func marshalJSON(v any) ([]byte, error) {

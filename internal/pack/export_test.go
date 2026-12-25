@@ -1,11 +1,14 @@
 package pack
 
-import "os"
+import (
+	"io"
+	"os"
+)
 
 // ReadArchiveWithLimits is ReadArchive with test-sized limits, so the size and
 // entry-count bounds can be exercised without building a 256 MiB archive.
 func ReadArchiveWithLimits(tarball []byte, unpackedBytes int64, entries int) (*Archive, error) {
-	return readArchive(tarball, archiveLimits{unpackedBytes: unpackedBytes, entries: entries})
+	return readArchive(tarball, archiveLimits{tarballBytes: MaxTarballBytes, unpackedBytes: unpackedBytes, entries: entries})
 }
 
 // CanonicalHost exposes the host normalisation credentials are keyed by.
@@ -28,3 +31,11 @@ func StubAtomicWrite(rename func(oldpath, newpath string) error, createTemp func
 	}
 	return func() { osRename, osCreateTemp, syncDirFn = r, c, s }
 }
+
+// InspectArchiveWithLimits is InspectArchive with test-sized limits.
+func InspectArchiveWithLimits(r io.Reader, tarballBytes, unpackedBytes int64, entries int) (*ArchiveInfo, error) {
+	return walkArchive(r, archiveLimits{tarballBytes: tarballBytes, unpackedBytes: unpackedBytes, entries: entries}, nil)
+}
+
+// CheckPackPath exposes the pack file-name rules.
+var CheckPackPath = checkPackPath

@@ -70,7 +70,11 @@ func measureMemoryWithin(t *testing.T, what string, memoryBudget uint64, fn func
 	growth := peak.Load() - before.HeapAlloc
 	t.Logf("%-44s allocated %6.2f MiB in total, peak heap growth %6.2f MiB, in %s",
 		what+":", float64(total)/(1<<20), float64(growth)/(1<<20), took.Round(time.Millisecond))
-	if total > memoryBudget {
+	// The race runtime's instrumentation allocates on its own (Verify of the
+	// many-long-names shape goes from 56 MiB to 277 MiB in total while its
+	// peak heap stays at 38 MiB), so total allocation is only judged without
+	// it; peak heap growth, the bound that matters, is judged in every build.
+	if !raceEnabled && total > memoryBudget {
 		t.Errorf("%s allocated %d bytes in total, over the %d-byte budget: something is holding pack content in memory", what, total, memoryBudget)
 	}
 	if growth > memoryBudget {

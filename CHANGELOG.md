@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.18.0](https://github.com/dever-labs/mockly/compare/v0.17.0...v0.18.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pack:** mock packs, the pack registry and its deploy flow ([#229](https://github.com/dever-labs/mockly/issues/229)) (#464)
+
+### Features
+
+* **pack:** mock packs, the pack registry and its deploy flow ([#229](https://github.com/dever-labs/mockly/issues/229)) ([#464](https://github.com/dever-labs/mockly/issues/464)) ([35836a9](https://github.com/dever-labs/mockly/commit/35836a934a36338850de95bbf720dc500fcfb06e))
+* **pack:** mock-pack format + build/scaffold CLI (Phase 1 of [#229](https://github.com/dever-labs/mockly/issues/229)) ([#449](https://github.com/dever-labs/mockly/issues/449)) ([8b8eb31](https://github.com/dever-labs/mockly/commit/8b8eb3171cb985211782e9143480e122b68c2906))
+* **pack:** resolution + lockfile + conflict pre-check + packs: schema (Phase 2 of [#229](https://github.com/dever-labs/mockly/issues/229)) ([#450](https://github.com/dever-labs/mockly/issues/450)) ([11d9c4e](https://github.com/dever-labs/mockly/commit/11d9c4ef748f28e37bd6b756360efda87eff2a72))
+
+
+### Bug Fixes
+
+* **ci:** unblock release publishing (goreleaser dirty tree, NuGet trusted publishing) ([#451](https://github.com/dever-labs/mockly/issues/451)) ([b7cdcd1](https://github.com/dever-labs/mockly/commit/b7cdcd1128b05ed0c45008ff183dd629ef2062ae))
+* **deps:** bump golang.org/x/net to 0.64.0 for GO-2026-7052 ([#494](https://github.com/dever-labs/mockly/issues/494)) ([a79d0d0](https://github.com/dever-labs/mockly/commit/a79d0d0adcee9e1f18d4f3faa768451ba0194bb4))
+
 ## [0.17.0](https://github.com/dever-labs/mockly/compare/v0.16.0...v0.17.0) (2026-11-29)
 
 

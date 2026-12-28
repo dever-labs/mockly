@@ -262,9 +262,12 @@ func startFTPServer(t *testing.T, files []config.FTPFile) (addr string) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.Start(ctx) //nolint:errcheck
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Start(ctx) }()
 	select {
 	case <-srv.Ready():
+	case err := <-errCh:
+		t.Fatalf("ftp server exited before it was ready: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("ftp server never became ready")
 	}

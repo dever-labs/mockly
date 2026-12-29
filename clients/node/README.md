@@ -163,6 +163,16 @@ const r2 = await fetch(`${server.httpBase}/token`, { method: 'POST' })
 await server.deactivateScenario('auth-down')
 ```
 
+### Mock packs
+
+The helpers that address a mock, scenario or state — `getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState` and `deleteState` — take an optional `{ pack }`: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`. A pack's scenario is read-only but can be activated and deactivated; the state helpers then address that pack's own state namespace.
+
+```ts
+const pack = 'registry.example.com/acme/payments'
+await server.activateScenario('payments-down', { pack })
+await server.setState({ balance: '0' }, { pack })
+```
+
 ### Fault injection
 
 ```ts

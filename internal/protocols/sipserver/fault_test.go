@@ -22,9 +22,12 @@ func startServer(t *testing.T, srv interface {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.Start(ctx) //nolint:errcheck
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Start(ctx) }()
 	select {
 	case <-srv.Ready():
+	case err := <-errCh:
+		t.Fatalf("sip server exited before it was ready: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("sip server never became ready")
 	}

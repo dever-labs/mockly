@@ -223,30 +223,138 @@ func TestKafka_HandleConn_ServesFramesInOrder(t *testing.T) {
 	}
 }
 
+type producedPartition struct {
+	topic      string
+	partition  int32
+	errorCode  int16
+	baseOffset int64
+}
+
+// parseProduceResponse decodes a framed v0 Produce response:
+// [topic [partition error_code base_offset]], failing on trailing bytes.
+func parseProduceResponse(t *testing.T, resp []byte) (int32, []producedPartition) {
+	t.Helper()
+	r := bytes.NewReader(resp)
+	var size, correlationID, numTopics int32
+	if err := binary.Read(r, binary.BigEndian, &size); err != nil {
+		t.Fatalf("read size: %v", err)
+	}
+	if int(size) != len(resp)-4 {
+		t.Fatalf("frame size = %d, want %d", size, len(resp)-4)
+	}
+	if err := binary.Read(r, binary.BigEndian, &correlationID); err != nil {
+		t.Fatalf("read correlation id: %v", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &numTopics); err != nil {
+		t.Fatalf("read topic count: %v", err)
+	}
+	var out []producedPartition
+	for i := int32(0); i < numTopics; i++ {
+		topic := readKafkaString(r)
+		var numPartitions int32
+		if err := binary.Read(r, binary.BigEndian, &numPartitions); err != nil {
+			t.Fatalf("topic %q: read partition count: %v", topic, err)
+		}
+		for j := int32(0); j < numPartitions; j++ {
+			p := producedPartition{topic: topic}
+			for _, f := range []any{&p.partition, &p.errorCode, &p.baseOffset} {
+				if err := binary.Read(r, binary.BigEndian, f); err != nil {
+					t.Fatalf("topic %q: read partition response: %v", topic, err)
+				}
+			}
+			out = append(out, p)
+		}
+	}
+	if r.Len() != 0 {
+		t.Fatalf("%d trailing bytes in produce response", r.Len())
+	}
+	return correlationID, out
+}
+
+// produceRequestHeader opens a v0 Produce request for one topic with the
+// given number of partitions; the caller appends the partitions.
+func produceRequestHeader(correlationID int32, topic string, partitions int32) *bytes.Buffer {
+	b := requestHeader(0, correlationID)
+	_ = binary.Write(b, binary.BigEndian, int16(1))    // acks
+	_ = binary.Write(b, binary.BigEndian, int32(1000)) // timeout
+	_ = binary.Write(b, binary.BigEndian, int32(1))    // topics
+	writeKafkaString(b, topic)
+	_ = binary.Write(b, binary.BigEndian, partitions)
+	return b
+}
+
 // TestKafka_Produce_RejectsOversizedRecordSet: a record set length above the
-// 10 MiB limit (or negative) is not allocated or stored; the reply carries
-// no topic responses.
+// 10 MiB limit is not allocated or stored; the partition is answered with a
+// well-formed v0 Produce response carrying MESSAGE_TOO_LARGE (10), or
+// CORRUPT_MESSAGE (2) for a negative length.
 func TestKafka_Produce_RejectsOversizedRecordSet(t *testing.T) {
-	for _, setLen := range []int32{10*1024*1024 + 1, -5} {
+	for _, tc := range []struct {
+		setLen int32
+		want   int16
+	}{
+		{10*1024*1024 + 1, 10},
+		{-5, 2},
+	} {
 		srv := newTestKafkaServer(t, nil)
-		b := requestHeader(0, 9)
-		_ = binary.Write(b, binary.BigEndian, int16(1))    // acks
-		_ = binary.Write(b, binary.BigEndian, int32(1000)) // timeout
-		_ = binary.Write(b, binary.BigEndian, int32(1))    // topics
-		writeKafkaString(b, "orders")
-		_ = binary.Write(b, binary.BigEndian, int32(1)) // partitions
-		_ = binary.Write(b, binary.BigEndian, int32(0)) // partition
-		_ = binary.Write(b, binary.BigEndian, setLen)
+		b := produceRequestHeader(9, "orders", 1)
+		_ = binary.Write(b, binary.BigEndian, int32(3)) // partition
+		_ = binary.Write(b, binary.BigEndian, tc.setLen)
 		resp, err := srv.handleRequest(b.Bytes())
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []byte{0, 0, 0, 4, 0, 0, 0, 9} // size 4, correlation id 9, empty body
-		if !bytes.Equal(resp, want) {
-			t.Errorf("record set %d: response = %v, want %v", setLen, resp, want)
+		corr, parts := parseProduceResponse(t, resp)
+		if corr != 9 {
+			t.Errorf("record set %d: correlation id = %d, want 9", tc.setLen, corr)
+		}
+		want := []producedPartition{{topic: "orders", partition: 3, errorCode: tc.want}}
+		if len(parts) != 1 || parts[0] != want[0] {
+			t.Errorf("record set %d: partitions = %+v, want %+v", tc.setLen, parts, want)
 		}
 		if n := len(srv.GetMessageStore().All()); n != 0 {
-			t.Errorf("record set %d: stored %d messages, want 0", setLen, n)
+			t.Errorf("record set %d: stored %d messages, want 0", tc.setLen, n)
 		}
+	}
+}
+
+// TestKafka_Produce_OversizedAfterValidPartition: partitions before the
+// oversized one are stored and acknowledged; the oversized one gets
+// MESSAGE_TOO_LARGE; anything after it cannot be located and is not answered.
+func TestKafka_Produce_OversizedAfterValidPartition(t *testing.T) {
+	srv := newTestKafkaServer(t, nil)
+	msg := new(bytes.Buffer)
+	msg.WriteByte(0) // magic
+	msg.WriteByte(0) // attributes
+	writeKafkaBytes(msg, []byte("k"))
+	writeKafkaBytes(msg, []byte("v"))
+	set := new(bytes.Buffer)
+	_ = binary.Write(set, binary.BigEndian, int64(0))
+	_ = binary.Write(set, binary.BigEndian, int32(msg.Len()+4))
+	_ = binary.Write(set, binary.BigEndian, crc32.ChecksumIEEE(msg.Bytes()))
+	set.Write(msg.Bytes())
+
+	b := produceRequestHeader(5, "orders", 3)
+	_ = binary.Write(b, binary.BigEndian, int32(0))
+	_ = binary.Write(b, binary.BigEndian, int32(set.Len()))
+	b.Write(set.Bytes())
+	_ = binary.Write(b, binary.BigEndian, int32(1))
+	_ = binary.Write(b, binary.BigEndian, int32(10*1024*1024+1))
+	_ = binary.Write(b, binary.BigEndian, int32(2)) // trailing partition, unreachable
+
+	resp, err := srv.handleRequest(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	corr, parts := parseProduceResponse(t, resp)
+	want := []producedPartition{
+		{topic: "orders", partition: 0, errorCode: 0},
+		{topic: "orders", partition: 1, errorCode: 10},
+	}
+	if corr != 5 || len(parts) != len(want) || parts[0] != want[0] || parts[1] != want[1] {
+		t.Fatalf("corr=%d partitions=%+v, want 5 and %+v", corr, parts, want)
+	}
+	stored := srv.GetMessageStore().All()
+	if len(stored) != 1 || stored[0].Partition != 0 || stored[0].Key != "k" || stored[0].Value != "v" {
+		t.Fatalf("stored = %+v, want only partition 0 k=v", stored)
 	}
 }

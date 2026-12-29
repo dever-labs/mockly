@@ -158,6 +158,14 @@ Read, write, or delete server-side key/value state.
 
 Retrieve or clear request logs, optionally filtered by matched mock ID.
 
+### Mock packs
+
+`getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState` and `deleteState` take a trailing `?string $pack = null`: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`, to address that pack's mock or scenario — or, for the state methods, that pack's own state namespace. Left out, the local config's:
+
+```php
+$server->activateScenario('payments-down', 'registry.example.com/acme/payments');
+```
+
 ### `Installer::install(?string $version = null, ?string $baseUrl = null, ?string $binDir = null, bool $force = false): string`
 
 Downloads the Mockly binary for the current platform. Returns the path.

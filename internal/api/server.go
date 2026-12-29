@@ -673,7 +673,7 @@ func (s *Server) createScenario(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getScenario(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := urlParam(r, "id")
 	pack, ok := s.packParam(w, r)
 	if !ok {
 		return
@@ -690,7 +690,7 @@ func (s *Server) getScenario(w http.ResponseWriter, r *http.Request) {
 // answers 409 when the request addresses a pack's scenario, and 404 when
 // there is no such scenario.
 func (s *Server) localScenario(w http.ResponseWriter, r *http.Request) (id string, ok bool) {
-	id = chi.URLParam(r, "id")
+	id = urlParam(r, "id")
 	pack, ok := s.packParam(w, r)
 	if !ok {
 		return id, false
@@ -758,7 +758,7 @@ func (s *Server) activationResult(verb, pack, id string) map[string]interface{} 
 }
 
 func (s *Server) activateScenario(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := urlParam(r, "id")
 	pack, ok := s.packParam(w, r)
 	if !ok {
 		return
@@ -771,7 +771,7 @@ func (s *Server) activateScenario(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deactivateScenario(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := urlParam(r, "id")
 	pack, ok := s.packParam(w, r)
 	if !ok {
 		return
@@ -798,7 +798,7 @@ func (s *Server) clearAllFaults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getProtocolFault(w http.ResponseWriter, r *http.Request) {
-	protocol := chi.URLParam(r, "protocol")
+	protocol := urlParam(r, "protocol")
 	fault, ok := s.scenarios.GetDirectProtocolFault(protocol)
 	if !ok {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown protocol %q", protocol))
@@ -808,7 +808,7 @@ func (s *Server) getProtocolFault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setProtocolFault(w http.ResponseWriter, r *http.Request) {
-	protocol := chi.URLParam(r, "protocol")
+	protocol := urlParam(r, "protocol")
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "failed to read body")
@@ -823,7 +823,7 @@ func (s *Server) setProtocolFault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clearProtocolFault(w http.ResponseWriter, r *http.Request) {
-	protocol := chi.URLParam(r, "protocol")
+	protocol := urlParam(r, "protocol")
 	if !s.scenarios.ClearDirectProtocolFault(protocol) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown protocol %q", protocol))
 		return
@@ -832,7 +832,7 @@ func (s *Server) clearProtocolFault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getEffectiveProtocolFault(w http.ResponseWriter, r *http.Request) {
-	protocol := chi.URLParam(r, "protocol")
+	protocol := urlParam(r, "protocol")
 	fault, ok := s.scenarios.GetEffectiveProtocolFault(protocol)
 	if !ok {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown protocol %q", protocol))
@@ -964,7 +964,7 @@ func (s *Server) sendSNMPTrap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "snmp protocol not enabled")
 		return
 	}
-	id := chi.URLParam(r, "id")
+	id := urlParam(r, "id")
 	if err := s.snmp.SendTrap(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1137,7 +1137,7 @@ func (s *Server) deleteState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	key := chi.URLParam(r, "key")
+	key := urlParam(r, "key")
 	store.Delete(key)
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": key})
 }
@@ -1401,7 +1401,7 @@ func (s *Server) getHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	mockID := chi.URLParam(r, "mockId")
+	mockID := urlParam(r, "mockId")
 	entries := s.log.EntriesByMockID("http", pack, mockID)
 	if entries == nil {
 		entries = []logger.Entry{}
@@ -1425,7 +1425,7 @@ func (s *Server) clearHTTPMockCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	mockID := chi.URLParam(r, "mockId")
+	mockID := urlParam(r, "mockId")
 	s.log.ClearByMockID("http", pack, mockID)
 	s.http.ResetCallCount(pack, mockID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
@@ -1456,7 +1456,7 @@ func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	mockID := chi.URLParam(r, "mockId")
+	mockID := urlParam(r, "mockId")
 
 	var req struct {
 		Count   int    `json:"count"`
@@ -1539,4 +1539,21 @@ func spaHandler(files http.FileSystem) http.Handler {
 // The files parameter should be an http.FileSystem of the embedded assets.
 func UIFileServer(files http.FileSystem) http.Handler {
 	return http.FileServer(files)
+}
+
+// urlParam is chi.URLParam, decoded. chi matches routes on the escaped path
+// when the request has one that differs from the decoded path, which is the
+// case for an id containing an encoded "/" ("a%2Fb"): the parameter then
+// comes out still escaped. Unescaping it in that case only (and not when
+// chi matched the already decoded path) lets clients address any id with
+// encodeURIComponent, without decoding a literal "%" twice.
+func urlParam(r *http.Request, name string) string {
+	v := chi.URLParam(r, name)
+	if r.URL.RawPath == "" {
+		return v
+	}
+	if u, err := url.PathUnescape(v); err == nil {
+		return u
+	}
+	return v
 }

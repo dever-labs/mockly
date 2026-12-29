@@ -114,7 +114,7 @@ two=$(helm template mockly "${CHART}" "${tf[@]}" --set 'registry.tokens[0].publi
 sum() { grep -E '^[[:space:]]*checksum/config:' <<<"$1"; }
 [ -n "$(sum "${one}")" ] || fail "no checksum/config annotation"
 [ "$(sum "${one}")" = "$(sum "${two}")" ] || fail "with registry.tokensFile.enabled a token change still changes checksum/config"
-grep -q 'tokens_file: /etc/mockly-registry-tokens/tokens.yaml' <<<"${one}" || fail "registry.yaml does not name the tokens_file"
+grep -q 'tokens_file: /etc/mockly-registry-tokens/access.yaml' <<<"${one}" || fail "registry.yaml does not name the tokens_file"
 grep -q 'name: mockly-tokens$' <<<"${one}" || fail "no tokens ConfigMap"
 grep -qE '^[[:space:]]*subPath:' <<<"${one}" && fail "the tokens ConfigMap is mounted with subPath, which the kubelet never updates"
 grep -q 'expires: "2030-01-01T00:00:00Z"' <<<"${two}" || fail "a token's expires is not rendered as a string"

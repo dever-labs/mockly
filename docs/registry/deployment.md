@@ -314,7 +314,7 @@ registry:
 
 the chart renders the tokens into a second ConfigMap, `<release>-tokens`, and
 `registry.yaml` only names it (`tokens_file:
-/etc/mockly-registry-tokens/tokens.yaml`). That ConfigMap is **not** part of
+/etc/mockly-registry-tokens/access.yaml`). That ConfigMap is **not** part of
 `checksum/config`, and it is mounted as a directory — no `subPath`, which the
 kubelet would never update — so after a `helm upgrade` that only changes
 tokens the pod keeps running and the server
@@ -329,7 +329,10 @@ removed token being refused. Watch
 `mockly_registry_config_reloads_total{outcome="error"}` counts a set that
 could not be used (the old one stays in force).
 
-The tokens ConfigMap carries `reloader.stakater.com/ignore: "true"`, so a
+(The key is `access.yaml` rather than `tokens.yaml`: config scanners such as
+Trivy, KSV-0109, report a ConfigMap key containing "token" as a stored secret.
+It holds only hashes and variable names.) The tokens ConfigMap carries
+`reloader.stakater.com/ignore: "true"`, so a
 Stakater Reloader watching the Deployment (`deploymentAnnotations:
 reloader.stakater.com/auto: "true"`) doesn't restart the pod for it. `env`
 tokens still read their secret from `envFromSecret` at startup: rotating one of

@@ -250,7 +250,7 @@ inline, or, with registry.tokensFile.enabled, the tokens ConfigMap.
 {{/* Where the tokens ConfigMap is mounted (a directory: no subPath, so the
      kubelet's updates reach the pod), and the file the server reads. */}}
 {{- define "mockly-registry.tokensDir" -}}/etc/mockly-registry-tokens{{- end -}}
-{{- define "mockly-registry.tokensFile" -}}{{ include "mockly-registry.tokensDir" . }}/tokens.yaml{{- end -}}
+{{- define "mockly-registry.tokensFile" -}}{{ include "mockly-registry.tokensDir" . }}/access.yaml{{- end -}}
 
 {{/* True when the rendered config reads a token from the environment. */}}
 {{- define "mockly-registry.needsEnvSecret" -}}

@@ -780,3 +780,70 @@ func TestCacheCleanRemovesPacksBuildsAndLocks(t *testing.T) {
 		t.Fatalf("%d packs cached after re-fetching", cachedPacks(t))
 	}
 }
+
+// TestOfflineNeverTouchesTheNetwork: `mockly fetch --offline` and what
+// `mockly start --offline` loads (with or without --frozen-lockfile) take
+// packs from mockly.lock and the cache only, and name the pack they can't
+// provide.
+func TestOfflineNeverTouchesTheNetwork(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	if startCmd().Flags().Lookup("offline") == nil {
+		t.Fatal("mockly start has no --offline")
+	}
+	load := func(mode pack.Mode) error {
+		cfgFile = f.cfgPath
+		proj, err := loadEffectiveProject(context.Background(), f.cfgPath, offlineOptions(pack.InstallOptions{Mode: mode}, true))
+		if err == nil {
+			t.Cleanup(func() { proj.Close() }) //nolint:errcheck,gosec // test
+		}
+		return err
+	}
+	wantOffline := func(err error, what string) {
+		t.Helper()
+		var missing *pack.NotAvailableOfflineError
+		if !errors.As(err, &missing) || !strings.Contains(err.Error(), f.host+"/team/api") ||
+			!strings.Contains(err.Error(), what) || !strings.Contains(err.Error(), "--offline") {
+			t.Fatalf("err = %v, want one naming the pack, %q and --offline", err, what)
+		}
+	}
+
+	// Nothing pinned yet.
+	wantOffline(f.run(fetchCmd, "--offline"), "not pinned")
+	wantOffline(load(pack.ModeLocked), "not pinned")
+	if _, err := os.Stat(f.lockPath); !os.IsNotExist(err) {
+		t.Fatalf("an offline fetch created mockly.lock (stat err = %v)", err)
+	}
+	if n := f.requests.Load(); n != 0 {
+		t.Fatalf("%d registry requests while offline", n)
+	}
+
+	// Pinned and cached: fine, and still no request.
+	f.mustRun(fetchCmd)
+	f.requests.Store(0)
+	f.mustRun(fetchCmd, "--offline")
+	for _, mode := range []pack.Mode{pack.ModeLocked, pack.ModeFrozen} {
+		if err := load(mode); err != nil {
+			t.Fatalf("mode %d: %v", mode, err)
+		}
+	}
+
+	// Pinned but not cached: --offline fails where --frozen-lockfile alone
+	// would download.
+	root, err := pack.PacksRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	wantOffline(f.run(fetchCmd, "--offline"), "not in the local cache")
+	wantOffline(load(pack.ModeFrozen), "not in the local cache")
+	if n := f.requests.Load(); n != 0 {
+		t.Fatalf("%d registry requests while offline", n)
+	}
+
+	if err := f.run(fetchCmd, f.host+"/team/api:1.0.0", "--save", "--offline"); err == nil || !strings.Contains(err.Error(), "--offline") {
+		t.Fatalf("--save --offline: %v", err)
+	}
+}

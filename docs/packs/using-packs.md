@@ -793,11 +793,11 @@ validation fails and says to run `mockly fetch`.
 
 What it does **not** do:
 
-- **It is not an offline mode.** A locked pack that is missing from the cache
-  is still downloaded (and verified against the lock's `manifest_integrity`
-  and `integrity`). A cold CI runner needs network access and, for a private
-  registry, a token. Pre-warm the cache (`mockly fetch`, or a restored CI
-  cache) if the run must not touch the network.
+- **It is not an offline mode on its own.** A locked pack that is missing
+  from the cache is still downloaded (and verified against the lock's
+  `manifest_integrity` and `integrity`). A cold CI runner needs network access
+  and, for a private registry, a token. Add [`--offline`](#-offline) for a
+  run that must not touch the network.
 - **It does not fail on extra lock entries.** An entry for a pack that
   `packs:` does not declare is reported as a warning and otherwise ignored:
 
@@ -812,6 +812,39 @@ What it does **not** do:
 - It does nothing at all for a config with no `packs:`.
 
 With `--watch`, every reload is held to the lock the same way.
+
+## `--offline`
+
+```sh
+mockly fetch --offline
+mockly start --offline
+mockly start --frozen-lockfile --offline
+```
+
+With `--offline`, packs are taken from `mockly.lock` and the local cache only;
+nothing is resolved, downloaded or sent to a registry, and `mockly.lock` is
+not written. A pack that is not pinned in the lock, or pinned but not in the
+cache, fails the command and is named:
+
+```
+Error: pack: localhost:5055/payments-team/payments-api:1.0.0 is not in the local cache: --offline never uses the network, so run `mockly fetch` without --offline first (or restore the cache)
+Error: pack: localhost:5055/payments-team/payments-api:^1.0.0 is not pinned in mockly.lock: --offline never uses the network, so run `mockly fetch` without --offline first (or restore the cache)
+```
+
+- `mockly fetch --offline` checks, without starting anything, that a later
+  offline start will find every declared pack. With `<ref>` arguments it
+  checks those packs (which must be declared, since only those are pinned).
+  It can't be combined with `--save`.
+- `mockly start --offline --frozen-lockfile` is the guaranteed no-network CI
+  run: the lock must match `packs:` exactly, every pack must be cached, and
+  each is verified against the lock's digests. Restore the cache from a
+  previous job, or fill it with `mockly fetch` in a step that has network
+  access.
+- A running `mockly start --watch` is always offline when it reloads, with or
+  without the flag, and `mockly config validate` never uses the network
+  either.
+
+There is no environment variable for it; pass the flag.
 
 ## Using packs in CI
 
@@ -833,6 +866,9 @@ A typical job:
   lock.
 - Set `MOCKLY_CACHE_DIR` to a directory your CI caches between runs if you
   want to avoid the downloads; key the CI cache on `mockly.lock`.
+- If the job must not reach the registry at all, run
+  `mockly start --frozen-lockfile --offline` against a restored cache (see
+  [`--offline`](#-offline)).
 
 ### Tokens: `MOCKLY_REGISTRY_TOKEN_<HOST>`
 

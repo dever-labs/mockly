@@ -1,7 +1,7 @@
 # CLI Reference
 
 ```
-mockly start       [--config <file>] [--ui-port <n>] [--api-port <n>] [--watch] [--frozen-lockfile]
+mockly start       [--config <file>] [--ui-port <n>] [--api-port <n>] [--watch] [--frozen-lockfile] [--offline]
 mockly apply       --config <file>
 mockly config      validate [file] [--frozen-lockfile]
 mockly generate    <spec-file> [-o <file>] [--http-port <n>]
@@ -17,7 +17,7 @@ mockly fault       set [--status <n>] [--delay <d>] [--delay-min <d>] [--delay-m
 mockly new         <dir> [--from-preset <name>] [--force]
 mockly pack        <source-dir> -t <ref> [-o <file>] [--dry-run]
 mockly publish     <ref> | <file.tar.gz> -t <ref> | <source-dir> -t <ref>
-mockly fetch       [<ref> ...] [--save]
+mockly fetch       [<ref> ...] [--save] [--offline]
 mockly update      [<ref> ...]
 mockly cache       clean
 mockly search      [<query> ...] [--registry <host>] [--limit <n>] [--offset <n>] [--json]
@@ -61,7 +61,8 @@ and merged in first.
 | `--ui-port <n>` | Override the UI port. |
 | `--api-port <n>` | Override the management API port. |
 | `--watch` | Watch the config file (and any included files) for changes and reload mocks in place, without restarting. See [Hot-reload](../getting-started/configuration.md#hot-reload-with-watch). |
-| `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded. See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
+| `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded (unless `--offline`). See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
+| `--offline` | Never use the network: take every declared pack from `mockly.lock` and the local cache, and fail, naming the pack, if one is not pinned or not cached. `mockly.lock` is not written. With `--frozen-lockfile`, a run guaranteed not to touch the network. See [`--offline`](../packs/using-packs.md#-offline). |
 
 ---
 
@@ -163,6 +164,7 @@ the project. [More](../packs/using-packs.md#mockly-fetch).
 | Flag | Description |
 |---|---|
 | `--save` | Also add the fetched refs to `mockly.yaml`'s `packs:` list. Needs at least one `<ref>`. |
+| `--offline` | Download nothing: check that every pack is pinned in `mockly.lock` and cached, naming the first that is not. `mockly.lock` is not written. Not with `--save`. |
 
 ```sh
 mockly fetch

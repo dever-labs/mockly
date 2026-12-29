@@ -14,8 +14,20 @@ import (
 	"github.com/dever-labs/mockly/internal/pack"
 )
 
+// offlineFlagHelp is the help of --offline, on every command that resolves
+// packs.
+const offlineFlagHelp = "Never use the network: take every declared pack from mockly.lock and the local cache, and fail, naming the pack, if one is not pinned or not cached. mockly.lock is not written. With --frozen-lockfile: a run that is guaranteed not to touch the network"
+
+// offlineOptions returns opts made offline when offline is set.
+func offlineOptions(opts pack.InstallOptions, offline bool) pack.InstallOptions {
+	if offline {
+		opts.Offline, opts.OfflineAdvice = true, pack.OfflineFlagAdvice
+	}
+	return opts
+}
+
 func fetchCmd() *cobra.Command {
-	var save bool
+	var save, offline bool
 	cmd := &cobra.Command{
 		Use:   "fetch [<ref> ...]",
 		Short: "Download packs into the local cache and record them in mockly.lock (optional pre-warm)",
@@ -36,16 +48,24 @@ declares. Pass --save to also add the refs to mockly.yaml's packs: list
 then checked for port/path conflicts against the local config and the other
 declared packs first.
 
+With --offline nothing is downloaded: every pack must already be pinned in
+mockly.lock and present in the cache, and mockly.lock is not written. It is
+a check that a later "mockly start --offline" will find everything.
+
 "mockly start" fetches whatever is missing on its own, so this is never a
 required step.
 
 Examples:
   mockly fetch
   mockly fetch payments-team/payments-api:^2.3.0
-  mockly fetch acme.internal/payments-team/payments-api:2.3.0 --save`,
+  mockly fetch acme.internal/payments-team/payments-api:2.3.0 --save
+  mockly fetch --offline`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if save && len(args) == 0 {
 				return usageErrorf(cmd, "--save needs at least one <ref>")
+			}
+			if save && offline {
+				return usageErrorf(cmd, "--save and --offline can't be combined: --save resolves and pins the refs")
 			}
 			proj, err := loadPackProject(cfgFile)
 			if err != nil {
@@ -55,6 +75,9 @@ Examples:
 
 			if len(args) == 0 && len(proj.specs) == 0 {
 				fmt.Printf("No packs declared in %s.\n", proj.configPath)
+				if offline {
+					return nil // nothing to check, and the lock is not written
+				}
 				return proj.pruneUndeclared()
 			}
 			if err := proj.loadLock(); err != nil {
@@ -62,7 +85,7 @@ Examples:
 			}
 
 			if len(args) == 0 {
-				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: localFootprint(proj.cfg), Prune: true})
+				installed, err := proj.install(cmd.Context(), proj.specs, offlineOptions(pack.InstallOptions{Local: localFootprint(proj.cfg), Prune: true}, offline))
 				if err != nil {
 					return err
 				}
@@ -84,7 +107,7 @@ Examples:
 			// before you commit to it" must neither re-pin a declared pack
 			// (its entry belongs to the ref in mockly.yaml) nor record an
 			// undeclared one (nothing would ever read the entry).
-			opts := pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{}}
+			opts := offlineOptions(pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{}}, offline)
 			for _, s := range adhoc {
 				opts.NoLockUpdate[s.Ref.RepositoryRef()] = true
 			}
@@ -106,6 +129,7 @@ Examples:
 		},
 	}
 	cmd.Flags().BoolVar(&save, "save", false, "Also add the fetched refs to mockly.yaml's packs: list")
+	cmd.Flags().BoolVar(&offline, "offline", false, offlineFlagHelp)
 	return cmd
 }
 

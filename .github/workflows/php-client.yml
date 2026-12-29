@@ -6,10 +6,14 @@ on:
     paths:
       - 'clients/php/**'
       - 'clients/php-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/php-client.yml'
   pull_request:
     paths:
       - 'clients/php/**'
       - 'clients/php-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/php-client.yml'
   workflow_dispatch:
 
 permissions: {}

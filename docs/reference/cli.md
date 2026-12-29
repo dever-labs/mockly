@@ -20,6 +20,8 @@ mockly publish     <ref> | <file.tar.gz> -t <ref> | <source-dir> -t <ref>
 mockly fetch       [<ref> ...] [--save]
 mockly update      [<ref> ...]
 mockly cache       clean
+mockly search      [<query> ...] [--registry <host>] [--limit <n>] [--offset <n>] [--json]
+mockly info        <[host/]namespace/name[:tag]> [--json]
 mockly auth        login <host> (--token-stdin | --token <t> | --credential-helper <path>) | logout <host> | status [--offline]
 mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [--private] [--token-env <VAR>] [--upstream <url>] [--log-format text|json] [--log-level <lvl>] [--metrics-listen <addr>] | token
 ```
@@ -183,6 +185,31 @@ mockly update payments-team/payments-api
 Remove all downloaded packs and locally built pack tarballs. `clean` is the
 only `mockly cache` subcommand. [More](../packs/using-packs.md#the-cache).
 
+### `mockly search [<query> ...]`
+
+Search a registry's packs (its `GET /v1/search`): every word must appear in a
+pack's name, description, owner, tags or protocols; no words lists every pack.
+[More](../packs/using-packs.md#find-packs-mockly-search-and-mockly-info).
+
+| Flag | Description |
+|---|---|
+| `--registry <host>` | Registry to search. Default: the default registry (`MOCKLY_DEFAULT_REGISTRY_HOST`). |
+| `--limit <n>` | Results per page (default 50; the registry caps it at 200). |
+| `--offset <n>` | Results to skip. |
+| `--json` | Print `{"registry", "results", "total"}` as JSON. |
+
+### `mockly info <ref>`
+
+Show a pack's published versions (publish time, tarball digest), its latest
+version, which version the reference's tag or range resolves to, and the
+description, license, owner, tags and mocks of that version. Exits non-zero
+if no version matches. `--json` prints the same as JSON.
+
+```sh
+mockly info payments-team/payments-api
+mockly info acme.internal/payments-team/payments-api:^2.0.0 --json
+```
+
 ### `mockly auth`
 
 Manage credentials for restricted pack registries, stored per host on this
@@ -247,7 +274,7 @@ Variables read by the pack and registry commands. (`${VAR}` substitution
 inside config files is described in
 [Variables and environment substitution](../getting-started/configuration.md#variables-and-environment-substitution).)
 
-### Client (`start`, `fetch`, `update`, `pack`, `publish`, `auth`, `cache`)
+### Client (`start`, `fetch`, `update`, `search`, `info`, `pack`, `publish`, `auth`, `cache`)
 
 | Variable | Default | Description |
 |---|---|---|

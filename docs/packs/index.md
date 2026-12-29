@@ -104,9 +104,9 @@ preset into a pack source directory you can edit and publish
 The pack design ([#229](https://github.com/dever-labs/mockly/issues/229))
 describes more than is implemented. These do **not** exist yet:
 
-- `mockly search`, `mockly info` and `mockly show`. The registry does serve a
-  search endpoint ([`GET /v1/search`](../registry/index.md#search)) and each
-  version's `info.json`, which you can query with `curl`.
+- `mockly show` (a pack's mocks in detail). `mockly info` lists a pack's
+  versions and summarises the mocks of one; each version's full `info.json`
+  can be read with `curl`.
 - A registry web UI. The registry is an HTTP API only.
 - Inline single-mock references (`from: host/ns/name:tag#mock-id`). A reference
   with a `#fragment` is rejected in `packs:`.

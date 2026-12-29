@@ -386,8 +386,8 @@ curl "http://localhost:5000/v1/search?q=payments"
 | `offset` | `0` | Results to skip. |
 
 Results are sorted by name; `total` counts every match. Each entry describes
-the pack's latest version. There is no `mockly search` command yet — this
-endpoint is the only way to search.
+the pack's latest version. [`mockly search`](../packs/using-packs.md#find-packs-mockly-search-and-mockly-info)
+is the command-line client for this endpoint.
 
 ## Logging
 

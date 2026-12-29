@@ -121,6 +121,60 @@ aborted, and so is one that averages less than 16 KiB/s over a two-minute
 window. `MOCKLY_REGISTRY_MIN_RATE` sets that minimum in bytes per second (`0`
 turns the rule off) for a link that really is that slow.
 
+## Find packs: `mockly search` and `mockly info`
+
+```sh
+mockly search payments                                   # the default registry
+mockly search --registry mockly-registry.acme.internal payments http
+```
+
+```
+PACK                                                      LATEST  PUBLISHED          DESCRIPTION
+mockly-registry.acme.internal/payments-team/payments-api  1.1.0   2026-12-25 01:33Z  Mock of the payments API
+```
+
+`mockly search` queries the registry's [`GET /v1/search`](../registry/index.md#search):
+every word must appear in a pack's name, description, owner, tags or
+protocols; with no words, every pack is listed. One line per pack, describing
+its latest version. `--limit` (default 50, at most 200) and `--offset` page
+through the results. A registry that serves only static files has no search
+endpoint, and the command says so.
+
+```sh
+mockly info mockly-registry.acme.internal/payments-team/payments-api:^1.0.0
+```
+
+```
+mockly-registry.acme.internal/payments-team/payments-api
+  Mock of the payments API
+
+  latest:              1.1.0
+  ^1.0.0 resolves to:  1.1.0
+  described:           1.1.0
+  license:             MIT
+  mocks:               4 http
+
+versions (3):
+  1.1.0  2026-12-25 01:33Z  sha256-73080a2a…  ← ^1.0.0
+  1.0.1  2026-12-20 09:12Z  sha256-1d8e0f6c…
+  1.0.0  2026-12-18 14:02Z  sha256-97311d9c…
+```
+
+`mockly info` reads the pack's `index.json` and the `info.json` of one
+version: every published version (newest first) with its publish time and
+tarball digest — the `integrity` `mockly.lock` would pin — and the
+description, license, owner, tags and mocks of the version the reference
+resolves to. With a tag or range it shows which version that is today, which
+is what `mockly fetch` would pin for it; with none, the latest version is
+described. If nothing matches the range, the versions are still listed and
+the command exits non-zero. Nothing is downloaded or cached, and
+`mockly.lock` is not read.
+
+Both take `--json` for a machine-readable result, and both send the
+registry's token like any other request, so a `private` registry can be
+searched with a [token](#tokens-mockly_registry_token_host). Text from the
+registry is printed with control characters replaced.
+
 ## `mockly fetch`
 
 `mockly start` downloads whatever is missing on its own, so fetching is never a

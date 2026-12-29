@@ -45,7 +45,7 @@ import (
 )
 
 func startCmd() *cobra.Command {
-	var watch, frozenLockfile, offline bool
+	var watch, frozenLockfile, offline, denyYanked bool
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start all configured mock servers",
@@ -59,8 +59,11 @@ func startCmd() *cobra.Command {
 			if frozenLockfile {
 				mode = pack.ModeFrozen
 			}
+			if offline && denyYanked {
+				return fmt.Errorf("--deny-yanked needs the network (it reads each pack's index.json), so it can't be combined with --offline")
+			}
 			// Also applies --ui-port/--api-port.
-			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, offlineOptions(pack.InstallOptions{Mode: mode}, offline))
+			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, offlineOptions(pack.InstallOptions{Mode: mode, DenyYanked: denyYanked}, offline))
 			if err != nil {
 				return err
 			}
@@ -84,6 +87,7 @@ func startCmd() *cobra.Command {
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
 	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing, empty or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the digests pinned in mockly.lock — cached packs included (the cached tarball must have the pinned digest and the extracted files must be exactly its content). Packs missing from the cache are still downloaded (unless --offline)")
 	cmd.Flags().BoolVar(&offline, "offline", false, offlineFlagHelp)
+	cmd.Flags().BoolVar(&denyYanked, "deny-yanked", false, "Fail instead of warning when a pack version in use (pinned exactly or in mockly.lock) is yanked. Costs one index.json request per pack, also when everything is cached")
 	cmd.Flags().BoolVar(&watch, "watch", false, "Watch the config file (and any included files) for changes and reload mocks in place, without restarting")
 	return cmd
 }

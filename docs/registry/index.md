@@ -210,7 +210,9 @@ error, only a warning.
 ### Admin tokens
 
 `admin: true` allows the registry's administrative operations, which no
-`publish` list grants. Give it to as few tokens as possible.
+`publish` list grants: today, [removing a version](#yank-deprecate-remove)
+(`mockly registry remove`). Yanking and deprecating only need `publish` for
+the namespace. Give it to as few tokens as possible.
 
 ### Rotating and revoking
 
@@ -256,6 +258,7 @@ root filesystem.
   v1/packs/<namespace>/<name>/<tag>/pack.tar.gz
   _staging/                                           uploads in progress; emptied at startup
   _upstream/                                          mirror bookkeeping (mirror mode only)
+  _state/v1/packs/<namespace>/<name>/yanks.json       yanks, removals and deprecation (not served)
   .registry.lock                                      the single-writer lock
   .write-probe                                        the storage check's probe file, present for a moment
 ```
@@ -367,12 +370,17 @@ lockfiles pinned is
 | `GET /v1/packs/{namespace}/{name}/{tag}/info.json` | token if `private` | A version's description and mock summary. |
 | `GET /v1/packs/{namespace}/{name}/{tag}/pack.tar.gz` | token if `private` | The pack. |
 | `PUT /v1/packs/{namespace}/{name}/{tag}` | token with `publish` for the namespace | Publish a version. Body: the `pack.tar.gz`. |
+| `PUT /v1/packs/{namespace}/{name}/{tag}/yank` | token with `publish` for the namespace | Yank a version. Body (optional): `{"reason": "..."}`. Idempotent; a new reason replaces the old one. |
+| `DELETE /v1/packs/{namespace}/{name}/{tag}/yank` | token with `publish` for the namespace | Unyank it. Idempotent. `409` for a removed version. |
+| `PUT /v1/packs/{namespace}/{name}/_deprecation` | token with `publish` for the namespace | Deprecate the pack. Body: `{"message": "..."}`. |
+| `DELETE /v1/packs/{namespace}/{name}/_deprecation` | token with `publish` for the namespace | Undeprecate it. |
+| `DELETE /v1/packs/{namespace}/{name}/{tag}` | [admin](#admin-tokens) token | Remove a version for good. Body: `{"reason": "..."}` (required). See [Yank, deprecate, remove](#yank-deprecate-remove). |
 | `GET /v1/search` | token if `private` | Search stored packs. |
 | `GET /v1/auth/whoami` | any valid token | Who a token is and what it may publish. Used by `mockly auth login`. |
 
 Tokens are sent as `Authorization: Bearer <token>`. `/healthz`, `/readyz` and
 `/metrics` never need one, also on a private registry. `HEAD` works wherever
-`GET` does. There is no `DELETE`. When `metrics_listen` is an address of its
+`GET` does. When `metrics_listen` is an address of its
 own, that listener serves `/healthz` and `/readyz` too; it is not subject to
 `max_connections`, which makes it the port for probes.
 
@@ -383,6 +391,44 @@ semver version — `latest` and ranges are resolved by clients from
 
 The API is also described as OpenAPI in
 [`registry-openapi.yaml`](../registry-openapi.yaml).
+
+### Yank, deprecate, remove
+
+All three answer `200` with `{"pack", "tag", "action", "changed", ...}`;
+`changed` is `false` when there was nothing to do. A reason is one line of at
+most 200 bytes, a deprecation message at most 1024. Each change is logged as
+one `audit` line and counted in `mockly_registry_pack_actions_total`:
+
+```
+level=INFO msg=audit action=yank pack=payments-team/payments-api tag=2.3.0 token=ci reason="wrong refund status codes"
+```
+
+- **Yank** sets `"yanked": true` and `"yanked_reason"` on the version's
+  `index.json` entry. `latest` skips yanked versions (and search shows that
+  `latest`; a pack with every version yanked drops out of search). The files
+  are still served.
+- **Deprecate** sets `"deprecated": {"message", "at"}` on the index.
+- **Remove** deletes the version's files and keeps its entry as a tombstone,
+  `"removed": true` (and yanked, with the removal's reason). The tag can never
+  be published again (`409`), and each of its files answers `410 Gone` with
+  the reason. Freed space is counted at once.
+
+These fields are optional additions to `index.json` (no new
+`schema_version`): an index without any of them is byte for byte what it was,
+and clients older than them ignore them — so **older clients still resolve
+yanked versions**; only removal reaches them, as a `410`.
+
+**Where it is recorded.** The durable record is
+`<storage>/_state/v1/packs/<namespace>/<name>/yanks.json`, outside the served
+`v1/` tree (so storage stays servable by a static file server, which serves
+the flags in `index.json` like any other byte). A reconcile — at startup, or
+when an index is lost or rebuilt — applies it again, re-creates tombstones and
+deletes the files of a removed version that reappear (from a restored backup,
+say). Back `_state/` up with the rest of the storage directory.
+
+On a [mirror](mirror.md#yanks-and-removals-upstream), upstream packs are
+yanked, deprecated and removed on the upstream; the mirror refuses these
+requests with `409`.
 
 ### Readiness
 
@@ -528,6 +574,7 @@ exposes the registry publicly, or to `main` to serve it on `listen`.
 | `mockly_registry_packs` | gauge | — | Packs stored. |
 | `mockly_registry_versions` | gauge | — | Pack versions stored, as listed by the packs' indexes. |
 | `mockly_registry_token_expiry_timestamp_seconds` | gauge | `token` | When each token with an `expires` stops being accepted (Unix time). Tokens without one have no series. |
+| `mockly_registry_pack_actions_total` | counter | `action`, `outcome` | Yank, unyank, deprecate, undeprecate and remove requests: `changed`, `unchanged`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `invalid`, `error`. |
 | `mockly_registry_config_reloads_total` | counter | `outcome` | Token reloads (`SIGHUP` or a changed config file / `tokens_file`): `success`, or `error` (the tokens in force were kept). |
 | `mockly_registry_config_last_reload_success_timestamp_seconds` | gauge | — | When the tokens were last loaded successfully, at startup or by a reload (Unix time). |
 

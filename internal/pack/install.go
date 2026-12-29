@@ -140,6 +140,10 @@ type InstallOptions struct {
 	// run against the whole packs: list. Ignored in ModeFrozen, which never
 	// changes the lock.
 	Prune bool
+	// DenyYanked refuses a version that is yanked — pinned exactly, or in the
+	// lock — instead of only warning about it. It costs an index.json
+	// request per pack even when the lock and the cache would need none.
+	DenyYanked bool
 }
 
 // Installed is one pack ready to use: its lock entry and cached contents.
@@ -371,10 +375,23 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 			if err := CheckMinVersion(cached.Manifest, label); err != nil {
 				return nil, err
 			}
+			// A warm cache makes no request — unless yanked versions are to
+			// be refused, which only the index can tell.
+			if opts.DenyYanked && !opts.Offline {
+				if err := in.checkYanked(ref, locked.ResolvedTag, in.indexBestEffort(ctx, ref), true, true); err != nil {
+					return nil, err
+				}
+			}
 			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached, locked: locked}, nil
 		}
 		if opts.Offline {
 			return nil, &NotAvailableOfflineError{Ref: label, Reason: "is not in the local cache", Advice: opts.OfflineAdvice}
+		}
+		// The network is used anyway: say if the pinned version was yanked
+		// (never an error, frozen or not, unless DenyYanked). A removed one
+		// fails below, with the registry's 410 and its reason.
+		if err := in.checkYanked(ref, locked.ResolvedTag, in.indexBestEffort(ctx, ref), true, opts.DenyYanked); err != nil {
+			return nil, err
 		}
 
 		raw, err := in.Client.fetchManifestBytes(ctx, ref, locked.ResolvedTag)
@@ -414,13 +431,28 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 		return nil, &NotAvailableOfflineError{Ref: ref.String(), Reason: "is not pinned in " + LockFileName, Advice: opts.OfflineAdvice}
 	}
 	tag := ref.Tag
+	var ix *Index
 	if !ref.IsExact() {
-		ix, err := in.Client.FetchIndex(ctx, ref)
-		if err != nil {
+		var err error
+		if ix, err = in.Client.FetchIndex(ctx, ref); err != nil {
 			return nil, err
 		}
-		if tag, err = ResolveTag(ref, ix.Tags()); err != nil {
+	} else {
+		// Only to tell whether the pinned version is yanked or removed.
+		ix = in.indexBestEffort(ctx, ref)
+	}
+	if ix != nil {
+		var err error
+		tag, err = ResolveIndex(ref, ix)
+		switch {
+		case err == nil:
+		case ref.IsExact() && errors.Is(err, errNotListed):
+			tag = ref.Tag // not listed (a mirror may leave old versions out): asked for directly
+		default:
 			return nil, fmt.Errorf("pack: %s: %w", ref, err)
+		}
+		if err := in.checkYanked(ref, tag, ix, false, opts.DenyYanked); err != nil {
+			return nil, err
 		}
 	}
 	label := ref.RepositoryRef() + ":" + tag

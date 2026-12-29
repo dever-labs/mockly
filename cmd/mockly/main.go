@@ -123,6 +123,8 @@ binary with a built-in web UI and REST management API.`,
 		searchCmd(),
 		infoCmd(),
 		publishCmd(),
+		yankCmd(),
+		deprecateCmd(),
 		authCmd(),
 		registryCmd(),
 	)

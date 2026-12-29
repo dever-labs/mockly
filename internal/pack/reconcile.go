@@ -191,27 +191,48 @@ func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *Reconcil
 		ix, report.IndexProblem = parsed, problem
 	}
 
+	// The yank and removal record (see yank.go) is the authority on those
+	// flags, and the only record left of a removed version.
+	st, err := readState(l.statePath(filepath.Base(filepath.Dir(dir)), filepath.Base(dir)))
+	if err != nil {
+		return nil, nil, err
+	}
+	stateChanged := applyState(ix, st)
+
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
 	}
 	var unlisted []string
+	leftovers := false
 	for _, e := range entries {
 		// Dot-prefixed entries are this package's temp files and directories.
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && ix.Find(e.Name()) == nil {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if v := ix.Find(e.Name()); v != nil && v.Removed {
+			leftovers = true // the files of a removed version: deleted below
+		} else if v == nil {
 			unlisted = append(unlisted, e.Name())
 		}
 	}
 	if !exists && len(unlisted) > 0 {
 		report.IndexProblem = "missing"
 	}
-	if quick && report.IndexProblem == "" && len(unlisted) == 0 {
+	if quick && report.IndexProblem == "" && len(unlisted) == 0 && !stateChanged && !leftovers {
 		return ix, report, nil
 	}
 
 	for i := range ix.Versions {
 		v := &ix.Versions[i]
 		verDir := filepath.Join(dir, v.Tag)
+		if v.Removed {
+			// A tombstone: its files are meant to be gone, and are made so.
+			if err := removeVersionFiles(dir, v.Tag); err != nil {
+				return nil, nil, err
+			}
+			continue
+		}
 		if !versionServable(verDir) {
 			report.Missing = append(report.Missing, v.Tag)
 			continue
@@ -237,6 +258,9 @@ func (l Layout) reconcileLocked(dir, repo string, quick bool) (*Index, *Reconcil
 		}
 		ix.Versions = append(ix.Versions, v)
 		report.Added = append(report.Added, tag)
+	}
+	if len(report.Added) > 0 {
+		applyState(ix, st) // a re-indexed version may be a yanked one
 	}
 	if err := ix.normalize(); err != nil {
 		return nil, nil, err

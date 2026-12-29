@@ -154,7 +154,8 @@
             "allowAnonymousProxy": { "type": "boolean" },
             "indexTTL": { "$ref": "#/definitions/nonNegativeDuration" },
             "maxLookupsPerSecond": { "type": "number" },
-            "maxConcurrentLookups": { "type": "integer" }
+            "maxConcurrentLookups": { "type": "integer" },
+            "honorRemovals": { "type": "boolean" }
           }
         },
         "logFormat": { "enum": ["text", "json"] },

@@ -17,13 +17,15 @@ mockly fault       set [--status <n>] [--delay <d>] [--delay-min <d>] [--delay-m
 mockly new         <dir> [--from-preset <name>] [--force]
 mockly pack        <source-dir> -t <ref> [-o <file>] [--dry-run]
 mockly publish     <ref> | <file.tar.gz> -t <ref> | <source-dir> -t <ref>
+mockly yank        <ref>:<tag> [--reason <why>] [--undo]
+mockly deprecate   <ref> (--message <text> | --undo)
 mockly fetch       [<ref> ...] [--save] [--offline]
 mockly update      [<ref> ...]
 mockly cache       list [--json] | verify [--remove] | clean [<ref> ...]
 mockly search      [<query> ...] [--registry <host>] [--limit <n>] [--offset <n>] [--json]
 mockly info        <[host/]namespace/name[:tag]> [--json]
 mockly auth        login <host> (--token-stdin | --token <t> | --credential-helper <path>) | logout <host> | status [--offline]
-mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [--private] [--token-env <VAR>] [--upstream <url>] [--log-format text|json] [--log-level <lvl>] [--metrics-listen <addr>] | token
+mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [--private] [--token-env <VAR>] [--upstream <url>] [--log-format text|json] [--log-level <lvl>] [--metrics-listen <addr>] | token | remove <ref>:<tag> --reason <why>
 ```
 
 > The `fault` CLI subcommand only controls the **HTTP** protocol's direct
@@ -61,6 +63,7 @@ and merged in first.
 | `--ui-port <n>` | Override the UI port. |
 | `--api-port <n>` | Override the management API port. |
 | `--watch` | Watch the config file (and any included files) for changes and reload mocks in place, without restarting. See [Hot-reload](../getting-started/configuration.md#hot-reload-with-watch). |
+| `--deny-yanked` | Fail instead of warning when a pack version in use (pinned exactly or in `mockly.lock`) is [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Costs one `index.json` request per pack, also when everything is cached, so it can't be combined with `--offline`. |
 | `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded (unless `--offline`). See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
 | `--offline` | Never use the network: take every declared pack from `mockly.lock` and the local cache, and fail, naming the pack, if one is not pinned or not cached. `mockly.lock` is not written. With `--frozen-lockfile`, a run guaranteed not to touch the network. See [`--offline`](../packs/using-packs.md#-offline). |
 
@@ -152,6 +155,19 @@ created or already existed with identical content; 1 otherwise. A registry
 that answers 429, or 503 with `Retry-After`, is retried, up to six attempts in
 all. A 503 without `Retry-After` (read-only storage, an unreachable upstream)
 is not retried.
+
+### `mockly yank <ref>:<tag>` and `mockly deprecate <ref>`
+
+Mark a version yanked (ranges and `latest` skip it; exact pins and lockfiles
+still get it, with a warning) or a whole pack deprecated (every resolve
+warns). They need a token that may publish to the namespace.
+[More](../packs/authoring-packs.md#yanking-deprecating-and-removing).
+
+| Flag | Description |
+|---|---|
+| `--reason <why>` | (`yank`) Shown to everyone who still uses the version. One line, at most 200 bytes. |
+| `--message <text>` | (`deprecate`) What to use instead. One line, at most 1024 bytes. |
+| `--undo` | Take the yank or the deprecation off. |
 
 ### `mockly fetch [<ref> ...]`
 
@@ -254,6 +270,7 @@ Run a self-hosted pack registry. [More](../registry/index.md).
 |---|---|
 | `mockly registry serve` | Serve a pack registry. |
 | `mockly registry token` | Generate a new registry token and its sha256 for `registry.yaml`. |
+| `mockly registry remove <ref>:<tag> --reason <why>` | Delete a version's files for good, leaving a tombstone (the tag can't be published again; its files answer `410`). Needs an [admin](../registry/index.md#admin-tokens) token. |
 
 Flags of `mockly registry serve`:
 

@@ -83,10 +83,21 @@ Or download it manually from the [releases page](https://github.com/dever-labs/m
 | `AddMock(mock Mock) error` | `POST /api/mocks/http` — register a mock (201). |
 | `DeleteMock(id string) error` | `DELETE /api/mocks/http/{id}` — remove a mock (204). |
 | `Reset() error` | `POST /api/reset` — remove all dynamic mocks, deactivate scenarios, clear faults (200). |
-| `ActivateScenario(id string) error` | `POST /api/scenarios/{id}/activate` (200). |
-| `DeactivateScenario(id string) error` | `POST /api/scenarios/{id}/deactivate` (200). |
+| `ActivateScenario(id string, opts ...CallOption) error` | `POST /api/scenarios/{id}/activate` (200). |
+| `DeactivateScenario(id string, opts ...CallOption) error` | `POST /api/scenarios/{id}/deactivate` (200). |
+| `GetState(opts ...CallOption)` / `SetState(state, opts ...CallOption)` / `DeleteState(key, opts ...CallOption)` | Read, write and delete keys of `/api/state`. |
 | `SetFault(cfg FaultConfig) error` | `POST /api/fault/http` — enable fault injection (200). |
 | `ClearFault() error` | `DELETE /api/fault` — disable fault injection (204). |
+
+### Mock packs
+
+`GetCalls`, `ClearCalls`, `WaitForCalls`, `GetLogs`, `GetLogsCount`, `GetScenario`, `ActivateScenario`, `DeactivateScenario`, `GetState`, `SetState` and `DeleteState` take an optional `InPack("<host/namespace/name>")`, sent as the management API's `?pack=`, to address a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s mock or scenario — or, for the state helpers, that pack's own state namespace. Without it they address the local config, as before:
+
+```go
+err = server.ActivateScenario("payments-down", mocklydriver.InPack("registry.example.com/acme/payments"))
+```
+
+The Testcontainers module (`testcontainersmockly.InPack`) takes the same option on the same methods.
 
 ### `Server` fields
 

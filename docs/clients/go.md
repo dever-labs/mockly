@@ -263,6 +263,17 @@ logs, err := server.GetLogs("get-orders", mocklydriver.InPack(pack)) // logs[0].
 
 `InPack` works with `GetCalls`, `ClearCalls`, `WaitForCalls`, `GetLogs` and `GetLogsCount`.
 
+#### Scenarios and state from a pack
+
+`InPack` also works with `GetScenario`, `ActivateScenario` and `DeactivateScenario` — a pack's scenario is read-only, but it can be activated and deactivated — and with `GetState`, `SetState` and `DeleteState`, which then address that pack's own state namespace (it shares nothing with the local state or another pack's):
+
+```go
+err = server.ActivateScenario("payments-down", mocklydriver.InPack(pack))
+_, err = server.SetState(map[string]string{"balance": "0"}, mocklydriver.InPack(pack))
+state, err := server.GetState(mocklydriver.InPack(pack))
+err = server.DeactivateScenario("payments-down", mocklydriver.InPack(pack))
+```
+
 ### Logs
 
 ```go

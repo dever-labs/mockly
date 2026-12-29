@@ -157,8 +157,16 @@ suspend fun startServer() = mocklyServerSuspending { httpPort = 0 }
 | `server.setFaultSuspending(config)` | `server.setFault(config)` |
 | `server.clearFaultSuspending()` | `server.clearFault()` |
 | `server.waitForCallsSuspending(mockId, count, timeout)` | `server.waitForCalls(mockId, count, timeout)` |
+| `server.listMocksSuspending()` / `updateMockSuspending(id, mock)` / `patchMockSuspending(id, patch)` / `deleteMockSuspending(id)` | `listMocks()` / `updateMock(...)` / `patchMock(...)` / `deleteMock(...)` |
+| `server.listScenariosSuspending()` / `getScenarioSuspending(id)` / `updateScenarioSuspending(id, scenario)` / `deleteScenarioSuspending(id)` / `listActiveScenariosSuspending()` | the matching scenario methods |
+| `server.getStateSuspending()` / `setStateSuspending(kvMap)` / `deleteStateSuspending(key)` | `getState()` / `setState(...)` / `deleteState(...)` |
+| `server.getLogsSuspending(matchedId?)` / `getLogsCountSuspending(matchedId?)` / `clearLogsSuspending()` | `getLogs(...)` / `getLogsCount(...)` / `clearLogs()` |
+| `server.getCallsSuspending(mockId)` / `clearCallsSuspending(mockId)` / `clearAllCallsSuspending()` | `getCalls(...)` / `clearCalls(...)` / `clearAllCalls()` |
+| `server.stopSuspending()` | `server.stop()` |
 | `server.waitForCallsSuspending(mockId, count, timeout, pack)` | `server.waitForCalls(mockId, count, timeout, pack)` (a [mock pack](../packs/using-packs.md)'s mock; `null` is the local one) |
 | `server.io { ... }` | Any other blocking `MocklyServer` call |
+
+Every wrapper of a method that takes a pack in the Java client — `getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState`, `deleteState` — has an overload with a trailing `pack: String?` (a [mock pack](../packs/using-packs.md)'s `host/namespace/name`; `null` is the local config's), e.g. `server.activateScenarioSuspending("payments-down", "registry.example.com/acme/payments")`.
 
 ## Requirements
 

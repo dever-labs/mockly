@@ -1,7 +1,9 @@
 package io.mockly.driver.kotlin
 
 import io.mockly.driver.MocklyServer
+import io.mockly.driver.model.ActiveScenariosResponse
 import io.mockly.driver.model.CallSummary
+import io.mockly.driver.model.MockResponsePatch
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito
@@ -132,5 +134,126 @@ class SuspendingTest {
 
         assertEquals(summary, result)
         verify(server).waitForCalls("m1", 1, timeout, "reg.example.com/acme/pay")
+    }
+
+    private val pack = "reg.example.com/acme/pay"
+
+    @Test
+    fun `scenario wrappers delegate, with and without a pack`() = runTest {
+        val server = mockitoMock(MocklyServer::class.java)
+        val sc = scenario("maintenance", "Maintenance mode")
+        val active = ActiveScenariosResponse(listOf("maintenance"), listOf(sc))
+        `when`(server.listScenarios()).thenReturn(listOf(sc))
+        `when`(server.getScenario("maintenance")).thenReturn(sc)
+        `when`(server.getScenario("maintenance", pack)).thenReturn(sc)
+        `when`(server.updateScenario("maintenance", sc)).thenReturn(sc)
+        `when`(server.listActiveScenarios()).thenReturn(active)
+
+        assertEquals(listOf(sc), server.listScenariosSuspending())
+        assertEquals(sc, server.getScenarioSuspending("maintenance"))
+        assertEquals(sc, server.getScenarioSuspending("maintenance", pack))
+        assertEquals(sc, server.updateScenarioSuspending("maintenance", sc))
+        server.deleteScenarioSuspending("maintenance")
+        assertEquals(active, server.listActiveScenariosSuspending())
+        server.activateScenarioSuspending("maintenance", pack)
+        server.deactivateScenarioSuspending("maintenance", pack)
+
+        verify(server).listScenarios()
+        verify(server).getScenario("maintenance")
+        verify(server).getScenario("maintenance", pack)
+        verify(server).updateScenario("maintenance", sc)
+        verify(server).deleteScenario("maintenance")
+        verify(server).listActiveScenarios()
+        verify(server).activateScenario("maintenance", pack)
+        verify(server).deactivateScenario("maintenance", pack)
+    }
+
+    @Test
+    fun `mock wrappers delegate and return the results`() = runTest {
+        val server = mockitoMock(MocklyServer::class.java)
+        val m = mock("get-user") {
+            request("GET", "/users/1")
+            response(200)
+        }
+        val patch = MockResponsePatch.builder().status(503).build()
+        `when`(server.listMocks()).thenReturn(listOf(m))
+        `when`(server.updateMock("get-user", m)).thenReturn(m)
+        `when`(server.patchMock("get-user", patch)).thenReturn(m)
+
+        assertEquals(listOf(m), server.listMocksSuspending())
+        assertEquals(m, server.updateMockSuspending("get-user", m))
+        assertEquals(m, server.patchMockSuspending("get-user", patch))
+        server.deleteMockSuspending("get-user")
+
+        verify(server).listMocks()
+        verify(server).updateMock("get-user", m)
+        verify(server).patchMock("get-user", patch)
+        verify(server).deleteMock("get-user")
+    }
+
+    @Test
+    fun `state wrappers delegate, with and without a pack`() = runTest {
+        val server = mockitoMock(MocklyServer::class.java)
+        val state = mapOf("k" to "v")
+        `when`(server.getState()).thenReturn(state)
+        `when`(server.getState(pack)).thenReturn(state)
+        `when`(server.setState(state)).thenReturn(state)
+        `when`(server.setState(state, pack)).thenReturn(state)
+
+        assertEquals(state, server.getStateSuspending())
+        assertEquals(state, server.getStateSuspending(pack))
+        assertEquals(state, server.setStateSuspending(state))
+        assertEquals(state, server.setStateSuspending(state, pack))
+        server.deleteStateSuspending("k")
+        server.deleteStateSuspending("k", pack)
+
+        verify(server).getState()
+        verify(server).getState(pack)
+        verify(server).setState(state)
+        verify(server).setState(state, pack)
+        verify(server).deleteState("k")
+        verify(server).deleteState("k", pack)
+    }
+
+    @Test
+    fun `log and call wrappers delegate, with and without a pack`() = runTest {
+        val server = mockitoMock(MocklyServer::class.java)
+        val summary = CallSummary("m1", 0, emptyList())
+        `when`(server.getLogs()).thenReturn(emptyList())
+        `when`(server.getLogs("m1")).thenReturn(emptyList())
+        `when`(server.getLogs("m1", pack)).thenReturn(emptyList())
+        `when`(server.getLogsCount()).thenReturn(3)
+        `when`(server.getLogsCount("m1")).thenReturn(2)
+        `when`(server.getLogsCount("m1", pack)).thenReturn(1)
+        `when`(server.getCalls("m1")).thenReturn(summary)
+        `when`(server.getCalls("m1", pack)).thenReturn(summary)
+
+        assertEquals(emptyList(), server.getLogsSuspending())
+        assertEquals(emptyList(), server.getLogsSuspending("m1"))
+        assertEquals(emptyList(), server.getLogsSuspending("m1", pack))
+        assertEquals(3, server.getLogsCountSuspending())
+        assertEquals(2, server.getLogsCountSuspending("m1"))
+        assertEquals(1, server.getLogsCountSuspending("m1", pack))
+        server.clearLogsSuspending()
+        assertEquals(summary, server.getCallsSuspending("m1"))
+        assertEquals(summary, server.getCallsSuspending("m1", pack))
+        server.clearCallsSuspending("m1")
+        server.clearCallsSuspending("m1", pack)
+        server.clearAllCallsSuspending()
+        server.stopSuspending()
+
+        verify(server).getLogs()
+        verify(server).getLogs("m1")
+        verify(server).getLogs("m1", pack)
+        verify(server).getLogsCount()
+        verify(server).getLogsCount("m1")
+        verify(server).getLogsCount("m1", pack)
+        verify(server).clearLogs()
+        verify(server).getCalls("m1")
+        verify(server).getCalls("m1", pack)
+        verify(server).clearCalls("m1")
+        verify(server).clearCalls("m1", pack)
+        verify(server).clearAllCalls()
+        verify(server).stop()
     }
 }

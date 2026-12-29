@@ -9,3 +9,22 @@ metadata:
 data:
   registry.yaml: |
     {{- include "mockly-registry.config" . | nindent 4 }}
+{{- if .Values.registry.tokensFile.enabled }}
+---
+# The tokens (registry.tokensFile.enabled). The server reloads them when this
+# changes, so it is not part of checksum/config and a token rotation doesn't
+# restart the pod. Like registry.yaml it holds only hashes and variable names.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mockly-registry.fullname" . }}-tokens
+  labels:
+    {{- include "mockly-registry.labels" . | nindent 4 }}
+  annotations:
+    # Stakater Reloader (deploymentAnnotations reloader.stakater.com/auto)
+    # would otherwise restart the pod for what the server reloads itself.
+    reloader.stakater.com/ignore: "true"
+data:
+  tokens.yaml: |
+    {{- include "mockly-registry.tokens" . | nindent 4 }}
+{{- end }}

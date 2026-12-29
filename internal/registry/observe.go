@@ -78,6 +78,8 @@ type metrics struct {
 	throttled    *prometheus.CounterVec
 	connRejected prometheus.Counter
 	uploads      prometheus.Gauge
+	reloads      *prometheus.CounterVec
+	lastReload   prometheus.Gauge
 }
 
 func newMetrics() *metrics {
@@ -120,8 +122,19 @@ func newMetrics() *metrics {
 			Name: "mockly_registry_uploads_in_flight",
 			Help: "Publishes holding an upload slot (being received or stored).",
 		}),
+		reloads: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mockly_registry_config_reloads_total",
+			Help: "Reloads of the tokens (on SIGHUP, or a change of the config file or tokens_file), by outcome (success; error: the configuration could not be used and the tokens in force were kept).",
+		}, []string{"outcome"}),
+		lastReload: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mockly_registry_config_last_reload_success_timestamp_seconds",
+			Help: "When the tokens were last loaded successfully (at startup or by a reload), as a Unix time.",
+		}),
 	}
-	m.registry.MustRegister(m.requests, m.duration, m.publishes, m.pulls, m.lookups, m.aborted, m.throttled, m.connRejected, m.uploads)
+	m.reloads.WithLabelValues(reloadSuccess)
+	m.reloads.WithLabelValues(reloadError)
+	m.registry.MustRegister(m.requests, m.duration, m.publishes, m.pulls, m.lookups, m.aborted, m.throttled, m.connRejected, m.uploads,
+		m.reloads, m.lastReload)
 	return m
 }
 
@@ -135,6 +148,7 @@ func boolGauge(ok bool) float64 {
 // watchServer exports what is read from the Server on scrape: the state of
 // its storage (looked at most once per readyCacheFor) and what it holds.
 func (m *metrics) watchServer(s *Server) {
+	m.registry.MustRegister(newTokenExpiryCollector(s))
 	gauge := func(name, help string, value func() float64) {
 		m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help}, value))
 	}
@@ -366,8 +380,8 @@ func (s *Server) instrument(mux *http.ServeMux) http.Handler {
 		// Nothing served here is meant to be interpreted by a browser as
 		// anything but what its Content-Type says.
 		sw.Header().Set("X-Content-Type-Options", "nosniff")
-		tok := s.authenticate(r)
-		r = r.WithContext(context.WithValue(r.Context(), tokenKey{}, tok))
+		auth := s.authenticate(r)
+		r = r.WithContext(context.WithValue(r.Context(), tokenKey{}, auth))
 
 		route := "unmatched"
 		if len(r.RequestURI) > maxRequestTarget {
@@ -428,9 +442,11 @@ func (s *Server) instrument(mux *http.ServeMux) http.Handler {
 			slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),
 			slog.String("remote", s.remoteAddr(r)),
 		}
-		if tok != nil {
+		if auth.tok != nil {
 			// The token's configured name — never the token.
-			attrs = append(attrs, slog.String("token", tok.name))
+			attrs = append(attrs, slog.String("token", auth.tok.name))
+		} else if auth.expired != nil {
+			attrs = append(attrs, slog.String("token", auth.expired.name), slog.Bool("token_expired", true))
 		}
 		if sw.abort != "" {
 			attrs = append(attrs, slog.String("aborted", sw.abort))

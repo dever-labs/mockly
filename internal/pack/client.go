@@ -585,6 +585,15 @@ func (e *publishConflictError) Is(target error) bool { return target == ErrVersi
 type Identity struct {
 	Name    string   `json:"name"`
 	Publish []string `json:"publish,omitempty"`
+	// Read is, on a private registry, the namespaces the token may read
+	// besides those it may publish to; nil means every namespace and an
+	// empty list only those it may publish to.
+	Read []string `json:"read,omitzero"`
+	// Expires is when the token stops being accepted; nil means never.
+	Expires *time.Time `json:"expires,omitempty"`
+	// Admin reports that the token may use the registry's administrative
+	// operations.
+	Admin bool `json:"admin,omitempty"`
 }
 
 // ErrNoWhoAmI means the registry has no /v1/auth/whoami endpoint (e.g. a

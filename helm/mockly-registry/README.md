@@ -311,7 +311,8 @@ lock when it starts.
 | `registry.port` | `5000` | API port (`listen`); container port `http`. |
 | `registry.metricsPort` | `9090` | Metrics port (`metrics_listen`); container port `metrics`, not on the Service. |
 | `registry.private` | `false` | `true`: reads and search need a token too. |
-| `registry.tokens` | `[]` | Accepted tokens: `name`, one of `sha256` / `env`, optional `publish` (namespace globs). |
+| `registry.tokens` | `[]` | Accepted tokens: `name`, one of `sha256` / `env`, optional `publish` (namespace globs), `read` (namespace globs a token may read on a private registry; omitted: all), `expires` (RFC 3339) and `admin`. |
+| `registry.tokensFile.enabled` | `false` | Render the tokens into their own ConfigMap (`<release>-tokens`), mounted as a directory and read through `tokens_file`. It is not part of `checksum/config`: changing tokens doesn't restart the pod, the server reloads them (allow ~60-90s for the kubelet to update the mount, plus up to 30s). `env` tokens' secrets still need a restart. |
 | `registry.upstream.url` | `""` | Upstream registry to mirror. Empty: not a mirror. |
 | `registry.upstream.tokenEnv` | `""` | Environment variable with a token for the upstream. |
 | `registry.upstream.namespaces` | `[]` | Namespaces fetched from the upstream. Empty: all. |

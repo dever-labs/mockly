@@ -36,6 +36,8 @@ spec:
         {{- end }}
       annotations:
         # A config change rolls the pod: the server reads registry.yaml at start.
+        # With registry.tokensFile.enabled the tokens are not in it: the server
+        # reloads them from their own ConfigMap, without a restart.
         checksum/config: {{ include "mockly-registry.config" . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -143,6 +145,13 @@ spec:
             - name: config
               mountPath: {{ include "mockly-registry.configDir" . }}
               readOnly: true
+            {{- if .Values.registry.tokensFile.enabled }}
+            # A directory mount (no subPath): the kubelet swaps in the updated
+            # ConfigMap, and the server picks it up within its 30s poll.
+            - name: tokens
+              mountPath: {{ include "mockly-registry.tokensDir" . }}
+              readOnly: true
+            {{- end }}
             - name: data
               mountPath: {{ .Values.persistence.mountPath }}
             - name: tmp
@@ -154,6 +163,11 @@ spec:
         - name: config
           configMap:
             name: {{ include "mockly-registry.fullname" . }}
+        {{- if .Values.registry.tokensFile.enabled }}
+        - name: tokens
+          configMap:
+            name: {{ include "mockly-registry.fullname" . }}-tokens
+        {{- end }}
         - name: data
           {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:

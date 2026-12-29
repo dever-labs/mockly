@@ -653,3 +653,22 @@ func TestAuthPortsAreCanonical(t *testing.T) {
 		t.Fatal("the session is still stored")
 	}
 }
+
+func TestExpiryText(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	for at, want := range map[time.Time]string{
+		now.Add(-time.Hour):          "expired 2026-12-31T23:00:00Z",
+		now.Add(90 * time.Minute):    "expires 2027-01-01T01:30:00Z (in 1h30m0s)",
+		now.Add(10 * 24 * time.Hour): "expires 2027-01-11T00:00:00Z (in 10 days)",
+	} {
+		if got := expiryText(at, now); got != want {
+			t.Errorf("expiryText(%s) = %q, want %q", at, got, want)
+		}
+	}
+	var b strings.Builder
+	at := now.Add(48 * time.Hour)
+	printIdentityScopes(&b, &pack.Identity{Name: "x", Publish: []string{"a"}, Read: []string{}, Admin: true, Expires: &at}, now)
+	if got := b.String(); got != "  may read: a\n  admin: yes\n  expires 2027-01-03T00:00:00Z (in 2 days)\n" {
+		t.Errorf("printIdentityScopes: %q", got)
+	}
+}

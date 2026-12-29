@@ -209,43 +209,6 @@ Examples:
 	}
 }
 
-func cacheCmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "cache",
-		Short: "Manage the local pack cache",
-	}
-	cmd.AddCommand(&cobra.Command{
-		Use:   "clean",
-		Short: "Remove all downloaded packs and locally built pack tarballs",
-		Long: `Remove the local pack cache: every downloaded pack (its verified tarball
-and the files extracted from it), every tarball built by "mockly pack" into
-the local build store, and the cache's lock files.
-
-Packs are downloaded again, and verified against mockly.lock, the next time
-they are needed. Don't run it while another mockly is fetching packs.
-
-The private copies a running "mockly start --frozen-lockfile" loaded its
-packs from (the cache's snapshots directory) are left alone; they are removed
-when that mockly exits.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			// The lock files go last: they guard the entries removed before.
-			for _, root := range []func() (string, error){pack.PacksRoot, pack.BuildsRoot, pack.LocksRoot} {
-				dir, err := root()
-				if err != nil {
-					return err
-				}
-				if err := os.RemoveAll(dir); err != nil {
-					return fmt.Errorf("removing %s: %w", dir, err)
-				}
-				fmt.Printf("Removed %s\n", dir)
-			}
-			return nil
-		},
-	})
-	return cmd
-}
-
 // packProject is the pack-related state of one mockly.yaml: its config, its
 // declared packs, and its mockly.lock.
 type packProject struct {

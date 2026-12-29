@@ -19,7 +19,7 @@ mockly pack        <source-dir> -t <ref> [-o <file>] [--dry-run]
 mockly publish     <ref> | <file.tar.gz> -t <ref> | <source-dir> -t <ref>
 mockly fetch       [<ref> ...] [--save] [--offline]
 mockly update      [<ref> ...]
-mockly cache       clean
+mockly cache       list [--json] | verify [--remove] | clean [<ref> ...]
 mockly search      [<query> ...] [--registry <host>] [--limit <n>] [--offset <n>] [--json]
 mockly info        <[host/]namespace/name[:tag]> [--json]
 mockly auth        login <host> (--token-stdin | --token <t> | --credential-helper <path>) | logout <host> | status [--offline]
@@ -185,10 +185,16 @@ mockly update
 mockly update payments-team/payments-api
 ```
 
-### `mockly cache clean`
+### `mockly cache`
 
-Remove all downloaded packs and locally built pack tarballs. `clean` is the
-only `mockly cache` subcommand. [More](../packs/using-packs.md#the-cache).
+[More](../packs/using-packs.md#the-cache).
+
+| Subcommand | Description |
+|---|---|
+| `list [--json]` | List the downloaded packs: name, version, tarball digest and size on disk. |
+| `verify [--remove]` | Re-hash every cached tarball and check the extracted files against it. Corrupt entries are reported (exit non-zero), or removed with `--remove`. |
+| `clean` | Remove all downloaded packs, locally built pack tarballs and the cache's lock files. |
+| `clean <ref> ...` | Remove only the cached versions (and build-store tarballs) of those packs that each ref's tag matches: every version without a tag, one for an exact tag, the versions in a `^`/`~` range. |
 
 ### `mockly search [<query> ...]`
 

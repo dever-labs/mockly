@@ -402,7 +402,50 @@ model as Go's module cache); [`--frozen-lockfile`](#-frozen-lockfile) re-checks
 it. Treat the directory as read-only. Packs are downloaded straight to disk,
 never held in memory.
 
-`mockly cache` has one subcommand:
+### `mockly cache list`
+
+```sh
+mockly cache list
+```
+
+```
+PACK                        VERSION  DIGEST                                                                   SIZE
+payments-team/payments-api  1.1.0    sha256-73080a2a70fd1fb49c2efc2d9a7f7a66fa8cfd41e7f84969cd74bb31f63902c0  14.2 KiB
+payments-team/payments-api  1.0.0    sha256-97311d9c10304614de86338af127bee056e48662afe5c6d1c7382e3cd0ae2718  13.9 KiB
+
+2 pack(s), 28.1 KiB
+```
+
+One line per downloaded pack: name and version (from the pack's bundled
+manifest), the tarball digest it is stored under — the `integrity`
+`mockly.lock` pins — and its size on disk, tarball and extracted files
+together. Packs are listed by `namespace/name`, without a host: the cache is
+keyed by digest and shared by every registry. An entry that can't be used
+(damaged, or written by an earlier Mockly) is listed as `(unusable entry)`;
+it is downloaded again when needed. `--json` prints the list as JSON.
+
+### `mockly cache verify`
+
+```sh
+mockly cache verify
+mockly cache verify --remove
+```
+
+Checks every cached pack the way [`--frozen-lockfile`](#-frozen-lockfile)
+checks the packs it uses: the kept tarball must still have its digest, and
+the extracted files must be exactly its content. Corrupt entries are listed
+and the command exits non-zero:
+
+```
+corrupt  payments-team/payments-api:1.0.0 (sha256-97311d9c…): cached files: "fixtures/payment.json" does not match the tarball
+Error: 1 of 2 cached pack(s) are corrupt; run `mockly cache verify --remove` to remove them
+```
+
+With `--remove` they are deleted instead and the command succeeds; each is
+downloaded again, and verified against `mockly.lock`, the next time it is
+needed.
+
+### `mockly cache clean`
 
 ```sh
 mockly cache clean
@@ -417,8 +460,25 @@ Removed /home/dev/.cache/mockly/locks
 It removes downloaded packs, locally built tarballs and the cache's lock
 files. It leaves `snapshots/` alone: those copies belong to running
 `mockly start --frozen-lockfile` processes and go when they exit. Don't run it
-while another `mockly` is fetching packs. There is no command to list, verify
-or selectively prune the cache.
+while another `mockly` is fetching packs.
+
+With references, only those packs are removed:
+
+```sh
+mockly cache clean payments-team/payments-api                 # every cached version
+mockly cache clean payments-team/payments-api:^1.0.0          # the versions in the range
+```
+
+```
+Removed payments-team/payments-api 1.0.0 (sha256-97311d9c…, 13.9 KiB)
+Removed build localhost:5055/payments-team/payments-api:1.0.0 (/home/dev/.cache/mockly/builds/localhost:5055/payments-team/payments-api/1.0.0/pack.tar.gz)
+Removed 2 item(s); they are downloaded (or built) again when needed.
+```
+
+A reference without a tag matches every version, an exact tag that version,
+and a `^`/`~` range the versions in it. Downloaded packs are matched by
+`namespace/name` (the cache doesn't record the registry), and tarballs in the
+local build store by the full reference, host included.
 
 ## How packs merge into `mockly start`
 

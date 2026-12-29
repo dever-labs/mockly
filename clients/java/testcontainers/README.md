@@ -120,6 +120,12 @@ MocklyContainer mockly = new MocklyContainer()
 | `getApiLogs()` / `getLogs(String matchedId)` / `getLogsCount(...)` / `clearLogs()` | Read and clear parsed request logs. |
 | `getCalls(...)` / `clearCalls(...)` / `clearAllCalls()` / `waitForCalls(...)` | Inspect and await per-mock call history. |
 
+`getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState` and `deleteState` have overloads taking a trailing `String pack`: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`, to address that pack's mock or scenario — or, for the state methods, that pack's own state namespace. A `null` pack means the local config's.
+
+```java
+mockly.activateScenario("payments-down", "registry.example.com/acme/payments");
+```
+
 ## Model types
 
 Use the `mockly-driver` model classes from `io.mockly.driver.model` (available transitively):

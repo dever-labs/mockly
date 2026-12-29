@@ -4,6 +4,7 @@ import { getWSMocks, createWSMock, updateWSMock, deleteWSMock } from '../api/cli
 import type { WebSocketMock } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { ErrorText } from '../components/ErrorText'
 import { PackBadge } from '../components/PackBadge'
 
 const emptyMock = (): Omit<WebSocketMock, 'id'> => ({
@@ -14,7 +15,7 @@ const emptyMock = (): Omit<WebSocketMock, 'id'> => ({
 
 export function WebSocketPage() {
   const qc = useQueryClient()
-  const { data: mocks = [], isLoading } = useQuery({ queryKey: ['mocks-ws'], queryFn: getWSMocks })
+  const { data: mocks = [], isLoading, error: loadError } = useQuery({ queryKey: ['mocks-ws'], queryFn: getWSMocks })
   const [editing, setEditing] = useState<WebSocketMock | null>(null)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState<Omit<WebSocketMock, 'id'>>(emptyMock())
@@ -38,6 +39,7 @@ export function WebSocketPage() {
       actions={<Button size="sm" onClick={() => { setAdding(true); setDraft(emptyMock()) }}>+ Add Mock</Button>}
     >
       {isLoading && <p className="text-zinc-500 text-sm">Loading...</p>}
+      <ErrorText errors={[loadError, create.error, update.error, remove.error]} />
 
       {(adding || editing) && (
         <MockForm

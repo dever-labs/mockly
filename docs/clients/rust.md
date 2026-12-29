@@ -212,6 +212,17 @@ let logs = server.get_logs_in_pack(pack, Some("get-orders"))?; // logs[0].matche
 
 `mockly-testcontainers` has the same `*_in_pack` methods; `None` means the local mock.
 
+#### Scenarios and state from a pack
+
+`get_scenario_in_pack`, `activate_scenario_in_pack` and `deactivate_scenario_in_pack` address a pack's scenario — read-only, but it can be activated and deactivated — and `get_state_in_pack`, `set_state_in_pack` and `delete_state_in_pack` that pack's own state namespace (it shares nothing with the local state or another pack's), in both crates:
+
+```rust
+server.activate_scenario_in_pack(pack, "payments-down")?;
+server.set_state_in_pack(pack, &HashMap::from([("balance".to_string(), "0".to_string())]))?;
+let state = server.get_state_in_pack(pack)?;
+server.deactivate_scenario_in_pack(pack, "payments-down")?;
+```
+
 ### Logs
 
 ```rust

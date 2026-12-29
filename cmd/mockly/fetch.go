@@ -23,16 +23,18 @@ func fetchCmd() *cobra.Command {
 
 With no arguments, fetches every pack declared in mockly.yaml's packs: list,
 using the same resolve + conflict pre-check + verify logic "mockly start" runs.
-Packs already pinned in mockly.lock are not re-resolved. Useful as a separate
-build step with network access ahead of a network-less runtime.
+Packs already pinned in mockly.lock are not re-resolved. Lock entries of
+packs that packs: no longer declares are dropped, so mockly.lock pins exactly
+what is declared. Useful as a separate build step with network access ahead
+of a network-less runtime.
 
-With explicit refs, fetches just those packs and records them in mockly.lock
-without touching mockly.yaml ("try before you commit to it"). A ref for a pack
-that mockly.yaml already declares is only cached: the project stays pinned to
-what it declares. Pass --save to also add the refs to mockly.yaml's packs:
-list (replacing the entry for the same pack); they are then checked for
-port/path conflicts against the local config and the other declared packs
-first.
+With explicit refs, fetches just those packs into the cache without touching
+mockly.yaml or mockly.lock ("try before you commit to it"); a ref for a pack
+that mockly.yaml already declares leaves the project pinned to what it
+declares. Pass --save to also add the refs to mockly.yaml's packs: list
+(replacing the entry for the same pack) and pin them in mockly.lock; they are
+then checked for port/path conflicts against the local config and the other
+declared packs first.
 
 "mockly start" fetches whatever is missing on its own, so this is never a
 required step.
@@ -53,14 +55,14 @@ Examples:
 
 			if len(args) == 0 && len(proj.specs) == 0 {
 				fmt.Printf("No packs declared in %s.\n", proj.configPath)
-				return nil
+				return proj.pruneUndeclared()
 			}
 			if err := proj.loadLock(); err != nil {
 				return err
 			}
 
 			if len(args) == 0 {
-				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: localFootprint(proj.cfg)})
+				installed, err := proj.install(cmd.Context(), proj.specs, pack.InstallOptions{Local: localFootprint(proj.cfg), Prune: true})
 				if err != nil {
 					return err
 				}
@@ -77,31 +79,26 @@ Examples:
 			}
 
 			// Ad-hoc packs aren't merged into this config, so there is
-			// nothing to conflict-check them against. And "try before you
-			// commit to it" must not re-pin a pack the project already
-			// declares: its lock entry belongs to the ref in mockly.yaml, so
-			// such a pack is only cached. Undeclared packs are recorded in
-			// mockly.lock as untracked extras, which nothing else reads.
+			// nothing to conflict-check them against, and they are only
+			// cached: mockly.lock pins what mockly.yaml declares, and "try
+			// before you commit to it" must neither re-pin a declared pack
+			// (its entry belongs to the ref in mockly.yaml) nor record an
+			// undeclared one (nothing would ever read the entry).
 			opts := pack.InstallOptions{SkipConflictCheck: true, NoLockUpdate: map[string]bool{}}
 			for _, s := range adhoc {
-				if key := s.Ref.RepositoryRef(); proj.declares(key) {
-					opts.NoLockUpdate[key] = true
-				}
+				opts.NoLockUpdate[s.Ref.RepositoryRef()] = true
 			}
-			var installed []pack.Installed
-			if len(opts.NoLockUpdate) == len(adhoc) {
-				// Nothing to record: don't rewrite (or create) mockly.lock.
-				installed, _, err = proj.resolve(cmd.Context(), adhoc, opts)
-			} else {
-				installed, err = proj.install(cmd.Context(), adhoc, opts)
-			}
+			installed, _, err := proj.resolve(cmd.Context(), adhoc, opts)
 			if err != nil {
 				return err
 			}
 			printInstalled(installed)
 			for _, in := range installed {
-				if opts.NoLockUpdate[in.Entry.Ref] {
+				if proj.declares(in.Entry.Ref) {
 					fmt.Printf("  %s is declared in %s: cached only, %s is unchanged (pass --save to switch to this ref)\n",
+						in.Entry.Ref, proj.configPath, pack.LockFileName)
+				} else {
+					fmt.Printf("  %s is not declared in %s: cached only, not pinned in %s (pass --save to add it)\n",
 						in.Entry.Ref, proj.configPath, pack.LockFileName)
 				}
 			}
@@ -121,7 +118,8 @@ that still satisfies each tag/range, fetch and verify them, and rewrite their
 mockly.lock entries.
 
 This is the only command that moves a locked pack to a newer version —
-"mockly start" and "mockly fetch" always reuse what mockly.lock pins.
+"mockly start" and "mockly fetch" always reuse what mockly.lock pins. Lock
+entries of packs that packs: no longer declares are dropped.
 
 With refs, only those packs are updated (they must be declared in packs:);
 the rest stay pinned.
@@ -166,6 +164,7 @@ Examples:
 				Mode:   pack.ModeUpdate,
 				Update: only,
 				Local:  localFootprint(proj.cfg),
+				Prune:  true,
 			})
 			if err != nil {
 				return err
@@ -292,6 +291,22 @@ func (p *packProject) loadLock() error {
 	return nil
 }
 
+// pruneUndeclared empties the lock of a project that declares no packs (any
+// more): `mockly fetch` with nothing declared. A missing, empty or unreadable
+// mockly.lock is left alone — with nothing declared, there is nothing it
+// could break.
+func (p *packProject) pruneUndeclared() error {
+	lock, err := pack.LoadLock(p.lockPath)
+	if err != nil || lock == nil || len(lock.Packs) == 0 {
+		return nil //nolint:nilerr // see above
+	}
+	for _, e := range lock.Packs {
+		fmt.Fprintf(os.Stderr, "note: %s: dropped %s (%s), which %s does not declare\n", pack.LockFileName, e.Ref, e.ResolvedTag, p.configPath)
+	}
+	lock.Packs = nil
+	return lock.Save(p.lockPath)
+}
+
 func (p *packProject) declares(repoRef string) bool {
 	for _, s := range p.specs {
 		if s.Ref.RepositoryRef() == repoRef {
@@ -330,7 +345,7 @@ func (p *packProject) fetchAndSave(ctx context.Context, args []string, adhoc []p
 			specs = append(specs, a)
 		}
 	}
-	installed, lock, err := p.resolve(ctx, specs, pack.InstallOptions{Local: localFootprint(p.cfg)})
+	installed, lock, err := p.resolve(ctx, specs, pack.InstallOptions{Local: localFootprint(p.cfg), Prune: true})
 	if err != nil {
 		return err
 	}

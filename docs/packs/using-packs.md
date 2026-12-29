@@ -197,6 +197,14 @@ With no packs declared it prints `No packs declared in mockly.yaml.` and exits 0
 When an existing `mockly.lock` changes, each change is printed to stderr, for
 example `note: mockly.lock: pinned localhost:5055/acme-test/hooks at 1.0.0`.
 
+Lock entries of packs that `packs:` no longer declares — a pack you removed
+from `mockly.yaml`, or an entry an earlier Mockly recorded for an ad-hoc
+`mockly fetch <ref>` — are dropped, so `mockly.lock` pins exactly what is
+declared: `note: mockly.lock: dropped localhost:5055/acme-test/old (1.0.0),
+which mockly.yaml does not declare`. `mockly update` and `mockly fetch <ref>
+--save` do the same; `mockly start` leaves such entries alone (it never
+writes the lock just to tidy it).
+
 Like every command, it reads `./mockly.yaml` unless `-c/--config` says
 otherwise.
 
@@ -206,17 +214,26 @@ otherwise.
 mockly fetch mockly-registry.acme.internal/payments-team/payments-api:2.3.0
 ```
 
-Downloads and verifies that pack and records it in `mockly.lock`, **without**
-touching `mockly.yaml` — a way to look at a pack before depending on it. Such
-packs are not merged into your config, so they are not conflict-checked.
-
-If the reference names a pack that `mockly.yaml` already declares, it is only
-cached; the project stays pinned to what it declares:
+Downloads and verifies that pack into the cache **without** touching
+`mockly.yaml` or `mockly.lock` — a way to look at a pack before depending on
+it. Such packs are not merged into your config, so they are not
+conflict-checked. To pin it, add it to the project with [`--save`](#add-a-pack-to-the-project-save).
 
 ```
   localhost:5055/payments-team/payments-api 1.0.0 → 1.0.0  sha256-97311d9c10304614de86338af127bee056e48662afe5c6d1c7382e3cd0ae2718
+  localhost:5055/payments-team/payments-api is not declared in mockly.yaml: cached only, not pinned in mockly.lock (pass --save to add it)
+```
+
+If the reference names a pack that `mockly.yaml` already declares, the project
+stays pinned to what it declares:
+
+```
   localhost:5055/payments-team/payments-api is declared in mockly.yaml: cached only, mockly.lock is unchanged (pass --save to switch to this ref)
 ```
+
+Earlier versions recorded an undeclared pack in `mockly.lock` as an
+"untracked extra". Nothing ever read those entries; the next `mockly fetch`
+or `mockly update` drops them.
 
 ### Add a pack to the project: `--save`
 
@@ -297,8 +314,10 @@ How the lock is used:
   resolved and its entry (re)written.
 - Everything downloaded is verified against the lock: the manifest against
   `manifest_integrity`, the tarball against `integrity`.
-- Entries for packs that `mockly.yaml` does not declare (left by an ad-hoc
-  `mockly fetch <ref>`) are ignored.
+- Entries for packs that `mockly.yaml` does not declare (a pack removed from
+  `packs:`, or an ad-hoc `mockly fetch <ref>` by an earlier Mockly) are
+  ignored by `mockly start`, reported by `--frozen-lockfile`, and dropped by
+  `mockly fetch` and `mockly update`.
 - The file is only rewritten when something changed, so `mockly start` works
   from a read-only directory once the lock is up to date. It is written
   atomically, so a crash leaves the previous lock.
@@ -779,8 +798,16 @@ What it does **not** do:
   and `integrity`). A cold CI runner needs network access and, for a private
   registry, a token. Pre-warm the cache (`mockly fetch`, or a restored CI
   cache) if the run must not touch the network.
-- **It does not notice extra lock entries.** Entries for packs that are no
-  longer declared are ignored, not reported.
+- **It does not fail on extra lock entries.** An entry for a pack that
+  `packs:` does not declare is reported as a warning and otherwise ignored:
+
+    ```
+    note: warning: mockly.lock pins localhost:5055/acme-test/old, which mockly.yaml does not declare; it is ignored — run `mockly fetch` to drop it from mockly.lock
+    ```
+
+  It is not an error because earlier versions of `mockly fetch <ref>` wrote
+  such entries, and a lock committed with one must keep passing. Run
+  `mockly fetch` once and commit the result to clear the warning.
 - **It does not look at `allow:`**, which the lock does not record.
 - It does nothing at all for a config with no `packs:`.
 

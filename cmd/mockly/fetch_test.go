@@ -375,14 +375,84 @@ func TestAdHocFetchDoesNotRepinDeclaredPack(t *testing.T) {
 		t.Fatalf("after a plain fetch: %+v, want %+v", got, pinned)
 	}
 
-	// An undeclared pack is recorded as an untracked extra (and, sharing
-	// team/api's port and path, was not conflict-checked against it).
+	// An undeclared pack is only cached, not recorded in mockly.lock (and,
+	// sharing team/api's port and path, was not conflict-checked against it).
+	lock := readFile(t, f.lockPath)
 	f.mustRun(fetchCmd, f.host+"/team/other:1.0.0")
-	if e := f.locked("team/other"); e == nil || e.ResolvedTag != "1.0.0" {
-		t.Fatalf("ad-hoc fetch of an undeclared pack: lock entry = %+v", e)
+	if e := f.locked("team/other"); e != nil {
+		t.Fatalf("ad-hoc fetch of an undeclared pack pinned it: %+v", e)
+	}
+	if n := cachedPacks(t); n != 3 {
+		t.Fatalf("cache holds %d packs, want team/other cached too", n)
+	}
+	if got := readFile(t, f.lockPath); got != lock {
+		t.Fatalf("fetch without --save changed mockly.lock:\n%s", got)
 	}
 	if got := readFile(t, f.cfgPath); got != config {
 		t.Fatalf("fetch without --save changed mockly.yaml:\n%s", got)
+	}
+}
+
+// TestAdHocFetchOfUndeclaredPackDoesNotCreateLock: trying a pack out leaves
+// no mockly.lock behind in a project that has none.
+func TestAdHocFetchOfUndeclaredPackDoesNotCreateLock(t *testing.T) {
+	f := newPackFixture(t, "protocols:\n  http:\n    enabled: true\n    port: 9999\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.mustRun(fetchCmd, f.host+"/team/api:^1.0.0")
+	if _, err := os.Stat(f.lockPath); !os.IsNotExist(err) {
+		t.Fatalf("mockly.lock was created for an ad-hoc fetch (stat err = %v)", err)
+	}
+	if n := cachedPacks(t); n != 1 {
+		t.Fatalf("cache holds %d packs, want 1", n)
+	}
+}
+
+// TestFetchAndUpdateDropUndeclaredLockEntries: a pack removed from packs:
+// (or an extra an earlier version recorded) loses its lock entry on the next
+// fetch or update, and only then — start leaves the lock alone.
+func TestFetchAndUpdateDropUndeclaredLockEntries(t *testing.T) {
+	f := newPackFixture(t, "packs:\n  - ref: HOST/team/api:^1.0.0\n  - ref: HOST/team/old:1.0.0\n")
+	f.publish("team/api:1.0.0", "/x")
+	f.publish("team/old:1.0.0", "/y")
+	f.mustRun(fetchCmd)
+	if f.locked("team/old") == nil {
+		t.Fatal("setup: team/old not pinned")
+	}
+	keep := *f.locked("team/api")
+
+	writeTestFile(t, f.cfgPath, "packs:\n  - ref: "+f.host+"/team/api:^1.0.0\n")
+	_, stderr := captureOutput(t, func() { f.mustRun(fetchCmd) })
+	if e := f.locked("team/old"); e != nil {
+		t.Fatalf("fetch kept the entry of a pack no longer declared: %+v", e)
+	}
+	if got := *f.locked("team/api"); got != keep {
+		t.Fatalf("fetch changed the declared pack's entry: %+v, want %+v", got, keep)
+	}
+	if !strings.Contains(stderr, "dropped "+f.host+"/team/old") {
+		t.Fatalf("the dropped entry was not reported:\n%s", stderr)
+	}
+
+	// An extra written by an earlier version: update drops it too.
+	lock, err := pack.LoadLock(f.lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := keep
+	extra.Ref = f.host + "/team/extra"
+	lock.Upsert(extra)
+	if err := lock.Save(f.lockPath); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun(updateCmd)
+	if e := f.locked("team/extra"); e != nil {
+		t.Fatalf("update kept an undeclared entry: %+v", e)
+	}
+
+	// With nothing declared any more, fetch empties the lock.
+	writeTestFile(t, f.cfgPath, "protocols: {}\n")
+	f.mustRun(fetchCmd)
+	if e := f.locked("team/api"); e != nil {
+		t.Fatalf("fetch with no packs declared kept %+v", e)
 	}
 }
 
@@ -640,9 +710,10 @@ func TestEmptyLockWithoutDeclaredPacksIsNoLock(t *testing.T) {
 	if got := readFile(t, f.lockPath); got != "" {
 		t.Fatalf("`mockly fetch` with nothing declared wrote the lock: %q", got)
 	}
+	// An ad-hoc fetch only caches the pack: the empty lock stays as it is.
 	f.mustRun(fetchCmd, f.host+"/team/api:1.0.0")
-	if e := f.locked("team/api"); e == nil || e.ResolvedTag != "1.0.0" {
-		t.Fatalf("lock entry = %+v", e)
+	if got := readFile(t, f.lockPath); got != "" {
+		t.Fatalf("an ad-hoc fetch wrote the lock: %q", got)
 	}
 	// A lock that is damaged rather than empty is an error even then.
 	writeTestFile(t, f.lockPath, "version: 1\npacks: []\n")

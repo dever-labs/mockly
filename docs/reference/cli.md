@@ -154,9 +154,11 @@ is not retried.
 
 ### `mockly fetch [<ref> ...]`
 
-Download packs into the local cache and record them in `mockly.lock`, without
-starting any servers. With no arguments: every pack declared in `packs:`.
-[More](../packs/using-packs.md#mockly-fetch).
+Download packs into the local cache without starting any servers. With no
+arguments: every pack declared in `packs:`, pinned in `mockly.lock`; entries
+of packs no longer declared are dropped from the lock. With refs: just those
+packs, cached only (`mockly.lock` is not changed) unless `--save` adds them to
+the project. [More](../packs/using-packs.md#mockly-fetch).
 
 | Flag | Description |
 |---|---|
@@ -171,8 +173,9 @@ mockly fetch acme.internal/payments-team/payments-api:2.3.0 --save
 ### `mockly update [<ref> ...]`
 
 Re-resolve declared packs to the newest version matching each tag or range,
-and rewrite their `mockly.lock` entries. With arguments, only those packs
-(they must be declared in `packs:`). No flags.
+and rewrite their `mockly.lock` entries, dropping entries of packs no longer
+declared. With arguments, only those packs are re-resolved (they must be
+declared in `packs:`). No flags.
 [More](../packs/using-packs.md#mockly-update).
 
 ```sh

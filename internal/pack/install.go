@@ -128,6 +128,13 @@ type InstallOptions struct {
 	// caches those packs — for an ad-hoc `mockly fetch <ref>` of a pack that
 	// mockly.yaml declares, which must not re-pin the project.
 	NoLockUpdate map[string]bool
+	// Prune drops the lock entries of packs that are not among the specs —
+	// packs removed from packs:, and the untracked extras earlier versions
+	// of `mockly fetch <ref>` recorded — so the returned lock pins exactly
+	// what is declared. For `mockly fetch` and `mockly update`, which are
+	// run against the whole packs: list. Ignored in ModeFrozen, which never
+	// changes the lock.
+	Prune bool
 }
 
 // Installed is one pack ready to use: its lock entry and cached contents.
@@ -186,6 +193,13 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 		}
 		if err := lock.CheckDrift(refs); err != nil {
 			return nil, nil, err
+		}
+		// Not an error: earlier versions of mockly recorded every ad-hoc
+		// `mockly fetch <ref>` here, and a committed lock with such an
+		// entry must keep working under --frozen-lockfile.
+		for _, e := range lock.Extras(refs) {
+			in.note("warning: %s pins %s, which mockly.yaml does not declare; it is ignored — run `mockly fetch` to drop it from %s",
+				LockFileName, e.Ref, LockFileName)
 		}
 	}
 
@@ -263,6 +277,24 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 			in.note("%s: %s: %s → %s", LockFileName, o.Entry.Ref, prev.ResolvedTag, o.Entry.ResolvedTag)
 		}
 		lock.Upsert(o.Entry)
+	}
+	if opts.Prune && opts.Mode != ModeFrozen {
+		declared := make([]Reference, len(specs))
+		for i, s := range specs {
+			declared[i] = s.Ref
+		}
+		if extras := lock.Extras(declared); len(extras) > 0 {
+			kept := make([]LockEntry, 0, len(lock.Packs)-len(extras))
+			for _, e := range lock.Packs {
+				if !slices.ContainsFunc(extras, func(x LockEntry) bool { return x.Ref == e.Ref }) {
+					kept = append(kept, e)
+				}
+			}
+			for _, e := range extras {
+				in.note("%s: dropped %s (%s), which mockly.yaml does not declare", LockFileName, e.Ref, e.ResolvedTag)
+			}
+			lock.Packs = kept
+		}
 	}
 	return out, lock, nil
 }

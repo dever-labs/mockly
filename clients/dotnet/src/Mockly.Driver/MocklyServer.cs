@@ -141,13 +141,25 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         => DeleteAsync($"/api/mocks/http/{Uri.EscapeDataString(id)}");
 
     public Task<Dictionary<string, string>> GetStateAsync()
-        => GetAsync<Dictionary<string, string>>("/api/state");
+        => GetStateAsync(pack: null);
+
+    /// <inheritdoc/>
+    public Task<Dictionary<string, string>> GetStateAsync(string? pack)
+        => GetAsync<Dictionary<string, string>>(MocklyPaths.State(pack));
 
     public Task<Dictionary<string, string>> SetStateAsync(Dictionary<string, string> kvMap)
-        => PostAndReadAsync<Dictionary<string, string>>("/api/state", kvMap);
+        => SetStateAsync(kvMap, pack: null);
+
+    /// <inheritdoc/>
+    public Task<Dictionary<string, string>> SetStateAsync(Dictionary<string, string> kvMap, string? pack)
+        => PostAndReadAsync<Dictionary<string, string>>(MocklyPaths.State(pack), kvMap);
 
     public Task DeleteStateAsync(string key)
-        => DeleteAsync($"/api/state/{Uri.EscapeDataString(key)}");
+        => DeleteStateAsync(key, pack: null);
+
+    /// <inheritdoc/>
+    public Task DeleteStateAsync(string key, string? pack)
+        => DeleteAsync(MocklyPaths.StateKey(key, pack));
 
     public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId = null)
         => GetLogsAsync(matchedId, pack: null);
@@ -173,7 +185,11 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         => PostAndReadAsync<Scenario>("/api/scenarios", scenario);
 
     public Task<Scenario> GetScenarioAsync(string scenarioId)
-        => GetAsync<Scenario>($"/api/scenarios/{Uri.EscapeDataString(scenarioId)}");
+        => GetScenarioAsync(scenarioId, pack: null);
+
+    /// <inheritdoc/>
+    public Task<Scenario> GetScenarioAsync(string scenarioId, string? pack)
+        => GetAsync<Scenario>(MocklyPaths.Scenario(scenarioId, pack));
 
     public Task<Scenario> UpdateScenarioAsync(string scenarioId, Scenario scenario)
         => PutAndReadAsync<Scenario>($"/api/scenarios/{Uri.EscapeDataString(scenarioId)}", scenario);
@@ -188,10 +204,18 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         => PostAsync("/api/reset", null);
 
     public Task ActivateScenarioAsync(string scenarioId)
-        => PostAsync($"/api/scenarios/{Uri.EscapeDataString(scenarioId)}/activate", null);
+        => ActivateScenarioAsync(scenarioId, pack: null);
+
+    /// <inheritdoc/>
+    public Task ActivateScenarioAsync(string scenarioId, string? pack)
+        => PostAsync(MocklyPaths.ActivateScenario(scenarioId, pack), null);
 
     public Task DeactivateScenarioAsync(string scenarioId)
-        => PostAsync($"/api/scenarios/{Uri.EscapeDataString(scenarioId)}/deactivate", null);
+        => DeactivateScenarioAsync(scenarioId, pack: null);
+
+    /// <inheritdoc/>
+    public Task DeactivateScenarioAsync(string scenarioId, string? pack)
+        => PostAsync(MocklyPaths.DeactivateScenario(scenarioId, pack), null);
 
     public Task SetFaultAsync(FaultConfig config)
         => PostAsync("/api/fault/http", config);

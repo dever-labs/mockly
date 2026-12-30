@@ -3,7 +3,6 @@ package registry
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,13 +37,25 @@ const (
 // Server is a pack registry. Create one with New and release it with Close
 // (Run and Serve do so themselves).
 type Server struct {
-	cfg     Config
-	layout  pack.Layout
-	tokens  []token
-	mirror  *mirror // nil unless mirroring an upstream
-	log     *slog.Logger
-	now     func() time.Time
-	metrics *metrics
+	cfg    Config
+	layout pack.Layout
+	// tokens is the set of accepted tokens in force; a reload replaces it.
+	tokens atomic.Pointer[[]token]
+	// loaded is the configuration as given to New, before any default was
+	// applied: what a reload compares a freshly loaded one against.
+	loaded Config
+	// reloadMu serialises reloads and guards loader, watchFiles and
+	// watchHash.
+	reloadMu       sync.Mutex
+	loader         ConfigLoader
+	watchFiles     []string
+	watchHash      [sha256.Size]byte
+	reloadEvery    time.Duration
+	lastExpiryWarn atomic.Int64 // UnixNano of the last warnTokens
+	mirror         *mirror      // nil unless mirroring an upstream
+	log            *slog.Logger
+	now            func() time.Time
+	metrics        *metrics
 	// lock is the storage lock. It is nil only for a server that started on
 	// storage it could not write (a full or read-only volume): such a
 	// server serves reads and never writes.
@@ -90,6 +101,7 @@ type Server struct {
 // — an outage of publishing must not become an outage of fetching. A nil
 // logger discards logs.
 func New(cfg Config, log *slog.Logger) (*Server, error) {
+	loaded := cfg
 	tokens, err := cfg.validate()
 	if err != nil {
 		return nil, err
@@ -135,15 +147,16 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:     cfg,
-		layout:  pack.Layout{Root: storage},
-		tokens:  tokens,
-		log:     log,
-		now:     time.Now,
-		lock:    lock,
-		ctx:     ctx,
-		cancel:  cancel,
-		metrics: newMetrics(),
+		cfg:         cfg,
+		loaded:      loaded,
+		reloadEvery: DefaultReloadInterval,
+		layout:      pack.Layout{Root: storage},
+		log:         log,
+		now:         time.Now,
+		lock:        lock,
+		ctx:         ctx,
+		cancel:      cancel,
+		metrics:     newMetrics(),
 		rules: timings{
 			idle:       transferIdleTimeout,
 			rateWindow: transferRateWindow,
@@ -171,7 +184,11 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		s.Close()
 		return nil, fmt.Errorf("registry: measuring stored packs: %w", err)
 	}
+	s.tokens.Store(&tokens)
+	s.watchHash = s.hashWatched()
+	s.metrics.lastReload.SetToCurrentTime()
 	s.metrics.watchServer(s)
+	s.warnTokens(tokens)
 	if cfg.Upstream != nil {
 		s.mirror = newMirror(s, *cfg.Upstream)
 	}
@@ -372,8 +389,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if s.cfg.metricsOnMain() {
 		metricsOn = MetricsOnMain
 	}
+	s.watchConfig()
 	s.log.Info("registry listening", "addr", ln.Addr().String(), "metrics_addr", metricsAddr, "metrics", metricsOn, "storage", s.cfg.Storage,
-		"mirror_of", s.upstreamURL(), "private", s.cfg.Private, "tls", s.cfg.TLS != nil, "tokens", len(s.tokens),
+		"mirror_of", s.upstreamURL(), "private", s.cfg.Private, "tls", s.cfg.TLS != nil, "tokens", len(s.tokenList()),
 		"max_connections", s.cfg.maxConnections(), "max_concurrent_uploads", s.cfg.maxUploads())
 
 	select {
@@ -423,55 +441,61 @@ func (s *Server) upstreamURL() string {
 
 // ── auth ────────────────────────────────────────────────────────────────
 
-// authenticate returns the token presented on r, or nil if none or unknown.
-// The scheme is matched case-insensitively, as RFC 9110 requires.
-func (s *Server) authenticate(r *http.Request) *token {
-	scheme, raw, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
-	raw = strings.TrimSpace(raw)
-	if !ok || !strings.EqualFold(scheme, "Bearer") || raw == "" {
-		return nil
-	}
-	digest := sha256.Sum256([]byte(raw))
-	var found *token
-	for i := range s.tokens {
-		// Compare against every token so timing doesn't reveal which matched.
-		if subtle.ConstantTimeCompare(digest[:], s.tokens[i].digest[:]) == 1 {
-			found = &s.tokens[i]
-		}
-	}
-	return found
-}
-
 // tokenKey is the context key under which instrument stores the request's
-// authenticated *token (nil for anonymous or unknown).
+// authState.
 type tokenKey struct{}
 
-// requestToken returns the token r was authenticated with, or nil.
-func (s *Server) requestToken(r *http.Request) *token {
-	if t, ok := r.Context().Value(tokenKey{}).(*token); ok {
-		return t
-	}
-	return s.authenticate(r) // a handler reached without instrument
-}
-
-// readable gates a read endpoint behind a valid token on a private registry.
+// readable gates a read endpoint behind a valid token on a private registry,
+// and keeps a token to the namespaces it may read there: any other namespace
+// is answered 404, exactly as if it held nothing, so its pack names don't
+// leak.
 func (s *Server) readable(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.Private && s.requestToken(r) == nil {
-			unauthorized(w, "this registry is private; a token is required")
-			return
+		if s.cfg.Private {
+			t := s.requestToken(r)
+			if t == nil {
+				s.unauthorizedRequest(w, r, "this registry is private; a token is required")
+				return
+			}
+			if ns := r.PathValue("namespace"); ns != "" && !t.mayRead(ns) {
+				msg := "not found"
+				if r.PathValue("file") != "" {
+					msg = "no such version"
+				}
+				writeError(w, http.StatusNotFound, msg)
+				return
+			}
 		}
 		h(w, r)
 	}
 }
 
+// mayRead reports whether r may see namespace (in search results).
+func (s *Server) mayRead(r *http.Request, namespace string) bool {
+	if !s.cfg.Private {
+		return true
+	}
+	t := s.requestToken(r)
+	return t != nil && t.mayRead(namespace)
+}
+
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	t := s.requestToken(r)
 	if t == nil {
-		unauthorized(w, "missing or unknown token")
+		s.unauthorizedRequest(w, r, "missing or unknown token")
 		return
 	}
-	writeJSON(w, http.StatusOK, pack.Identity{Name: t.name, Publish: t.publish})
+	id := pack.Identity{Name: t.name, Publish: t.publish, Admin: t.admin}
+	if s.cfg.Private && t.read != nil {
+		// What it reads besides its publish namespaces; an empty list says
+		// "only those".
+		id.Read = append([]string{}, t.read...)
+	}
+	if !t.expires.IsZero() {
+		at := t.expires.UTC()
+		id.Expires = &at
+	}
+	writeJSON(w, http.StatusOK, id)
 }
 
 // ── read path ───────────────────────────────────────────────────────────
@@ -756,6 +780,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	resp := SearchResponse{Results: []pack.IndexSummary{}}
 	for _, item := range s.summaries.all() {
+		if ns, _, _ := strings.Cut(item.summary.Name, "/"); !s.mayRead(r, ns) {
+			continue
+		}
 		if !matches(item.hay, terms) {
 			continue
 		}

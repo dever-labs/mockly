@@ -17,8 +17,10 @@ Rules that apply to the whole file:
 
 - A [flag](index.md#mockly-registry-serve) given on the command line overrides
   the same setting in the file.
-- The file is read once, at startup. Changing anything — tokens included —
-  takes a restart.
+- The file is read once, at startup — except the tokens, which are
+  [reloaded](index.md#rotating-and-revoking) on `SIGHUP` and when this file or
+  the `tokens_file` changes (checked every 30s). Changing any other key takes
+  a restart; a reload logs it as such and ignores it.
 - Durations are written like `30s`, `1m`, `90s`.
 - Sizes in bytes are a plain integer or a number with a unit: `K`, `M`, `G`,
   `T` (or `KB` … `TB`) for powers of 1000, `Ki`, `Mi`, `Gi`, `Ti` (or `KiB` …
@@ -58,6 +60,15 @@ tokens:
     publish: ["partner-co"]
   - name: developers            # read-only: no publish list
     env: MOCKLY_REGISTRY_READ_TOKEN
+  - name: contractor
+    sha256: "<hex>"
+    read: ["partner-co"]        # on a private registry: only this namespace
+    expires: 2027-06-30T00:00:00Z
+  - name: operator
+    sha256: "<hex>"
+    admin: true
+
+# tokens_file: /etc/mockly-registry-tokens/tokens.yaml   # more tokens, reloadable
 
 # tls:                          # serve HTTPS directly (usually a proxy does this)
 #   cert_file: /etc/mockly-registry/tls/tls.crt
@@ -85,7 +96,8 @@ tokens:
 | `trust_proxy` | bool | `false` | Take the client address in the access log from the last entry of `X-Forwarded-For` (when it is an IP address) instead of from the TCP connection. Enable only when every request arrives through a proxy you control. |
 | `shutdown_grace` | duration | `30s` | How long downloads in progress get to finish after `SIGTERM`/`SIGINT` before their connections are closed. Uploads still being received are cut off at once (`503`, retried by the client). The server exits 0 either way. Must not be negative. |
 | `metrics_listen` | string | — (not served) | Where `GET /metrics` is served. Omitted: **nowhere**. `main`: on `listen`, next to the API. An address (`":9090"`): on a listener of its own, which also serves `/healthz` and `/readyz` and is not subject to `max_connections` — the port for probes and scrapes. An address must differ from `listen`. |
-| `tokens` | list | `[]` | Accepted bearer tokens — see [below](#tokens). With none, the registry is read-only. |
+| `tokens` | list | `[]` | Accepted bearer tokens — see [below](#tokens). With none (and no `tokens_file`), the registry is read-only. |
+| `tokens_file` | string | — | A file with more tokens — see [below](#tokens_file). |
 | `tls` | object | — | Serve HTTPS directly — see [below](#tls). |
 | `upstream` | object | — | Make the registry a pull-through mirror — see [below](#upstream). |
 | `max_connections` … `max_versions_per_pack` | | | See [Limits](#limits). |
@@ -126,9 +138,42 @@ to create, scope and rotate them.
 | `sha256` | string | — | The token's sha256, 64 hex characters (as printed by `mockly registry token`). |
 | `env` | string | — | Name of an environment variable that holds the token in plain text. It must be set and non-empty at startup. |
 | `publish` | list of strings | `[]` | Namespaces the token may publish to, as glob patterns (`payments-team`, `acme-*`, `*`). Empty or omitted: a read-only token. |
+| `read` | list of strings | — (every namespace) | On a `private` registry, the namespaces the token may read and find in search **besides** those `publish` matches, as glob patterns. Omitted: every namespace. `[]`: only the `publish` ones. Other namespaces answer `404`. No effect on a public registry (a warning is logged). See [Read scopes](index.md#read-scopes). |
+| `expires` | RFC 3339 time | — (never) | When the token stops being accepted (`401 token expired`), e.g. `2027-06-30T00:00:00Z`. A time in the past is accepted with a warning. See [Expiry](index.md#expiry). |
+| `admin` | bool | `false` | Allows the registry's administrative operations, which no `publish` list grants. |
 
 Exactly one of `sha256` and `env` must be set. Two entries may not have the
-same `name`, nor resolve to the same token.
+same `name`, nor resolve to the same token — across `tokens` and
+`tokens_file` together.
+
+Tokens are reloaded without a restart (see
+[Rotating and revoking](index.md#rotating-and-revoking)). An `env` token's
+secret is the exception: the process's environment can't change, so rotating
+one takes a restart — prefer `sha256` entries for tokens you rotate.
+
+## `tokens_file`
+
+The path of a YAML file holding more tokens, in the same schema:
+
+```yaml
+# tokens.yaml
+tokens:
+  - name: ci
+    sha256: "<hex>"
+    publish: ["acme-*"]
+```
+
+Its tokens are merged with the inline `tokens`. Unknown keys are rejected, as
+in the config itself; an empty file means no tokens. The file is watched: a
+change to its content is picked up within 30 seconds (and at once on
+`SIGHUP`), without a restart — which is what makes it the place for tokens
+managed apart from the rest of the configuration, such as a Kubernetes
+ConfigMap mounted as a directory (the Helm chart's
+[`registry.tokensFile.enabled`](deployment.md#rotating-tokens-without-a-restart)).
+A relative path is resolved against the working directory. The path itself is
+read at startup: pointing `tokens_file` elsewhere takes a restart. A file that
+is missing or invalid at startup is an error; on a reload it keeps the tokens
+in force.
 
 ## `tls`
 
@@ -169,8 +214,10 @@ The server refuses to start, with a message naming the field, when:
   negative, or a size is not an integer with an optional unit;
 - `tls` lacks one of its files, or the pair cannot be loaded;
 - a token has no `name`, a duplicate `name`, neither or both of `sha256` /
-  `env`, a malformed hash, an empty environment variable, a bad `publish`
-  pattern, or is the same token as another entry;
+  `env`, a malformed hash, an empty environment variable, a bad `publish` or
+  `read` pattern, an `expires` that is not an RFC 3339 time, or is the same
+  token as another entry;
+- `tokens_file` can't be read, is not valid YAML or has an unknown key;
 - `upstream.url` is not a bare `http(s)://host[:port]`, or `upstream.token_env`
   is used over plain HTTP, with an empty variable, or on a public registry
   without `allow_anonymous_proxy`;

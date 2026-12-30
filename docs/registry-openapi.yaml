@@ -535,7 +535,8 @@ components:
   responses:
     Unauthorized:
       description: |
-        A token is required and none, or an unknown one, was presented.
+        A token is required and none, an unknown one, or an expired one was
+        presented. For an expired token the error starts with "token expired".
       headers:
         WWW-Authenticate:
           description: 'Always `Bearer realm="mockly-registry"`'
@@ -546,7 +547,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     NotFound:
-      description: No such pack, version, file or route.
+      description: No such pack, version, file or route — or, on a private registry, a namespace the token may not read (its `read` scope), answered the same so its pack names do not leak.
       content:
         application/json:
           schema:
@@ -871,6 +872,22 @@ components:
           description: Namespace glob patterns the token may publish to. Absent for a read-only token.
           items:
             type: string
+        read:
+          type: array
+          description: >-
+            On a private registry, the namespace glob patterns the token may read besides
+            those it may publish to; an empty list means only those. Absent: every namespace
+            (always absent on a public registry).
+          items:
+            type: string
+        expires:
+          type: string
+          format: date-time
+          description: When the token stops being accepted. Absent for a token without expiry.
+        admin:
+          type: boolean
+          description: Present (true) for a token allowed the registry's administrative operations.
       example:
         name: ci
         publish: ["payments-team", "acme-*"]
+        expires: "2027-06-30T00:00:00Z"

@@ -117,6 +117,14 @@ max_connections, max_concurrent_uploads (and ..._per_token), max_upload_duration
 min_transfer_rate, min_free_bytes, max_storage_bytes, max_namespace_bytes,
 max_versions_per_pack.
 
+Tokens (inline and in tokens_file: their secrets, scopes, expiry and admin
+flags) are reloaded without a restart on SIGHUP and when the config file's or
+the tokens_file's content changes (checked every 30s). A configuration that
+can't be used keeps the tokens in force; any other changed key is logged as
+needing a restart and ignored. An env: token's secret is read from the
+environment, which a running process can't be given anew: rotate it with a
+sha256 token or tokens_file instead.
+
 SIGTERM and SIGINT stop accepting connections, cut off uploads that are still
 arriving (they are answered 503 and retried by the client) and give downloads
 in progress shutdown_grace (default 30s) to finish. The exit status is 0.
@@ -146,15 +154,23 @@ Examples:
 				log.Info("--token-env: accepting the token held in this environment variable for publishing to every namespace; "+
 					"it is named after the variable in logs and whoami", "env", f.tokenEnv, "token", f.tokenEnv, "publish", "*")
 			}
-			if len(cfg.Tokens) == 0 {
+			if len(cfg.Tokens) == 0 && cfg.TokensFile == "" {
 				log.Warn("no tokens configured: the registry is read-only (nothing can publish)")
 			}
 			srv, err := registry.New(*cfg, log)
 			if err != nil {
 				return err
 			}
+			// Tokens are reloaded from the same sources, flags included.
+			var watch []string
+			if f.configPath != "" {
+				watch = append(watch, f.configPath)
+			}
+			srv.WatchConfig(func() (*registry.Config, error) { return f.config(cmd.Flags().Changed) }, watch...)
 			ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			stopReload := reloadOnSignal(srv)
+			defer stopReload()
 			return srv.Run(ctx)
 		},
 	}

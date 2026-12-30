@@ -122,6 +122,18 @@ max_versions_per_pack: 0
 # `publish` lists the namespaces the token may publish to, as glob patterns
 # ("payments-team", "acme-*", "*"); leave it out for a read-only token. Two
 # entries may not share a name, or be the same token.
+#
+# Optional, per token:
+# - read: on a private registry, the only namespaces (besides its publish
+#  ones) the token may read and find in search; others answer 404. Omitted:
+#  every namespace. No effect on a public registry.
+# - expires: an RFC 3339 time after which the token is refused (401 "token
+#  expired"). Warned about in the log 14 days ahead.
+# - admin: true allows the registry's administrative operations.
+#
+# Tokens are reloaded without a restart on SIGHUP and when this file or
+# tokens_file changes (checked every 30s). An env: token's secret can't
+# change while the process runs; rotate with sha256 tokens instead.
 tokens:
   - name: ci
     env: MOCKLY_REGISTRY_CI_TOKEN        # from a Kubernetes Secret
@@ -132,6 +144,15 @@ tokens:
 #     - name: partner
 #       sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 #       publish: ["partner-co"]
+#       read: ["shared-*"]
+#       expires: 2027-06-30T00:00:00Z
+#       admin: false
+
+# More tokens, in a file of their own ("tokens: [...]", the same fields as
+# above), merged with these. Handy when the tokens are managed apart from the
+# rest of the config (a Kubernetes ConfigMap mounted as a directory, so its
+# updates reach the pod without a restart).
+#   tokens_file: /etc/mockly-registry-tokens/tokens.yaml
 
 # Serve HTTPS directly instead of behind a TLS-terminating proxy. Both files
 # are PEM and are read at startup.

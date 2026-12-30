@@ -171,18 +171,76 @@ not.
 Publishing with a token that lacks the namespace is a 403; with no or an
 unknown token, a 401.
 
+### Read scopes
+
+On a **private** registry (`private: true`) a token reads every namespace
+unless it has a `read` list. With one, it reads only the namespaces its
+`publish` list matches plus those its `read` list matches; `read: []` means
+only its publish namespaces. Any other namespace is answered `404` — exactly
+what a namespace with nothing in it answers, so names don't leak — and is left
+out of `/v1/search` results (and their `total`).
+
+```yaml
+private: true
+tokens:
+  - name: payments-ci
+    sha256: <hex>
+    publish: ["payments"]
+    read: ["shared-*"]        # reads payments and shared-*, nothing else
+  - name: everyone
+    sha256: <hex>             # no read list: reads every namespace
+```
+
+On a public registry anyone reads everything, so `read` has no effect there;
+the server logs a warning at startup for every token that sets it.
+
+### Expiry
+
+`expires: 2027-06-30T00:00:00Z` (RFC 3339) makes a token stop working at that
+moment: from then on it is answered `401` with an error starting `token
+expired`, wherever a token is needed. (On a public registry, a read with an
+expired token is an anonymous read, as with any unknown token.) Expiry is
+logged at `WARN` when the tokens are loaded and once a day for every token
+that expires within 14 days or already has, exported as
+`mockly_registry_token_expiry_timestamp_seconds{token}` to alert on, and shown
+by `mockly auth login` and `mockly auth status` (from `GET /v1/auth/whoami`,
+which returns `expires`). A token with an expiry in the past is not a startup
+error, only a warning.
+
+### Admin tokens
+
+`admin: true` allows the registry's administrative operations, which no
+`publish` list grants. Give it to as few tokens as possible.
+
 ### Rotating and revoking
 
-Tokens are read once, at startup. To rotate or revoke one, **edit the config
-(or the environment variable) and restart the registry**:
+**Tokens reload without a restart.** On `SIGHUP`, and whenever the content of
+the config file or of the [`tokens_file`](configuration.md#tokens_file)
+changes (checked every 30 seconds; on Windows, which has no `SIGHUP`, the
+check is the only trigger), the server re-reads the tokens — their secrets,
+`publish` and `read` lists, `expires` and `admin` — and swaps them in at once:
+a removed token is refused by the next request. If the new configuration can't
+be used (a malformed hash, a duplicate, a missing `tokens_file`) the tokens in
+force are kept and the error is logged. Every other key is read at startup
+only: a change to one is logged as needing a restart and ignored. Reloads are
+counted in `mockly_registry_config_reloads_total{outcome}` (`success`,
+`error`), and `mockly_registry_config_last_reload_success_timestamp_seconds`
+says when the last good one was.
+
+An `env:` token's **secret** can't change this way: a running process is never
+given a new environment. Its scopes reload, but to rotate the secret itself
+use `sha256` entries (or a `tokens_file`) — or restart.
+
+To rotate a token without an outage:
 
 1. `mockly registry token`; add the new hash as a second entry (a different
-   `name`) and restart.
+   `name`) and `kill -HUP` the registry (or wait for the file check).
 2. Move publishers to the new token.
-3. Remove the old entry and restart.
+3. Remove the old entry; it is refused as soon as the reload happens.
 
-Two entries may not share a name or be the same token; the server refuses to
-start.
+Two entries may not share a name or be the same token, across the config and
+the `tokens_file`: the server refuses to start (or, on a reload, keeps the
+tokens it has).
 
 ## Storage
 
@@ -469,12 +527,18 @@ exposes the registry publicly, or to `main` to serve it on `listen`.
 | `mockly_registry_stored_bytes` | gauge | — | Total size of the stored pack tarballs (what `max_storage_bytes` limits). |
 | `mockly_registry_packs` | gauge | — | Packs stored. |
 | `mockly_registry_versions` | gauge | — | Pack versions stored, as listed by the packs' indexes. |
+| `mockly_registry_token_expiry_timestamp_seconds` | gauge | `token` | When each token with an `expires` stops being accepted (Unix time). Tokens without one have no series. |
+| `mockly_registry_config_reloads_total` | counter | `outcome` | Token reloads (`SIGHUP` or a changed config file / `tokens_file`): `success`, or `error` (the tokens in force were kept). |
+| `mockly_registry_config_last_reload_success_timestamp_seconds` | gauge | — | When the tokens were last loaded successfully, at startup or by a reload (Unix time). |
 
 Only these are exported — no Go runtime or process metrics. A labelled series
 appears once its first event has happened. The storage gauges look at the
 volume at most once a second.
 
-Worth alerting on: `mockly_registry_storage_readable == 0` (reads fail),
+Worth alerting on: a token expiring soon
+(`mockly_registry_token_expiry_timestamp_seconds - time() < 7*86400`), a
+rising `config_reloads_total{outcome="error"}`,
+`mockly_registry_storage_readable == 0` (reads fail),
 `mockly_registry_storage_ready == 0` (publishes are refused), free space
 approaching `storage_min_free_bytes`, a rising
 `publishes_total{result="error"}`, and on a mirror
@@ -490,11 +554,13 @@ search and download every pack; only publishing needs a token. Set
 readiness and metrics endpoints are always open — keep `/metrics` off the
 public hostname with `metrics_listen`.
 
-**Tokens are bearer secrets.** Whoever holds one can use it; there is no
-expiry, and revoking means editing the config and restarting. Prefer `sha256`
-entries (the config then holds nothing usable), scope `publish` to the
-namespaces a publisher needs, give CI its own token, and always serve over
-TLS. Tokens are compared in constant time and never logged.
+**Tokens are bearer secrets.** Whoever holds one can use it until it
+[expires](#expiry), if it has an expiry, or until it is removed and the tokens
+are [reloaded](#rotating-and-revoking). Prefer `sha256` entries (the config
+then holds nothing usable), scope `publish` (and, on a private registry,
+`read`) to the namespaces a token needs, give CI its own token, set `expires`
+on tokens handed to people, and always serve over TLS. Tokens are compared in
+constant time and never logged.
 
 **Namespaces are not owned.** A namespace belongs to whoever holds a token
 whose `publish` list matches it. There is no first-come claim and no

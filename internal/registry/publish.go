@@ -47,7 +47,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 func (s *Server) publish(w http.ResponseWriter, r *http.Request) string {
 	t := s.requestToken(r)
 	if t == nil {
-		unauthorized(w, "publishing requires a token")
+		s.unauthorizedRequest(w, r, "publishing requires a token")
 		return publishUnauthorized
 	}
 	ref, err := pathRef(r, true)

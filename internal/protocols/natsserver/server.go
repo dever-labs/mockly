@@ -126,11 +126,11 @@ func New(cfg *config.NATSConfig, store *state.Store, sc *scenarios.Store, log *l
 	}
 }
 
-// Ready returns a channel that's closed once mock subscriptions are fully
-// registered — note this is *after* the TCP listener starts accepting
-// connections (ns.ReadyForConnections), so an external client connecting
-// in that narrow window can still see "no responders" for a mock subject
-// it hasn't subscribed to yet. Callers that need deterministic mock
+// Ready returns a channel that's closed once mock subscriptions are
+// registered with the server — note this is *after* the TCP listener starts
+// accepting connections (ns.ReadyForConnections), so an external client
+// connecting in that narrow window can still see "no responders" for a mock
+// subject it hasn't subscribed to yet. Callers that need deterministic mock
 // request/reply behavior (tests included) should wait on this channel
 // rather than just on a successful Connect.
 func (s *Server) Ready() <-chan struct{} {
@@ -318,6 +318,12 @@ func (s *Server) resubscribe() error {
 		s.catchAll = sub
 	}
 
+	// Subscribe only queues the SUB: without a round trip the server may not
+	// have registered it yet, and a request in that window gets "no
+	// responders" although Ready (or a reload) has already returned.
+	if err := s.nc.Flush(); err != nil {
+		return fmt.Errorf("registering mock subscriptions: %w", err)
+	}
 	return nil
 }
 

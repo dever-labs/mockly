@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from ._install import get_binary_path, install
+from ._registry_token import registry_token_env
 from ._types import (
     ActiveScenariosResponse,
     CallEntry,
@@ -31,8 +33,14 @@ def _get_free_port() -> int:
         return s.getsockname()[1]
 
 
-def _write_config(http_port: int, api_port: int, scenarios: list[Scenario] | None) -> str:
-    """Write a Mockly YAML config to a temp file and return its path."""
+def _write_config(
+    http_port: int,
+    api_port: int,
+    scenarios: list[Scenario] | None,
+    packs: list[str] | None = None,
+    directory: str | None = None,
+) -> str:
+    """Write mockly.yaml to ``directory`` (a new temp dir if None) and return its path."""
     lines = [
         "mockly:",
         "  api:",
@@ -67,16 +75,43 @@ def _write_config(http_port: int, api_port: int, scenarios: list[Scenario] | Non
                     if patch.disabled is not None:
                         lines.append(f"        disabled: {'true' if patch.disabled else 'false'}")
 
+    if packs:
+        lines.append("packs:")
+        for ref in packs:
+            lines.append(f"  - ref: {_yaml_str(ref)}")
+
     content = "\n".join(lines) + "\n"
 
-    fd, path = tempfile.mkstemp(suffix=".yaml", prefix="mockly-")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(content)
-    except Exception:
-        os.unlink(path)
-        raise
+    if directory is None:
+        directory = tempfile.mkdtemp(prefix="mockly-")
+    path = os.path.join(directory, "mockly.yaml")
+    with open(path, "w") as fh:
+        fh.write(content)
     return path
+
+
+def _copy_back_lock(src: str, dst: str) -> None:
+    """Write the lock mockly used (src) to the project's lock (dst) when it differs."""
+    if not os.path.exists(src):
+        return  # no packs: mockly never wrote one
+    with open(src, "rb") as f:
+        data = f.read()
+    if os.path.exists(dst):
+        with open(dst, "rb") as f:
+            if f.read() == data:
+                return
+    fd, tmp = tempfile.mkstemp(prefix=".mockly.lock-", dir=os.path.dirname(os.path.abspath(dst)))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _yaml_str(value: str) -> str:
@@ -116,28 +151,69 @@ class MocklyServer:
     def create(
         cls,
         scenarios: list[Scenario] | None = None,
+        *,
+        packs: list[str] | None = None,
+        lock_file: str | os.PathLike[str] | None = None,
+        update_lock: bool = False,
+        frozen_lockfile: bool = False,
+        offline: bool = False,
+        registry_tokens: dict[str, str] | None = None,
     ) -> "MocklyServer":
         """Start Mockly using an already-installed binary.
+
+        ``packs`` are mock pack references (the ``ref`` of a ``packs:``
+        entry) written to the generated config. ``lock_file`` is the
+        project's ``mockly.lock``: copied next to that config before start
+        when it exists, and written back afterwards — only if it changed —
+        when ``update_lock`` is true. ``frozen_lockfile`` and ``offline``
+        pass ``--frozen-lockfile`` / ``--offline``. ``registry_tokens`` maps
+        a registry host to a token, set as ``MOCKLY_REGISTRY_TOKEN_<HOST>``
+        in the mockly process's environment only.
 
         Raises RuntimeError if the binary cannot be found.
         Retries up to 3 times on port conflicts.
         """
+        tokens = registry_token_env(registry_tokens)
         binary = get_binary_path()
         if not binary:
             raise RuntimeError(
                 "mockly binary not found. Run install() or set MOCKLY_BINARY_PATH."
             )
-        return cls._start(binary, scenarios)
+        return cls._start(
+            binary,
+            scenarios,
+            packs=packs,
+            lock_file=os.fspath(lock_file) if lock_file is not None else None,
+            update_lock=update_lock,
+            frozen_lockfile=frozen_lockfile,
+            offline=offline,
+            tokens=tokens,
+        )
 
     @classmethod
     def ensure(
         cls,
         scenarios: list[Scenario] | None = None,
+        *,
+        packs: list[str] | None = None,
+        lock_file: str | os.PathLike[str] | None = None,
+        update_lock: bool = False,
+        frozen_lockfile: bool = False,
+        offline: bool = False,
+        registry_tokens: dict[str, str] | None = None,
         **install_kwargs,
     ) -> "MocklyServer":
-        """Install the binary if necessary, then start Mockly."""
+        """Install the binary if necessary, then start Mockly (see create())."""
         install(**install_kwargs)
-        return cls.create(scenarios=scenarios)
+        return cls.create(
+            scenarios=scenarios,
+            packs=packs,
+            lock_file=lock_file,
+            update_lock=update_lock,
+            frozen_lockfile=frozen_lockfile,
+            offline=offline,
+            registry_tokens=registry_tokens,
+        )
 
     @classmethod
     def _start(
@@ -145,17 +221,37 @@ class MocklyServer:
         binary: str,
         scenarios: list[Scenario] | None,
         attempts: int = 3,
+        *,
+        packs: list[str] | None = None,
+        lock_file: str | None = None,
+        update_lock: bool = False,
+        frozen_lockfile: bool = False,
+        offline: bool = False,
+        tokens: dict[str, str] | None = None,
     ) -> "MocklyServer":
         last_error: Exception | None = None
+        env = {**os.environ, **tokens} if tokens else None
         for _ in range(attempts):
             http_port = _get_free_port()
             api_port = _get_free_port()
-            config_path = _write_config(http_port, api_port, scenarios)
+            # A directory of its own: `mockly start` reads and writes
+            # mockly.lock next to the config.
+            directory = tempfile.mkdtemp(prefix="mockly-")
+            config_path = _write_config(http_port, api_port, scenarios, packs, directory)
+            lock_path = os.path.join(directory, "mockly.lock")
+            if lock_file and os.path.exists(lock_file):
+                shutil.copyfile(lock_file, lock_path)
+            args = [binary, "start", "--config", config_path, "--api-port", str(api_port)]
+            if frozen_lockfile:
+                args.append("--frozen-lockfile")
+            if offline:
+                args.append("--offline")
             try:
                 process = subprocess.Popen(
-                    [binary, "start", "--config", config_path, "--api-port", str(api_port)],
-                    stdout=subprocess.PIPE,
+                    args,
+                    stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
+                    env=env,
                 )
                 server = cls(process, http_port, api_port, config_path)
                 try:
@@ -168,32 +264,39 @@ class MocklyServer:
                             stderr_text = process.stderr.read().decode(errors="replace")
                         if _is_port_conflict(stderr_text):
                             last_error = exc
-                            try:
-                                os.unlink(config_path)
-                            except OSError:
-                                pass
+                            shutil.rmtree(directory, ignore_errors=True)
                             continue
+                        server.stop()
+                        raise RuntimeError(
+                            f"mockly exited before it was ready (exit code {process.returncode}):\n"
+                            + stderr_text.strip()
+                        ) from None
                     raise
+                if update_lock and lock_file:
+                    try:
+                        _copy_back_lock(lock_path, lock_file)
+                    except Exception:
+                        server.stop()
+                        raise
                 return server
+            except RuntimeError:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
             except Exception as exc:
                 last_error = exc
-                try:
-                    os.unlink(config_path)
-                except OSError:
-                    pass
+                shutil.rmtree(directory, ignore_errors=True)
                 continue
 
         raise RuntimeError(f"Failed to start mockly after {attempts} attempts") from last_error
 
     def stop(self) -> None:
-        """Kill the Mockly process and clean up the config file."""
+        """Kill the Mockly process and clean up its config directory."""
         if self._process.poll() is None:
             self._process.kill()
             self._process.wait()
-        try:
-            os.unlink(self._config_path)
-        except OSError:
-            pass
+        if self._process.stderr:
+            self._process.stderr.close()
+        shutil.rmtree(os.path.dirname(self._config_path), ignore_errors=True)
 
     def add_mock(self, mock: Mock) -> None:
         self._request("POST", "/api/mocks/http", _mock_to_dict(mock), expected=(200, 201))
@@ -341,6 +444,8 @@ class MocklyServer:
         url = f"{self.api_base}/api/protocols"
         deadline = time.monotonic() + max_ms / 1000
         while time.monotonic() < deadline:
+            if self._process.poll() is not None:
+                break  # exited: no point waiting
             try:
                 with urllib.request.urlopen(url, timeout=1):
                     return

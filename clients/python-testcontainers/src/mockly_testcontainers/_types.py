@@ -93,3 +93,23 @@ class FaultConfig:
 @dataclass
 class MocklyServerOptions:
     scenarios: list[Scenario] = field(default_factory=list)
+    # Mock pack references (the ``ref`` of a ``packs:`` entry), appended to
+    # the config (generated or inline) as a top-level ``packs:`` block. A
+    # pack's mocks are served on the ports the pack declares (see
+    # ``exposed_ports``).
+    packs: list[str] = field(default_factory=list)
+    # Host path of the project's mockly.lock, copied to /config/mockly.lock
+    # (next to the config) when it exists, so the versions it pins are used.
+    lock_file: Optional[str] = None
+    # Pass --frozen-lockfile / --offline to `mockly start`.
+    frozen_lockfile: bool = False
+    offline: bool = False
+    # Registry host ("host[:port]") -> bearer token, set as
+    # MOCKLY_REGISTRY_TOKEN_<HOST> in the container's environment.
+    registry_tokens: dict[str, str] = field(default_factory=dict)
+    # Host directory mounted as the pack cache (MOCKLY_CACHE_DIR=/cache). The
+    # container runs as UID 65532, which must be able to write to it for
+    # downloads and --frozen-lockfile.
+    cache_dir: Optional[str] = None
+    # More container ports to expose, e.g. those a pack's own servers use.
+    exposed_ports: list[int] = field(default_factory=list)

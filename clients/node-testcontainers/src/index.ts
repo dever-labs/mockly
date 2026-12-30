@@ -1,11 +1,14 @@
 export {
   CONTAINER_CONFIG_PATH,
+  CONTAINER_LOCK_PATH,
+  CONTAINER_CACHE_DIR,
   MocklyContainerBuilder,
   StartedMocklyContainer,
   DEFAULT_IMAGE,
   HTTP_PORT,
   API_PORT,
 } from './MocklyContainer.js'
+export { registryTokenEnvVar } from './registryToken.js'
 export type {
   ActiveScenariosResponse,
   CallEntry,

@@ -9,6 +9,8 @@ on:
       - 'clients/node/**'
       - 'clients/node-cli/**'
       - 'clients/node-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/node-client.yml'
   pull_request:
     paths:
       - 'clients/package.json'
@@ -16,6 +18,8 @@ on:
       - 'clients/node/**'
       - 'clients/node-cli/**'
       - 'clients/node-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/node-client.yml'
   workflow_dispatch:
 
 permissions: {}

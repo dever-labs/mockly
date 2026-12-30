@@ -186,14 +186,23 @@ type e2eServers struct {
 	// primary are the servers of cfg.Protocols: those the management API
 	// drives.
 	primary *protocolServers
+	// reloaders are what --watch applies a reloaded config with.
+	reloaders []func(*config.Config)
+}
+
+// reload applies a reloaded config to the running servers, as --watch does.
+func (s *e2eServers) reload(cfg *config.Config) {
+	for _, r := range s.reloaders {
+		r(cfg)
+	}
 }
 
 // udpProtocols are not waited for by dialling.
 var udpProtocols = map[string]bool{"snmp": true, "coap": true, "sip": true, "dns": true}
 
-// e2eRun starts the servers of cfg exactly as runServers does — those of
-// cfg.Protocols and each pack's own (cfg.PackServers), sharing one runtime —
-// waits for their ports, and stops them when the test ends.
+// e2eRun starts the servers of cfg with runServers' own startServers — those
+// of cfg.Protocols and each pack's own (cfg.PackServers), sharing one
+// runtime — waits for their ports, and stops them when the test ends.
 func e2eRun(t *testing.T, cfg *config.Config) *e2eServers {
 	t.Helper()
 	store := state.New()
@@ -207,17 +216,10 @@ func e2eRun(t *testing.T, cfg *config.Config) *e2eServers {
 	for i := range cfg.PackServers {
 		blocks = append(blocks, &cfg.PackServers[i].Protocols)
 	}
+	primary, reloaders := startServers(ctx, errCh, cfg, rt)
 	var tcpPorts []int
-	var primary *protocolServers
 	launched := 0
-	for i, p := range blocks {
-		note := ""
-		if i > 0 {
-			note = " (own server of pack " + cfg.PackServers[i-1].Label + ")"
-		}
-		if ps := startProtocols(ctx, errCh, p, rt, note); i == 0 {
-			primary = ps
-		}
+	for _, p := range blocks {
 		pv := reflect.ValueOf(p).Elem()
 		for j := 0; j < pv.NumField(); j++ {
 			if pv.Field(j).IsNil() || !pv.Field(j).Elem().FieldByName("Enabled").Bool() {
@@ -253,7 +255,7 @@ func e2eRun(t *testing.T, cfg *config.Config) *e2eServers {
 	for _, port := range tcpPorts {
 		waitForPort(t, errCh, port)
 	}
-	return &e2eServers{store: store, sc: rt.sc, wh: rt.wh, primary: primary}
+	return &e2eServers{store: store, sc: rt.sc, wh: rt.wh, primary: primary, reloaders: reloaders}
 }
 
 func waitForPort(t *testing.T, errCh chan error, port int) {

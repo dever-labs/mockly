@@ -48,4 +48,33 @@ class MocklyConfigDslTest {
 
         assertEquals(listOf(maintenance), config.scenarios)
     }
+
+    @Test
+    fun `mocklyConfig applies pack options`() {
+        val config = mocklyConfig {
+            pack("registry.example.com/acme/payments:^1.0.0")
+            lockFile = java.nio.file.Path.of("test/mockly.lock")
+            updateLock = true
+            frozenLockfile = true
+            offline = true
+            registryToken("registry.example.com", "tok")
+        }
+
+        assertEquals(listOf("registry.example.com/acme/payments:^1.0.0"), config.packs)
+        assertEquals(java.nio.file.Path.of("test/mockly.lock"), config.lockFile)
+        assertTrue(config.isUpdateLock)
+        assertTrue(config.isFrozenLockfile)
+        assertTrue(config.isOffline)
+        assertEquals(mapOf("registry.example.com" to "tok"), config.registryTokens)
+    }
+
+    @Test
+    fun `mocklyConfig leaves pack options off by default`() {
+        val config = mocklyConfig()
+
+        assertTrue(config.packs.isEmpty())
+        assertEquals(null, config.lockFile)
+        assertTrue(!config.isUpdateLock && !config.isFrozenLockfile && !config.isOffline)
+        assertTrue(config.registryTokens.isEmpty())
+    }
 }

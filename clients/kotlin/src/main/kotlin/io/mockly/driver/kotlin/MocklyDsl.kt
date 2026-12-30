@@ -3,6 +3,7 @@ package io.mockly.driver.kotlin
 import io.mockly.driver.MocklyConfig
 import io.mockly.driver.MocklyServer
 import io.mockly.driver.model.Scenario
+import java.nio.file.Path
 
 /**
  * Kotlin builder backing the [mocklyConfig] DSL function. Mirrors [MocklyConfig.Builder]
@@ -28,8 +29,38 @@ class MocklyConfigDsl internal constructor() {
     /** How long to wait for the server to be ready, in milliseconds. */
     var startupTimeoutMs: Int? = null
 
+    /**
+     * The project's `mockly.lock`: copied next to the generated config before start (when it
+     * exists), so the versions it pins are used.
+     */
+    var lockFile: Path? = null
+
+    /** Write a changed lock back to [lockFile] after start. Off by default. */
+    var updateLock: Boolean = false
+
+    /** Pass `--frozen-lockfile`: fail unless the lock pins exactly the declared packs. */
+    var frozenLockfile: Boolean = false
+
+    /** Pass `--offline`: packs come from the lock and the local cache only. */
+    var offline: Boolean = false
+
     private val extraArgs = mutableListOf<String>()
     private val scenarios = mutableListOf<Scenario>()
+    private val packs = mutableListOf<String>()
+    private val registryTokens = linkedMapOf<String, String>()
+
+    /**
+     * Adds a mock pack: a reference as in a `packs:` entry's `ref`, e.g.
+     * `registry.example.com/acme/payments:^1.0.0`.
+     */
+    fun pack(ref: String) {
+        packs += ref
+    }
+
+    /** Sets a registry's bearer token as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. */
+    fun registryToken(host: String, token: String) {
+        registryTokens[host] = token
+    }
 
     /** Adds a single extra CLI argument passed to `mockly start`. */
     fun extraArg(arg: String) {
@@ -56,6 +87,12 @@ class MocklyConfigDsl internal constructor() {
         startupTimeoutMs?.let { builder.startupTimeoutMs(it) }
         extraArgs.forEach { builder.extraArg(it) }
         builder.scenarios(scenarios)
+        builder.packs(packs)
+        lockFile?.let { builder.lockFile(it) }
+        builder.updateLock(updateLock)
+        builder.frozenLockfile(frozenLockfile)
+        builder.offline(offline)
+        builder.registryTokens(registryTokens)
         return builder.build()
     }
 }

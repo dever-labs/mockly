@@ -121,13 +121,25 @@ type InstallOptions struct {
 	// Offline fails instead of touching the network: every pack must already
 	// be pinned in the lock and present in the cache. Used when a running
 	// `mockly start --watch` reloads its config — a running instance never
-	// resolves or fetches packs — and by `mockly config validate`.
+	// resolves or fetches packs — by `mockly config validate`, and by
+	// `mockly start --offline` and `mockly fetch --offline`.
 	Offline bool
+	// OfflineAdvice ends the NotAvailableOfflineError of an Offline install:
+	// what to do about a pack it can't provide. Empty means the advice for a
+	// running `mockly start --watch` (see offlineAdvice).
+	OfflineAdvice string
 	// NoLockUpdate lists host/namespace/name refs whose lock entries Install
 	// must leave exactly as they are, even though it resolves, fetches and
 	// caches those packs — for an ad-hoc `mockly fetch <ref>` of a pack that
 	// mockly.yaml declares, which must not re-pin the project.
 	NoLockUpdate map[string]bool
+	// Prune drops the lock entries of packs that are not among the specs —
+	// packs removed from packs:, and the untracked extras earlier versions
+	// of `mockly fetch <ref>` recorded — so the returned lock pins exactly
+	// what is declared. For `mockly fetch` and `mockly update`, which are
+	// run against the whole packs: list. Ignored in ModeFrozen, which never
+	// changes the lock.
+	Prune bool
 }
 
 // Installed is one pack ready to use: its lock entry and cached contents.
@@ -186,6 +198,13 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 		}
 		if err := lock.CheckDrift(refs); err != nil {
 			return nil, nil, err
+		}
+		// Not an error: earlier versions of mockly recorded every ad-hoc
+		// `mockly fetch <ref>` here, and a committed lock with such an
+		// entry must keep working under --frozen-lockfile.
+		for _, e := range lock.Extras(refs) {
+			in.note("warning: %s pins %s, which mockly.yaml does not declare; it is ignored — run `mockly fetch` to drop it from %s",
+				LockFileName, e.Ref, LockFileName)
 		}
 	}
 
@@ -264,6 +283,24 @@ func (in *Installer) Install(ctx context.Context, specs []Spec, lock *LockFile, 
 		}
 		lock.Upsert(o.Entry)
 	}
+	if opts.Prune && opts.Mode != ModeFrozen {
+		declared := make([]Reference, len(specs))
+		for i, s := range specs {
+			declared[i] = s.Ref
+		}
+		if extras := lock.Extras(declared); len(extras) > 0 {
+			kept := make([]LockEntry, 0, len(lock.Packs)-len(extras))
+			for _, e := range lock.Packs {
+				if !slices.ContainsFunc(extras, func(x LockEntry) bool { return x.Ref == e.Ref }) {
+					kept = append(kept, e)
+				}
+			}
+			for _, e := range extras {
+				in.note("%s: dropped %s (%s), which mockly.yaml does not declare", LockFileName, e.Ref, e.ResolvedTag)
+			}
+			lock.Packs = kept
+		}
+	}
 	return out, lock, nil
 }
 
@@ -337,7 +374,7 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 			return &resolved{spec: spec, entry: *locked, footprint: cached.Manifest.Footprint, cached: cached, locked: locked}, nil
 		}
 		if opts.Offline {
-			return nil, &NotAvailableOfflineError{Ref: label, Reason: "is not in the local cache"}
+			return nil, &NotAvailableOfflineError{Ref: label, Reason: "is not in the local cache", Advice: opts.OfflineAdvice}
 		}
 
 		raw, err := in.Client.fetchManifestBytes(ctx, ref, locked.ResolvedTag)
@@ -374,7 +411,7 @@ func (in *Installer) resolve(ctx context.Context, spec Spec, locked *LockEntry, 
 
 	// Unreachable for ModeFrozen: CheckDrift guaranteed a matching entry.
 	if opts.Offline {
-		return nil, &NotAvailableOfflineError{Ref: ref.String(), Reason: "is not pinned in " + LockFileName}
+		return nil, &NotAvailableOfflineError{Ref: ref.String(), Reason: "is not pinned in " + LockFileName, Advice: opts.OfflineAdvice}
 	}
 	tag := ref.Tag
 	if !ref.IsExact() {
@@ -484,11 +521,19 @@ func checkLockedHost(lock *LockFile, s Spec, declared []Spec) error {
 type NotAvailableOfflineError struct {
 	Ref    string // the pack, as host/namespace/name:tag
 	Reason string // "is not in the local cache" / "is not pinned in mockly.lock"
+	Advice string // what to do about it; "" for offlineAdvice
 }
 
 func (e *NotAvailableOfflineError) Error() string {
-	return fmt.Sprintf("pack: %s %s: %s", e.Ref, e.Reason, offlineAdvice)
+	advice := e.Advice
+	if advice == "" {
+		advice = offlineAdvice
+	}
+	return fmt.Sprintf("pack: %s %s: %s", e.Ref, e.Reason, advice)
 }
+
+// OfflineFlagAdvice is the OfflineAdvice of an install run with --offline.
+const OfflineFlagAdvice = "--offline never uses the network, so run `mockly fetch` without --offline first (or restore the cache)"
 
 // offlineAdvice ends the errors for a pack an offline Install can't provide —
 // one added to packs: (or re-tagged) while `mockly start --watch` is running.

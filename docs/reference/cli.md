@@ -1,7 +1,7 @@
 # CLI Reference
 
 ```
-mockly start       [--config <file>] [--ui-port <n>] [--api-port <n>] [--watch] [--frozen-lockfile]
+mockly start       [--config <file>] [--ui-port <n>] [--api-port <n>] [--watch] [--frozen-lockfile] [--offline]
 mockly apply       --config <file>
 mockly config      validate [file] [--frozen-lockfile]
 mockly generate    <spec-file> [-o <file>] [--http-port <n>]
@@ -17,9 +17,11 @@ mockly fault       set [--status <n>] [--delay <d>] [--delay-min <d>] [--delay-m
 mockly new         <dir> [--from-preset <name>] [--force]
 mockly pack        <source-dir> -t <ref> [-o <file>] [--dry-run]
 mockly publish     <ref> | <file.tar.gz> -t <ref> | <source-dir> -t <ref>
-mockly fetch       [<ref> ...] [--save]
+mockly fetch       [<ref> ...] [--save] [--offline]
 mockly update      [<ref> ...]
-mockly cache       clean
+mockly cache       list [--json] | verify [--remove] | clean [<ref> ...]
+mockly search      [<query> ...] [--registry <host>] [--limit <n>] [--offset <n>] [--json]
+mockly info        <[host/]namespace/name[:tag]> [--json]
 mockly auth        login <host> (--token-stdin | --token <t> | --credential-helper <path>) | logout <host> | status [--offline]
 mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [--private] [--token-env <VAR>] [--upstream <url>] [--log-format text|json] [--log-level <lvl>] [--metrics-listen <addr>] | token
 ```
@@ -59,7 +61,8 @@ and merged in first.
 | `--ui-port <n>` | Override the UI port. |
 | `--api-port <n>` | Override the management API port. |
 | `--watch` | Watch the config file (and any included files) for changes and reload mocks in place, without restarting. See [Hot-reload](../getting-started/configuration.md#hot-reload-with-watch). |
-| `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded. See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
+| `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded (unless `--offline`). See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
+| `--offline` | Never use the network: take every declared pack from `mockly.lock` and the local cache, and fail, naming the pack, if one is not pinned or not cached. `mockly.lock` is not written. With `--frozen-lockfile`, a run guaranteed not to touch the network. See [`--offline`](../packs/using-packs.md#-offline). |
 
 ---
 
@@ -152,13 +155,16 @@ is not retried.
 
 ### `mockly fetch [<ref> ...]`
 
-Download packs into the local cache and record them in `mockly.lock`, without
-starting any servers. With no arguments: every pack declared in `packs:`.
-[More](../packs/using-packs.md#mockly-fetch).
+Download packs into the local cache without starting any servers. With no
+arguments: every pack declared in `packs:`, pinned in `mockly.lock`; entries
+of packs no longer declared are dropped from the lock. With refs: just those
+packs, cached only (`mockly.lock` is not changed) unless `--save` adds them to
+the project. [More](../packs/using-packs.md#mockly-fetch).
 
 | Flag | Description |
 |---|---|
 | `--save` | Also add the fetched refs to `mockly.yaml`'s `packs:` list. Needs at least one `<ref>`. |
+| `--offline` | Download nothing: check that every pack is pinned in `mockly.lock` and cached, naming the first that is not. `mockly.lock` is not written. Not with `--save`. |
 
 ```sh
 mockly fetch
@@ -169,8 +175,9 @@ mockly fetch acme.internal/payments-team/payments-api:2.3.0 --save
 ### `mockly update [<ref> ...]`
 
 Re-resolve declared packs to the newest version matching each tag or range,
-and rewrite their `mockly.lock` entries. With arguments, only those packs
-(they must be declared in `packs:`). No flags.
+and rewrite their `mockly.lock` entries, dropping entries of packs no longer
+declared. With arguments, only those packs are re-resolved (they must be
+declared in `packs:`). No flags.
 [More](../packs/using-packs.md#mockly-update).
 
 ```sh
@@ -178,10 +185,41 @@ mockly update
 mockly update payments-team/payments-api
 ```
 
-### `mockly cache clean`
+### `mockly cache`
 
-Remove all downloaded packs and locally built pack tarballs. `clean` is the
-only `mockly cache` subcommand. [More](../packs/using-packs.md#the-cache).
+[More](../packs/using-packs.md#the-cache).
+
+| Subcommand | Description |
+|---|---|
+| `list [--json]` | List the downloaded packs: name, version, tarball digest and size on disk. |
+| `verify [--remove]` | Re-hash every cached tarball and check the extracted files against it. Corrupt entries are reported (exit non-zero), or removed with `--remove`. |
+| `clean` | Remove all downloaded packs, locally built pack tarballs and the cache's lock files. |
+| `clean <ref> ...` | Remove only the cached versions (and build-store tarballs) of those packs that each ref's tag matches: every version without a tag, one for an exact tag, the versions in a `^`/`~` range. |
+
+### `mockly search [<query> ...]`
+
+Search a registry's packs (its `GET /v1/search`): every word must appear in a
+pack's name, description, owner, tags or protocols; no words lists every pack.
+[More](../packs/using-packs.md#find-packs-mockly-search-and-mockly-info).
+
+| Flag | Description |
+|---|---|
+| `--registry <host>` | Registry to search. Default: the default registry (`MOCKLY_DEFAULT_REGISTRY_HOST`). |
+| `--limit <n>` | Results per page (default 50; the registry caps it at 200). |
+| `--offset <n>` | Results to skip. |
+| `--json` | Print `{"registry", "results", "total"}` as JSON. |
+
+### `mockly info <ref>`
+
+Show a pack's published versions (publish time, tarball digest), its latest
+version, which version the reference's tag or range resolves to, and the
+description, license, owner, tags and mocks of that version. Exits non-zero
+if no version matches. `--json` prints the same as JSON.
+
+```sh
+mockly info payments-team/payments-api
+mockly info acme.internal/payments-team/payments-api:^2.0.0 --json
+```
 
 ### `mockly auth`
 
@@ -247,7 +285,7 @@ Variables read by the pack and registry commands. (`${VAR}` substitution
 inside config files is described in
 [Variables and environment substitution](../getting-started/configuration.md#variables-and-environment-substitution).)
 
-### Client (`start`, `fetch`, `update`, `pack`, `publish`, `auth`, `cache`)
+### Client (`start`, `fetch`, `update`, `search`, `info`, `pack`, `publish`, `auth`, `cache`)
 
 | Variable | Default | Description |
 |---|---|---|

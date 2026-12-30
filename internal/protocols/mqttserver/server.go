@@ -146,10 +146,10 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("mqtt add mock hook: %w", err)
 	}
 
-	ln := listeners.NewTCP(listeners.Config{
+	ln := &tcpListener{TCP: listeners.NewTCP(listeners.Config{
 		ID:      "tcp",
 		Address: fmt.Sprintf(":%d", s.cfg.Port),
-	})
+	}), broker: broker}
 	if err := broker.AddListener(ln); err != nil {
 		return fmt.Errorf("mqtt add listener: %w", err)
 	}
@@ -166,6 +166,27 @@ func (s *Server) Start(ctx context.Context) error {
 	<-ctx.Done()
 	_ = broker.Close()
 	return nil
+}
+
+// tcpListener is mochi-mqtt's TCP listener with a Close that can't
+// deadlock. The broker's own close callback lists the listener's clients
+// with Clients.GetByListener, which takes the clients' read lock and then
+// takes it again (through Len): a client disconnecting at the same moment
+// queues for the write lock in between, and the second read lock then
+// waits behind it forever. GetAll takes the read lock once.
+type tcpListener struct {
+	*listeners.TCP
+	broker *mqtt.Server
+}
+
+func (l *tcpListener) Close(listeners.CloseFn) {
+	l.TCP.Close(func(id string) {
+		for _, cl := range l.broker.Clients.GetAll() {
+			if cl.Net.Listener == id && !cl.Closed() {
+				_ = l.broker.DisconnectClient(cl, packets.ErrServerShuttingDown)
+			}
+		}
+	})
 }
 
 // matchMock returns the first mock whose topic pattern matches the incoming topic.

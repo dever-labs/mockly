@@ -6,10 +6,14 @@ on:
     paths:
       - 'clients/python/**'
       - 'clients/python-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/python-client.yml'
   pull_request:
     paths:
       - 'clients/python/**'
       - 'clients/python-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/python-client.yml'
   workflow_dispatch:
 
 permissions: {}

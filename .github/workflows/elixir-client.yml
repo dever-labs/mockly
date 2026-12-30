@@ -1,0 +1,43 @@
+name: Elixir client CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/elixir-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/elixir-client.yml'
+  pull_request:
+    paths:
+      - 'clients/elixir-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/elixir-client.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # The unit tests only: test_helper.exs excludes the :integration tag, and
+  # those need the Mockly image, so ci.yml runs them in its testcontainers job.
+  # The tests run in the same official image (pinned by digest) ci.yml uses,
+  # as no workflow sets up Elixir on the runner.
+  ci-testcontainers:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: clients/elixir-testcontainers
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      - name: Format check and unit tests
+        env:
+          ELIXIR_IMAGE: elixir:1.17-otp-27@sha256:230d6d952c8fbae32161c5306f1bb4b20114ead71a2eefef48d27c14665c653a
+        run: |
+          docker run --rm -v "${PWD}:/work" -w /work "${ELIXIR_IMAGE}" \
+            sh -c 'mix local.hex --force && mix local.rebar --force && mix deps.get && mix format --check-formatted && mix test'

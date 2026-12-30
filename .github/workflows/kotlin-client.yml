@@ -7,11 +7,15 @@ on:
       - 'clients/kotlin/**'
       - 'clients/java/pom.xml'
       - 'clients/java/src/main/java/**'
+      - 'internal/api/**'
+      - '.github/workflows/kotlin-client.yml'
   pull_request:
     paths:
       - 'clients/kotlin/**'
       - 'clients/java/pom.xml'
       - 'clients/java/src/main/java/**'
+      - 'internal/api/**'
+      - '.github/workflows/kotlin-client.yml'
   workflow_dispatch:
 
 permissions: {}

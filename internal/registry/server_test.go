@@ -153,6 +153,9 @@ func (s *testServer) client(token string) *pack.Client {
 // skipIfRoot skips tests that rely on file permissions being enforced.
 func skipIfRoot(t *testing.T) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory modes do not stop reads or writes on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("file permissions are not enforced for root")
 	}

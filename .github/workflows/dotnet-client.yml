@@ -5,9 +5,13 @@ on:
     branches: [main]
     paths:
       - 'clients/dotnet/**'
+      - 'internal/api/**'
+      - '.github/workflows/dotnet-client.yml'
   pull_request:
     paths:
       - 'clients/dotnet/**'
+      - 'internal/api/**'
+      - '.github/workflows/dotnet-client.yml'
   workflow_dispatch:
 
 permissions: {}

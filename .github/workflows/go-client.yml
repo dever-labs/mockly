@@ -5,9 +5,13 @@ on:
     branches: [main]
     paths:
       - 'clients/go/**'
+      - 'internal/api/**'
+      - '.github/workflows/go-client.yml'
   pull_request:
     paths:
       - 'clients/go/**'
+      - 'internal/api/**'
+      - '.github/workflows/go-client.yml'
   workflow_dispatch:
 
 permissions: {}

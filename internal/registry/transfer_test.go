@@ -890,14 +890,8 @@ func TestPublishIsAnsweredHoweverLongTheStoreTook(t *testing.T) {
 		done <- answer{status, body, err}
 	}()
 	waitFor(t, "the upload to have arrived in full", func() bool {
-		entries, _ := os.ReadDir(filepath.Join(s.storage, "_staging"))
-		for _, e := range entries {
-			if fi, err := e.Info(); err == nil && fi.Size() > 0 {
-				mine, _ := os.Stat(tarball)
-				return fi.Size() == mine.Size()
-			}
-		}
-		return false
+		mine, _ := os.Stat(tarball)
+		return stagedFileSize(s.storage) == mine.Size()
 	})
 	time.Sleep(5 * idle) // several write deadlines' worth of waiting to be stored
 	select {

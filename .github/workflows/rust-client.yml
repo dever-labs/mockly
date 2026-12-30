@@ -6,10 +6,14 @@ on:
     paths:
       - 'clients/rust/**'
       - 'clients/rust-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/rust-client.yml'
   pull_request:
     paths:
       - 'clients/rust/**'
       - 'clients/rust-testcontainers/**'
+      - 'internal/api/**'
+      - '.github/workflows/rust-client.yml'
   workflow_dispatch:
 
 permissions: {}
@@ -36,7 +40,7 @@ jobs:
         run: cargo check
 
       - name: Test
-        run: cargo test --lib
+        run: cargo test
 
   ci-testcontainers:
     runs-on: ubuntu-latest
@@ -56,4 +60,4 @@ jobs:
         run: cargo check
 
       - name: Test
-        run: cargo test --lib
+        run: cargo test

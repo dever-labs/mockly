@@ -5,9 +5,13 @@ on:
     branches: [main]
     paths:
       - 'clients/java/**'
+      - 'internal/api/**'
+      - '.github/workflows/java-client.yml'
   pull_request:
     paths:
       - 'clients/java/**'
+      - 'internal/api/**'
+      - '.github/workflows/java-client.yml'
   workflow_dispatch:
 
 permissions: {}

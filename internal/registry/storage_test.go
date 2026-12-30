@@ -205,7 +205,7 @@ func TestSearchLimitIsCapped(t *testing.T) {
 // refused with 507 before its body is read; reads and readiness are not
 // affected, and the state is visible in /readyz and the storage gauges.
 func TestMinFreeBytes(t *testing.T) {
-	if _, body := newServer(t, nil).get("/readyz", ""); !strings.Contains(string(body), "free_bytes") {
+	if _, body := newServer(t, nil).get("/readyz", ""); !strings.Contains(string(body), `"free_bytes"`) {
 		t.Skip("free space can't be measured on this platform")
 	}
 	s := newServer(t, nil)
@@ -435,7 +435,7 @@ func TestStaleStagingFilesAreClearedAtStartup(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("stale staging entries survived startup: %v", entries)
 	}
-	if fi, _ := os.Stat(staging); fi.Mode().Perm() != 0o700 {
+	if fi, _ := os.Stat(staging); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Errorf("staging directory mode = %o, want 0700", fi.Mode().Perm())
 	}
 }

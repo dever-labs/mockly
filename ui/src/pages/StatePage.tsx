@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getState, setState, deleteStateKey, getStateNamespaces } from '../api/client'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { ErrorText } from '../components/ErrorText'
 
 export function StatePage() {
   const qc = useQueryClient()
@@ -11,7 +12,7 @@ export function StatePage() {
   const [pack, setPack] = useState('')
   const { data: namespaces } = useQuery({ queryKey: ['state-namespaces'], queryFn: getStateNamespaces, refetchInterval: 10000 })
   const packs = namespaces?.namespaces ?? []
-  const { data: state = {}, isLoading } = useQuery({
+  const { data: state = {}, isLoading, error: loadError } = useQuery({
     queryKey: ['state', pack],
     queryFn: () => getState(pack),
     refetchInterval: 3000,
@@ -32,6 +33,7 @@ export function StatePage() {
   return (
     <PageShell title="Runtime State">
       {isLoading && <p className="text-zinc-500 text-sm">Loading...</p>}
+      <ErrorText errors={[loadError, set.error, del.error]} />
 
       {packs.length > 0 && (
         <label className="mb-4 flex items-center gap-2">

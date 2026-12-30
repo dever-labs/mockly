@@ -96,9 +96,10 @@ jobs:
         run: mvn -B test -f clients/kotlin/pom.xml
 
   # ─── Windows tests ──────────────────────────────────────────────────────────
-  # The pack cache, snapshots, file locks and atomic writes have Windows code
-  # paths (LockFileEx, no deleting or renaming an open file, no POSIX modes)
-  # that the Linux job never runs. Only those packages: the protocol servers'
+  # The pack cache, snapshots, file locks and atomic writes, and the registry
+  # server's storage built on them, have Windows code paths (LockFileEx, no
+  # deleting or renaming an open file, no POSIX modes) that the Linux job
+  # never runs. Only those packages: the protocol servers'
   # tests have not been reviewed for Windows. No -race: it needs cgo, which
   # the runner's Go does not set up. Required wherever the Linux test job is
   # (e2e, and build, which every publish job needs).
@@ -124,7 +125,7 @@ jobs:
           cache: false
 
       - name: Run tests
-        run: go test ./internal/pack/... ./cmd/mockly/...
+        run: go test ./internal/pack/... ./internal/registry/... ./cmd/mockly/...
 
   # ─── UI build ───────────────────────────────────────────────────────────────
   ui:

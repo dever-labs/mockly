@@ -1,0 +1,58 @@
+package io.mockly.testcontainers;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MocklyContainerPacksTest {
+
+    @Test
+    void packsAreAppendedToTheDefaultConfig() {
+        MocklyContainer c = new MocklyContainer().withPacks("localhost:5000/acme/pay:^1.0.0", "team/o'neil");
+        String cfg = c.getRenderedConfig();
+        assertTrue(cfg.startsWith(c.getConfiguredYaml()));
+        assertTrue(cfg.endsWith("packs:\n  - ref: 'localhost:5000/acme/pay:^1.0.0'\n  - ref: 'team/o''neil'\n"), cfg);
+        assertEquals(List.of("start", "-c", "/config/mockly.yaml"), c.getStartCommand());
+    }
+
+    @Test
+    void packsAreAppendedToAnInlineConfigInEitherOrder() {
+        assertEquals("protocols: {}\npacks:\n  - ref: 'a/b:1.0.0'\n",
+                new MocklyContainer().withPacks("a/b:1.0.0").withInlineConfig("protocols: {}").getRenderedConfig());
+        assertEquals("protocols: {}\npacks:\n  - ref: 'a/b:1.0.0'\n",
+                new MocklyContainer().withInlineConfig("protocols: {}").withPacks("a/b:1.0.0").getRenderedConfig());
+    }
+
+    @Test
+    void noPacksLeavesTheConfigAlone() {
+        MocklyContainer c = new MocklyContainer();
+        assertEquals(c.getConfiguredYaml(), c.getRenderedConfig());
+    }
+
+    @Test
+    void flagsAreAdded() {
+        MocklyContainer c = new MocklyContainer().withFrozenLockfile().withOffline();
+        assertEquals(List.of("start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline"), c.getStartCommand());
+    }
+
+    @Test
+    void registryTokenAndCacheDirSetTheEnvironment() {
+        MocklyContainer c = new MocklyContainer()
+                .withRegistryToken("localhost:5055", "tok")
+                .withCacheDir(java.nio.file.Path.of("/host/cache"));
+        assertEquals("tok", c.getEnvMap().get("MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055"));
+        assertEquals(MocklyContainer.CONTAINER_CACHE_DIR, c.getEnvMap().get("MOCKLY_CACHE_DIR"));
+        assertTrue(c.getBinds().stream().anyMatch(b ->
+                b.getPath().equals("/host/cache") && b.getVolume().getPath().equals(MocklyContainer.CONTAINER_CACHE_DIR)));
+    }
+
+    @Test
+    void invalidRegistryHostNamesHostNotToken() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new MocklyContainer().withRegistryToken("bad host", "s3cr3t"));
+        assertTrue(e.getMessage().contains("bad host"));
+        assertFalse(e.getMessage().contains("s3cr3t"));
+    }
+}

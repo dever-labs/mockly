@@ -41,6 +41,8 @@ public class MocklyServer implements AutoCloseable {
 
     private final Process process;
     private final Path configFile;
+    /** The temp directory doStart created for the config, removed on stop. */
+    private Path configDir;
     private final HttpClient httpClient;
 
     private MocklyServer(Process process, Path configFile, int httpPort, int apiPort) {
@@ -60,11 +62,13 @@ public class MocklyServer implements AutoCloseable {
     // -------------------------------------------------------------------------
 
     public static MocklyServer create(MocklyConfig config) throws IOException, InterruptedException {
+        RegistryTokens.toEnv(config.getRegistryTokens()); // fail fast on an invalid host
         String binaryPath = resolveBinaryPath(config);
         return startWithRetry(binaryPath, config, 3);
     }
 
     public static MocklyServer ensure(MocklyConfig config) throws IOException, InterruptedException {
+        RegistryTokens.toEnv(config.getRegistryTokens()); // fail fast on an invalid host
         String binaryPath = config.getBinaryPath();
         if (binaryPath == null) {
             MocklyInstaller.InstallOptions opts = MocklyInstaller.InstallOptions.builder()
@@ -85,7 +89,9 @@ public class MocklyServer implements AutoCloseable {
             process.destroy();
             process.waitFor();
         }
-        if (configFile != null) {
+        if (configDir != null) {
+            deleteDir(configDir);
+        } else if (configFile != null) {
             try { Files.deleteIfExists(configFile); } catch (IOException ignored) { }
         }
     }
@@ -420,7 +426,18 @@ public class MocklyServer implements AutoCloseable {
     private static MocklyServer doStart(String binaryPath, MocklyConfig config, int httpPort, int apiPort)
             throws IOException, InterruptedException {
 
-        Path configFile = writeConfig(httpPort, apiPort, config.getScenarios());
+        // A directory of its own: `mockly start` reads and writes mockly.lock next to the config.
+        Path dir = Files.createTempDirectory("mockly-");
+        Path configFile;
+        try {
+            configFile = writeConfig(dir, httpPort, apiPort, config.getScenarios(), config.getPacks());
+            if (config.getLockFile() != null && Files.exists(config.getLockFile())) {
+                Files.copy(config.getLockFile(), dir.resolve("mockly.lock"));
+            }
+        } catch (IOException e) {
+            deleteDir(dir);
+            throw e;
+        }
 
         List<String> cmd = new ArrayList<>();
         cmd.add(binaryPath);
@@ -429,17 +446,30 @@ public class MocklyServer implements AutoCloseable {
         cmd.add(configFile.toAbsolutePath().toString());
         cmd.add("--api-port");
         cmd.add(String.valueOf(apiPort));
+        if (config.isFrozenLockfile()) cmd.add("--frozen-lockfile");
+        if (config.isOffline()) cmd.add("--offline");
         cmd.addAll(config.getExtraArgs());
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         pb.inheritIO();
+        pb.environment().putAll(RegistryTokens.toEnv(config.getRegistryTokens()));
 
-        Process process = pb.start();
+        Process process;
+        try {
+            process = pb.start();
+        } catch (IOException e) {
+            deleteDir(dir);
+            throw e;
+        }
         MocklyServer server = new MocklyServer(process, configFile, httpPort, apiPort);
+        server.configDir = dir;
 
         try {
             server.waitReady(config.getStartupTimeoutMs());
+            if (config.isUpdateLock() && config.getLockFile() != null) {
+                copyBackLock(dir.resolve("mockly.lock"), config.getLockFile());
+            }
         } catch (IOException e) {
             server.stop();
             throw e;
@@ -448,7 +478,41 @@ public class MocklyServer implements AutoCloseable {
         return server;
     }
 
+    /** Writes the lock mockly used back to the project's lock file when it differs. */
+    private static void copyBackLock(Path src, Path dst) throws IOException {
+        if (!Files.exists(src)) {
+            return; // no packs: mockly never wrote one
+        }
+        byte[] data = Files.readAllBytes(src);
+        if (Files.exists(dst) && java.util.Arrays.equals(Files.readAllBytes(dst), data)) {
+            return;
+        }
+        Path parent = dst.toAbsolutePath().getParent();
+        Path tmp = Files.createTempFile(parent, ".mockly.lock-", "");
+        try {
+            Files.write(tmp, data);
+            Files.move(tmp, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    /** Removes the temporary directory holding a generated config. */
+    private static void deleteDir(Path dir) {
+        try (java.util.stream.Stream<Path> paths = Files.walk(dir)) {
+            paths.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (IOException ignored) { }
+            });
+        } catch (IOException ignored) { }
+    }
+
     private static Path writeConfig(int httpPort, int apiPort, List<Scenario> scenarios) throws IOException {
+        return writeConfig(Files.createTempDirectory("mockly-"), httpPort, apiPort, scenarios, List.of());
+    }
+
+    private static Path writeConfig(Path dir, int httpPort, int apiPort, List<Scenario> scenarios, List<String> packs)
+            throws IOException {
         StringBuilder yaml = new StringBuilder();
         yaml.append("mockly:\n  api:\n    port: ").append(apiPort)
             .append("\nprotocols:\n  http:\n    enabled: true\n    port: ").append(httpPort).append("\n");
@@ -492,9 +556,16 @@ public class MocklyServer implements AutoCloseable {
             }
         }
 
-        Path tmp = Files.createTempFile("mockly-config-", ".yaml");
-        Files.writeString(tmp, yaml.toString());
-        return tmp;
+        if (packs != null && !packs.isEmpty()) {
+            yaml.append("packs:\n");
+            for (String ref : packs) {
+                yaml.append("  - ref: ").append(yamlStr(ref)).append("\n");
+            }
+        }
+
+        Path file = dir.resolve("mockly.yaml");
+        Files.writeString(file, yaml.toString());
+        return file;
     }
 
     private static String yamlStr(String s) {

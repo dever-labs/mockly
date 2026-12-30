@@ -90,6 +90,28 @@ type FaultConfig struct {
 // Options controls MocklyServer startup.
 type Options struct {
 	Scenarios []Scenario
+
+	// Packs are mock pack references ("[host/]namespace/name[:tag]", the
+	// ref of a mockly.yaml packs: entry) merged into the server at startup.
+	Packs []string
+	// LockFile is the path of the project's mockly.lock. When set and the
+	// file exists it is copied next to the generated config before start,
+	// so the versions it pins are used.
+	LockFile string
+	// UpdateLock writes the mockly.lock the server ended up with back to
+	// LockFile (only if it changed). Off by default, so a test run never
+	// rewrites a committed lock behind your back.
+	UpdateLock bool
+	// FrozenLockfile passes --frozen-lockfile: fail unless LockFile pins
+	// exactly the declared packs, and verify every pack against it.
+	FrozenLockfile bool
+	// Offline passes --offline: packs come from the lock and the local
+	// cache only, the network is never used.
+	Offline bool
+	// RegistryTokens maps a registry host ("host[:port]") to a bearer token.
+	// Each is set as MOCKLY_REGISTRY_TOKEN_<HOST> (see RegistryTokenEnvVar)
+	// in the environment of the mockly process only.
+	RegistryTokens map[string]string
 }
 
 // InstallOptions controls binary download behaviour.

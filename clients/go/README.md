@@ -99,6 +99,21 @@ err = server.ActivateScenario("payments-down", mocklydriver.InPack("registry.exa
 
 The Testcontainers module (`testcontainersmockly.InPack`) takes the same option on the same methods.
 
+### Starting with mock packs
+
+`Options.Packs` declares mock packs (the `ref` of a `packs:` entry) for the generated config. `LockFile` is the project's `mockly.lock`, copied next to that config before start so its pins are used; set `UpdateLock` to write a changed lock back (off by default). `FrozenLockfile` and `Offline` pass `--frozen-lockfile` / `--offline`, and `RegistryTokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokenEnvVar(host)` returns the name):
+
+```go
+server, err := mocklydriver.Create(mocklydriver.Options{
+    Packs:          []string{"registry.example.com/acme/payments:^1.0.0"},
+    LockFile:       "testdata/mockly.lock",
+    FrozenLockfile: true,
+    RegistryTokens: map[string]string{"registry.example.com": os.Getenv("REGISTRY_TOKEN")},
+})
+```
+
+A pack's mocks are served on the ports the pack declares. The Testcontainers module has `WithPacks`, `WithLockFile`, `WithFrozenLockfile`, `WithOffline`, `WithRegistryTokens`, `WithCacheDir` and `WithExposedPorts`. See [Using packs](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md).
+
 ### `Server` fields
 
 | Field | Description |
@@ -138,7 +153,13 @@ type FaultConfig struct {
 }
 
 type Options struct {
-    Scenarios []Scenario
+    Scenarios      []Scenario
+    Packs          []string          // mock pack refs for the config's packs:
+    LockFile       string            // project mockly.lock, copied in before start
+    UpdateLock     bool              // write a changed lock back to LockFile
+    FrozenLockfile bool              // --frozen-lockfile
+    Offline        bool              // --offline
+    RegistryTokens map[string]string // host → token (MOCKLY_REGISTRY_TOKEN_<HOST>)
 }
 
 type InstallOptions struct {

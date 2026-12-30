@@ -77,6 +77,38 @@ server, err := mocklydriver.Ensure(
 )
 ```
 
+### Starting with mock packs
+
+`Packs` declares [mock packs](../packs/using-packs.md) (the `ref` of a
+`packs:` entry in `mockly.yaml`) to merge into the server at startup:
+
+```go
+server, err := mocklydriver.Create(mocklydriver.Options{
+    Packs:    []string{"mockly-registry.acme.internal/payments-team/payments-api:^2.3.0"},
+    LockFile: "testdata/mockly.lock", // the project's committed lock
+    // UpdateLock: true,              // write a changed lock back to LockFile
+    FrozenLockfile: os.Getenv("CI") != "",
+    RegistryTokens: map[string]string{
+        "mockly-registry.acme.internal": os.Getenv("ACME_REGISTRY_TOKEN"),
+    },
+})
+```
+
+| Field | Description |
+|---|---|
+| `Packs []string` | Pack references, written to the generated config's `packs:` list. |
+| `LockFile string` | The project's `mockly.lock`. Copied next to the generated config before start (when it exists), so the versions it pins are used. |
+| `UpdateLock bool` | After a successful start, write the lock Mockly ended up with back to `LockFile` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
+| `FrozenLockfile bool` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
+| `Offline bool` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `RegistryTokens map[string]string` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`mocklydriver.RegistryTokenEnvVar(host)` gives the name). |
+
+The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
+directory), shared with the `mockly` CLI. A pack's mocks are served on the
+ports the pack declares — an HTTP pack on its own port is reachable at
+`http://127.0.0.1:<that port>`, not at `server.HTTPBase`. Address a pack's
+mocks, scenarios and state with `mocklydriver.InPack(...)`.
+
 ## API reference
 
 ### Mocks
@@ -452,6 +484,12 @@ func TestReturnsUserFromContainer(t *testing.T) {
 
 - `Run(ctx, opts...)` to start the container
 - `WithImage(image)` and `WithInlineConfig(yaml)` startup options
+- Mock packs: `WithPacks(refs...)` (appended to the config as `packs:`),
+  `WithLockFile(hostPath)` (copied to `/config/mockly.lock`),
+  `WithFrozenLockfile()`, `WithOffline()`, `WithRegistryTokens(map)` (container
+  environment), `WithCacheDir(hostDir)` (bind-mounted as `MOCKLY_CACHE_DIR`;
+  must be writable by UID 65532 for downloads and `--frozen-lockfile`) and
+  `WithExposedPorts(ports...)` for ports a pack's own servers listen on
 - `HTTPBase(ctx)` / `APIBase(ctx)`
 - `AddMock`, `DeleteMock`, `Reset`
 - `ActivateScenario`, `DeactivateScenario`

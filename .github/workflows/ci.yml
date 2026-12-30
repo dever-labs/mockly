@@ -215,9 +215,23 @@ jobs:
           check-latest: true
           cache: false
 
+      # A host mockly binary for the pack end-to-end tests: they run
+      # `mockly registry serve`, publish a pack to it and pull it in through
+      # the Go driver, and fill a pack cache the container then serves from.
+      - name: Build mockly for the pack end-to-end tests
+        run: go build -o "${RUNNER_TEMP}/mockly" ./cmd/mockly
+
+      - name: Run Go driver pack end-to-end test
+        run: go test -tags integration -run Integration ./ -timeout 120s
+        working-directory: clients/go
+        env:
+          MOCKLY_BINARY_PATH: ${{ runner.temp }}/mockly
+
       - name: Run Go testcontainers tests
         run: go test -tags integration ./... -timeout 120s
         working-directory: clients/go/testcontainers
+        env:
+          MOCKLY_BINARY_PATH: ${{ runner.temp }}/mockly
 
       # Node
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node@v7.2.0

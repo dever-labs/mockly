@@ -207,6 +207,27 @@ func (s *Server) buildMetadataResponse(r *bytes.Reader) []byte {
 	return out.Bytes()
 }
 
+// Kafka error codes used in Produce responses.
+const (
+	errCorruptMessage   int16 = 2
+	errMessageTooLarge  int16 = 10
+	maxProduceRecordSet       = 10 * 1024 * 1024
+)
+
+type produceResult struct {
+	topic     string
+	partition int32
+	errorCode int16 // -1 means "not set": success unless a fault fires
+}
+
+// handleProduce answers a Produce v0 request (the only version advertised by
+// ApiVersions): [topic [partition error_code base_offset]].
+//
+// A record set whose length is over maxProduceRecordSet (or negative) is not
+// read or stored; that partition is answered with MESSAGE_TOO_LARGE (or
+// CORRUPT_MESSAGE for a negative length). Its bytes cannot be skipped, so any
+// partitions after it in the request are unreadable and get no response;
+// partitions before it are handled normally.
 func (s *Server) handleProduce(r *bytes.Reader, fault *config.KafkaFault) []byte {
 	var requiredAcks int16
 	var timeout int32
@@ -214,10 +235,8 @@ func (s *Server) handleProduce(r *bytes.Reader, fault *config.KafkaFault) []byte
 	_ = binary.Read(r, binary.BigEndian, &timeout)
 	var numTopics int32
 	_ = binary.Read(r, binary.BigEndian, &numTopics)
-	responses := make([]struct {
-		topic     string
-		partition int32
-	}, 0)
+	var responses []produceResult
+topics:
 	for i := int32(0); i < numTopics; i++ {
 		topic := readKafkaString(r)
 		var numPartitions int32
@@ -227,18 +246,20 @@ func (s *Server) handleProduce(r *bytes.Reader, fault *config.KafkaFault) []byte
 			var recordSetLen int32
 			_ = binary.Read(r, binary.BigEndian, &partition)
 			_ = binary.Read(r, binary.BigEndian, &recordSetLen)
-			if recordSetLen < 0 || recordSetLen > 10*1024*1024 {
-				return nil
+			if recordSetLen < 0 || recordSetLen > maxProduceRecordSet {
+				code := errMessageTooLarge
+				if recordSetLen < 0 {
+					code = errCorruptMessage
+				}
+				responses = append(responses, produceResult{topic: topic, partition: partition, errorCode: code})
+				break topics
 			}
 			recordSet := make([]byte, recordSetLen)
 			_, _ = io.ReadFull(r, recordSet)
 			key, value := parseMessageSet(recordSet)
 			s.messages.Add(config.ProducedKafkaMessage{ID: fmt.Sprintf("%d", time.Now().UnixNano()), Topic: topic, Partition: partition, Key: key, Value: value, Timestamp: time.Now().UTC().Format(time.RFC3339)})
 			s.log.Log(logger.Entry{Protocol: "kafka", Method: "PRODUCE", Path: topic, Status: 0, Body: value})
-			responses = append(responses, struct {
-				topic     string
-				partition int32
-			}{topic: topic, partition: partition})
+			responses = append(responses, produceResult{topic: topic, partition: partition, errorCode: -1})
 		}
 	}
 	out := new(bytes.Buffer)
@@ -247,11 +268,14 @@ func (s *Server) handleProduce(r *bytes.Reader, fault *config.KafkaFault) []byte
 		writeKafkaString(out, resp.topic)
 		_ = binary.Write(out, binary.BigEndian, int32(1))
 		_ = binary.Write(out, binary.BigEndian, resp.partition)
-		errorCode := int16(0)
-		if fault != nil && s.scenarios.RollFault(fault.ErrorRate) {
-			errorCode = fault.ErrorCode
-			if errorCode == 0 {
-				errorCode = 5
+		errorCode := resp.errorCode
+		if errorCode < 0 {
+			errorCode = 0
+			if fault != nil && s.scenarios.RollFault(fault.ErrorRate) {
+				errorCode = fault.ErrorCode
+				if errorCode == 0 {
+					errorCode = 5
+				}
 			}
 		}
 		_ = binary.Write(out, binary.BigEndian, errorCode)

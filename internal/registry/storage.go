@@ -196,12 +196,8 @@ func (u *usage) load(root string) error {
 func (u *usage) reserve(namespace string, size int64) (done func(stored bool), err error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.maxTotal > 0 && u.total+size > u.maxTotal {
-		return nil, fmt.Errorf("%w: the registry holds %d bytes of packs and this one (%d bytes) would take it over its %d-byte limit (max_storage_bytes)", errQuota, u.total, size, u.maxTotal)
-	}
-	if u.maxPerNS > 0 && u.byNamespace[namespace]+size > u.maxPerNS {
-		return nil, fmt.Errorf("%w: namespace %q holds %d bytes of packs and this one (%d bytes) would take it over the %d-byte limit per namespace (max_namespace_bytes)",
-			errQuota, namespace, u.byNamespace[namespace], size, u.maxPerNS)
+	if err := u.checkLocked(namespace, size); err != nil {
+		return nil, err
 	}
 	if u.byNamespace == nil {
 		u.byNamespace = map[string]int64{}
@@ -220,6 +216,28 @@ func (u *usage) reserve(namespace string, size int64) (done func(stored bool), e
 			u.byNamespace[namespace] -= size
 		})
 	}, nil
+}
+
+// fits reports, as an error wrapping errQuota, whether size more bytes
+// would take namespace or the registry over its limit. It is a look, not a
+// reservation: it sets nothing aside, so a look made at the same time as
+// another publish's never counts that publish's bytes.
+func (u *usage) fits(namespace string, size int64) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.checkLocked(namespace, size)
+}
+
+// checkLocked is fits with u.mu held.
+func (u *usage) checkLocked(namespace string, size int64) error {
+	if u.maxTotal > 0 && u.total+size > u.maxTotal {
+		return fmt.Errorf("%w: the registry holds %d bytes of packs and this one (%d bytes) would take it over its %d-byte limit (max_storage_bytes)", errQuota, u.total, size, u.maxTotal)
+	}
+	if u.maxPerNS > 0 && u.byNamespace[namespace]+size > u.maxPerNS {
+		return fmt.Errorf("%w: namespace %q holds %d bytes of packs and this one (%d bytes) would take it over the %d-byte limit per namespace (max_namespace_bytes)",
+			errQuota, namespace, u.byNamespace[namespace], size, u.maxPerNS)
+	}
+	return nil
 }
 
 func (u *usage) totalBytes() int64 {

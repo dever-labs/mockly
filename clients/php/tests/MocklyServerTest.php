@@ -346,6 +346,12 @@ final class MocklyServerTest extends TestCase
             [$summary, fn (?string $p) => $this->server()->waitForCalls('m1', 1, 1, $p), 'POST', "/api/calls/http/m1/wait?{$q}", '/api/calls/http/m1/wait'],
             ['[]', fn (?string $p) => $this->server()->getLogs('m1', $p), 'GET', "/api/logs?matched_id=m1&{$q}", '/api/logs?matched_id=m1'],
             [json_encode(['count' => 0]), fn (?string $p) => $this->server()->getLogsCount('m1', $p), 'GET', "/api/logs/count?matched_id=m1&{$q}", '/api/logs/count?matched_id=m1'],
+            [json_encode(['id' => 'sc1', 'name' => 'sc1', 'patches' => []]), fn (?string $p) => $this->server()->getScenario('sc1', $p), 'GET', "/api/scenarios/sc1?{$q}", '/api/scenarios/sc1'],
+            ['{}', fn (?string $p) => $this->server()->activateScenario('sc1', $p), 'POST', "/api/scenarios/sc1/activate?{$q}", '/api/scenarios/sc1/activate'],
+            ['{}', fn (?string $p) => $this->server()->deactivateScenario('sc1', $p), 'POST', "/api/scenarios/sc1/deactivate?{$q}", '/api/scenarios/sc1/deactivate'],
+            ['{}', fn (?string $p) => $this->server()->getState($p), 'GET', "/api/state?{$q}", '/api/state'],
+            ['{"k":"v"}', fn (?string $p) => $this->server()->setState(['k' => 'v'], $p), 'POST', "/api/state?{$q}", '/api/state'],
+            ['{}', fn (?string $p) => $this->server()->deleteState('k', $p), 'DELETE', "/api/state/k?{$q}", '/api/state/k'],
         ];
         foreach ($cases as [$body, $call, $method, $withPack, $bare]) {
             self::$fake->setResponse(200, $body);
@@ -359,6 +365,15 @@ final class MocklyServerTest extends TestCase
         self::$fake->setResponse(200, $summary);
         $this->server()->waitForCalls('m1', pack: $pack);
         self::assertSame("/api/calls/http/m1/wait?{$q}", self::$fake->lastRequest()['full_path']);
+    }
+
+    public function testIdsAreEncodedLikeEncodeURIComponent(): void
+    {
+        self::$fake->setResponse(200, '{}');
+        $this->server()->activateScenario('a/b?c%d');
+        self::assertSame('/api/scenarios/a%2Fb%3Fc%25d/activate', self::$fake->lastRequest()['full_path']);
+        $this->server()->deleteState('a/b?c%d', 'h/n/p');
+        self::assertSame('/api/state/a%2Fb%3Fc%25d?pack=h%2Fn%2Fp', self::$fake->lastRequest()['full_path']);
     }
 
     public function testGetLogsParsesMatchedSource(): void

@@ -159,7 +159,7 @@ so they can be passed directly to any existing `MocklyServer` method.
 ## Coroutine Support
 
 Every `MocklyServer` method performs blocking I/O. For use inside `suspend` functions, this module provides a
-generic escape hatch plus a handful of named wrappers that run on `Dispatchers.IO`:
+generic escape hatch plus a named wrapper for every public `MocklyServer` method, all running on `Dispatchers.IO`:
 
 ```kotlin
 import io.mockly.driver.kotlin.*
@@ -187,7 +187,15 @@ suspend fun startServer() = mocklyServerSuspending { httpPort = 0 }
 | `server.setFaultSuspending(config)` | `server.setFault(config)` |
 | `server.clearFaultSuspending()` | `server.clearFault()` |
 | `server.waitForCallsSuspending(mockId, count, timeout)` | `server.waitForCalls(mockId, count, timeout)` |
+| `server.listMocksSuspending()` / `updateMockSuspending(id, mock)` / `patchMockSuspending(id, patch)` / `deleteMockSuspending(id)` | `listMocks()` / `updateMock(...)` / `patchMock(...)` / `deleteMock(...)` |
+| `server.listScenariosSuspending()` / `getScenarioSuspending(id)` / `updateScenarioSuspending(id, scenario)` / `deleteScenarioSuspending(id)` / `listActiveScenariosSuspending()` | the matching scenario methods |
+| `server.getStateSuspending()` / `setStateSuspending(kvMap)` / `deleteStateSuspending(key)` | `getState()` / `setState(...)` / `deleteState(...)` |
+| `server.getLogsSuspending(matchedId?)` / `getLogsCountSuspending(matchedId?)` / `clearLogsSuspending()` | `getLogs(...)` / `getLogsCount(...)` / `clearLogs()` |
+| `server.getCallsSuspending(mockId)` / `clearCallsSuspending(mockId)` / `clearAllCallsSuspending()` | `getCalls(...)` / `clearCalls(...)` / `clearAllCalls()` |
+| `server.stopSuspending()` | `server.stop()` |
 | `server.io { ... }` | Any other blocking `MocklyServer` call |
+
+Every wrapper of a method that takes a pack in the Java client — `getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState`, `deleteState` — has an overload with a trailing `pack: String?` (a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`; `null` is the local config's), e.g. `server.activateScenarioSuspending("payments-down", "registry.example.com/acme/payments")`.
 
 ---
 

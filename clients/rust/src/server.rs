@@ -65,7 +65,7 @@ impl MocklyServer {
     ) -> Result<Mock, Box<dyn std::error::Error>> {
         let resp = self
             .client
-            .put(format!("{}/api/mocks/http/{}", self.api_base, id))
+            .put(format!("{}/api/mocks/http/{}", self.api_base, segment(id)))
             .json(mock)
             .send()?;
         expect_json(resp, 200, "update_mock")
@@ -78,7 +78,7 @@ impl MocklyServer {
     ) -> Result<Mock, Box<dyn std::error::Error>> {
         let resp = self
             .client
-            .patch(format!("{}/api/mocks/http/{}", self.api_base, id))
+            .patch(format!("{}/api/mocks/http/{}", self.api_base, segment(id)))
             .json(patch)
             .send()?;
         expect_json(resp, 200, "patch_mock")
@@ -87,16 +87,24 @@ impl MocklyServer {
     pub fn delete_mock(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
         let resp = self
             .client
-            .delete(format!("{}/api/mocks/http/{}", self.api_base, id))
+            .delete(format!("{}/api/mocks/http/{}", self.api_base, segment(id)))
             .send()?;
         check_status(resp, 200, "delete_mock")
     }
 
     pub fn get_state(&self) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .get(format!("{}/api/state", self.api_base))
-            .send()?;
+        self.get_state_in_pack(None)
+    }
+
+    /// As [`get_state`](Self::get_state), for the own state namespace of mock
+    /// pack `pack` (`host/namespace/name`, sent as `?pack=`); `None` means
+    /// the local state.
+    pub fn get_state_in_pack(
+        &self,
+        pack: Option<&str>,
+    ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+        let url = with_query(format!("{}/api/state", self.api_base), &[("pack", pack)])?;
+        let resp = self.client.get(url).send()?;
         expect_json(resp, 200, "get_state")
     }
 
@@ -104,19 +112,37 @@ impl MocklyServer {
         &self,
         state: &HashMap<String, String>,
     ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .post(format!("{}/api/state", self.api_base))
-            .json(state)
-            .send()?;
+        self.set_state_in_pack(None, state)
+    }
+
+    /// As [`set_state`](Self::set_state), in the state namespace of mock pack
+    /// `pack`; `None` means the local state.
+    pub fn set_state_in_pack(
+        &self,
+        pack: Option<&str>,
+        state: &HashMap<String, String>,
+    ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+        let url = with_query(format!("{}/api/state", self.api_base), &[("pack", pack)])?;
+        let resp = self.client.post(url).json(state).send()?;
         expect_json(resp, 200, "set_state")
     }
 
     pub fn delete_state(&self, key: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .delete(format!("{}/api/state/{}", self.api_base, key))
-            .send()?;
+        self.delete_state_in_pack(None, key)
+    }
+
+    /// As [`delete_state`](Self::delete_state), in the state namespace of
+    /// mock pack `pack`; `None` means the local state.
+    pub fn delete_state_in_pack(
+        &self,
+        pack: Option<&str>,
+        key: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/state/{}", self.api_base, segment(key)),
+            &[("pack", pack)],
+        )?;
+        let resp = self.client.delete(url).send()?;
         check_status(resp, 200, "delete_state")
     }
 
@@ -189,10 +215,21 @@ impl MocklyServer {
     }
 
     pub fn get_scenario(&self, id: &str) -> Result<Scenario, Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .get(format!("{}/api/scenarios/{}", self.api_base, id))
-            .send()?;
+        self.get_scenario_in_pack(None, id)
+    }
+
+    /// Returns the scenario with that ID in mock pack `pack`
+    /// (`host/namespace/name`, sent as `?pack=`); `None` means the local one.
+    pub fn get_scenario_in_pack(
+        &self,
+        pack: Option<&str>,
+        id: &str,
+    ) -> Result<Scenario, Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/scenarios/{}", self.api_base, segment(id)),
+            &[("pack", pack)],
+        )?;
+        let resp = self.client.get(url).send()?;
         expect_json(resp, 200, "get_scenario")
     }
 
@@ -203,7 +240,7 @@ impl MocklyServer {
     ) -> Result<Scenario, Box<dyn std::error::Error>> {
         let resp = self
             .client
-            .put(format!("{}/api/scenarios/{}", self.api_base, id))
+            .put(format!("{}/api/scenarios/{}", self.api_base, segment(id)))
             .json(scenario)
             .send()?;
         expect_json(resp, 200, "update_scenario")
@@ -212,7 +249,7 @@ impl MocklyServer {
     pub fn delete_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
         let resp = self
             .client
-            .delete(format!("{}/api/scenarios/{}", self.api_base, id))
+            .delete(format!("{}/api/scenarios/{}", self.api_base, segment(id)))
             .send()?;
         check_status(resp, 200, "delete_scenario")
     }
@@ -236,21 +273,40 @@ impl MocklyServer {
     }
 
     pub fn activate_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .post(format!("{}/api/scenarios/{}/activate", self.api_base, id))
-            .send()?;
+        self.activate_scenario_in_pack(None, id)
+    }
+
+    /// Activates the scenario with that ID in mock pack `pack`
+    /// (`host/namespace/name`, sent as `?pack=`); `None` means the local one.
+    pub fn activate_scenario_in_pack(
+        &self,
+        pack: Option<&str>,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/scenarios/{}/activate", self.api_base, segment(id)),
+            &[("pack", pack)],
+        )?;
+        let resp = self.client.post(url).send()?;
         check_status(resp, 200, "activate_scenario")
     }
 
     pub fn deactivate_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .post(format!(
-                "{}/api/scenarios/{}/deactivate",
-                self.api_base, id
-            ))
-            .send()?;
+        self.deactivate_scenario_in_pack(None, id)
+    }
+
+    /// Deactivates the scenario with that ID in mock pack `pack`; `None`
+    /// means the local one.
+    pub fn deactivate_scenario_in_pack(
+        &self,
+        pack: Option<&str>,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let url = with_query(
+            format!("{}/api/scenarios/{}/deactivate", self.api_base, segment(id)),
+            &[("pack", pack)],
+        )?;
+        let resp = self.client.post(url).send()?;
         check_status(resp, 200, "deactivate_scenario")
     }
 
@@ -289,7 +345,7 @@ impl MocklyServer {
         mock_id: &str,
     ) -> Result<CallSummary, Box<dyn std::error::Error>> {
         let url = with_query(
-            format!("{}/api/calls/http/{}", self.api_base, mock_id),
+            format!("{}/api/calls/http/{}", self.api_base, segment(mock_id)),
             &[("pack", pack)],
         )?;
         let resp = self.client.get(url).send()?;
@@ -309,7 +365,7 @@ impl MocklyServer {
         mock_id: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let url = with_query(
-            format!("{}/api/calls/http/{}", self.api_base, mock_id),
+            format!("{}/api/calls/http/{}", self.api_base, segment(mock_id)),
             &[("pack", pack)],
         )?;
         let resp = self.client.delete(url).send()?;
@@ -350,7 +406,7 @@ impl MocklyServer {
             "timeout": format!("{}s", timeout_secs),
         });
         let url = with_query(
-            format!("{}/api/calls/http/{}/wait", self.api_base, mock_id),
+            format!("{}/api/calls/http/{}/wait", self.api_base, segment(mock_id)),
             &[("pack", pack)],
         )?;
         let resp = self
@@ -595,6 +651,20 @@ fn check_status(
     }
 }
 
+/// Percent-encodes `value` as one path segment, as JavaScript's
+/// `encodeURIComponent` does, so that an id holding `/`, `?` or `%` stays a
+/// single segment.
+fn segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// Parses `base` and appends the given (non-empty) query parameters, URL-encoded.
 fn with_query(
     base: String,
@@ -607,6 +677,18 @@ fn with_query(
         }
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment;
+
+    #[test]
+    fn segment_encodes_like_encode_uri_component() {
+        assert_eq!(segment("get-user_1.v2~x"), "get-user_1.v2~x");
+        assert_eq!(segment("a/b?c%d e#f"), "a%2Fb%3Fc%25d%20e%23f");
+        assert_eq!(segment("é"), "%C3%A9");
+    }
 }
 
 /// Test helpers – accessible from integration tests via `mockly_driver::server::test_helpers`.

@@ -41,6 +41,27 @@ func TestCallHelpersSendPack(t *testing.T) {
 			_, err := c.GetLogsCount(ctx, "m1", o...)
 			return err
 		}, "GET /api/logs/count?matched_id=m1&" + enc, "GET /api/logs/count?matched_id=m1"},
+		{"GetScenario", `{"id":"sc1","name":"sc1","patches":[]}`, func(c *MocklyContainer, o ...mocklydriver.CallOption) error {
+			_, err := c.GetScenario(ctx, "sc1", o...)
+			return err
+		}, "GET /api/scenarios/sc1?" + enc, "GET /api/scenarios/sc1?"},
+		{"ActivateScenario", `{}`, func(c *MocklyContainer, o ...mocklydriver.CallOption) error {
+			return c.ActivateScenario(ctx, "sc1", o...)
+		}, "POST /api/scenarios/sc1/activate?" + enc, "POST /api/scenarios/sc1/activate?"},
+		{"DeactivateScenario", `{}`, func(c *MocklyContainer, o ...mocklydriver.CallOption) error {
+			return c.DeactivateScenario(ctx, "sc1", o...)
+		}, "POST /api/scenarios/sc1/deactivate?" + enc, "POST /api/scenarios/sc1/deactivate?"},
+		{"GetState", `{}`, func(c *MocklyContainer, o ...mocklydriver.CallOption) error {
+			_, err := c.GetState(ctx, o...)
+			return err
+		}, "GET /api/state?" + enc, "GET /api/state?"},
+		{"SetState", `{"k":"v"}`, func(c *MocklyContainer, o ...mocklydriver.CallOption) error {
+			_, err := c.SetState(ctx, map[string]string{"k": "v"}, o...)
+			return err
+		}, "POST /api/state?" + enc, "POST /api/state?"},
+		{"DeleteState", `{}`, func(c *MocklyContainer, o ...mocklydriver.CallOption) error {
+			return c.DeleteState(ctx, "k", o...)
+		}, "DELETE /api/state/k?" + enc, "DELETE /api/state/k?"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

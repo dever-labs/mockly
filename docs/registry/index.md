@@ -21,6 +21,15 @@ web UI.
 - [Releasing mockly-packs.dever.dk](release-and-rollback.md) — how the public
   registry run by dever-labs is released, verified and rolled back.
 
+**Platforms.** Run the registry server on Linux or macOS in production. It
+builds and runs on Windows, for trying it out, with two limits there:
+[`min_free_bytes`](configuration.md#limits) is not enforced and `/readyz`
+reports no `free_bytes`/`total_bytes` (free space is not measured); and the
+locks on individual files being rewritten only exclude writers in the same
+process. The [storage directory lock](#one-registry-per-storage-directory)
+(`LockFileEx`) still keeps a second registry process off the directory, so a
+single registry is unaffected, but nothing else should write into its storage.
+
 ## Quick start
 
 ```sh

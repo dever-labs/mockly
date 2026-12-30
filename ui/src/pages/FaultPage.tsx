@@ -7,6 +7,7 @@ import {
 import { FAULT_PROTOCOLS } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { ErrorText } from '../components/ErrorText'
 
 export function FaultPage() {
   const qc = useQueryClient()
@@ -54,6 +55,7 @@ export function FaultPage() {
       title="Fault Injection"
       actions={<Button size="sm" variant="danger" onClick={() => clearAll.mutate()}>Clear All</Button>}
     >
+      <ErrorText errors={[clear.error, clearAll.error]} />
       <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 mb-6">
         <h3 className="text-sm font-semibold text-zinc-400 mb-3">Set a direct protocol fault</h3>
         <div className="flex gap-2 mb-3">

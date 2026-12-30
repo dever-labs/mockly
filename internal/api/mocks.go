@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/dever-labs/mockly/internal/config"
 )
 
@@ -312,7 +310,7 @@ func updateMock[T any](w http.ResponseWriter, r *http.Request, l mockList[T]) {
 		l.notEnabled(w)
 		return
 	}
-	id := chi.URLParam(r, "id")
+	id := urlParam(r, "id")
 	updated, ro, err := l.decode(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -346,7 +344,7 @@ func patchMock[T, P any](w http.ResponseWriter, r *http.Request, l mockList[T], 
 		l.notEnabled(w)
 		return
 	}
-	id := chi.URLParam(r, "id")
+	id := urlParam(r, "id")
 	var patch P
 	var ro readOnlyInput
 	data, err := readJSONBody(r)
@@ -387,7 +385,7 @@ func deleteMock[T any](w http.ResponseWriter, r *http.Request, l mockList[T]) {
 		l.notEnabled(w)
 		return
 	}
-	id := chi.URLParam(r, "id")
+	id := urlParam(r, "id")
 	items := l.ordered(l.get())
 	local, pack := l.find(items, id)
 	if local < 0 {

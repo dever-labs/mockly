@@ -153,7 +153,7 @@ func (s *Server) PatchMock(id string, patch MockResponsePatch) (*Mock, error) {
 
 // DeleteMock removes a mock by ID.
 func (s *Server) DeleteMock(id string) error {
-	resp, err := s.delete("/api/mocks/http/" + id)
+	resp, err := s.delete("/api/mocks/http/" + url.PathEscape(id))
 	if err != nil {
 		return err
 	}
@@ -165,9 +165,10 @@ func (s *Server) DeleteMock(id string) error {
 	return nil
 }
 
-// GetState returns the full server state map.
-func (s *Server) GetState() (map[string]string, error) {
-	resp, err := s.get("/api/state")
+// GetState returns the full server state map: the local config's, or with
+// [InPack] that pack's own state namespace.
+func (s *Server) GetState(opts ...CallOption) (map[string]string, error) {
+	resp, err := s.get(withQuery("/api/state", callQuery(opts)))
 	if err != nil {
 		return nil, err
 	}
@@ -183,9 +184,10 @@ func (s *Server) GetState() (map[string]string, error) {
 	return state, nil
 }
 
-// SetState updates server state and returns the resulting map.
-func (s *Server) SetState(state map[string]string) (map[string]string, error) {
-	resp, err := s.post("/api/state", state)
+// SetState updates server state and returns the resulting map: the local
+// config's state, or with [InPack] that pack's own state namespace.
+func (s *Server) SetState(state map[string]string, opts ...CallOption) (map[string]string, error) {
+	resp, err := s.post(withQuery("/api/state", callQuery(opts)), state)
 	if err != nil {
 		return nil, err
 	}
@@ -201,9 +203,10 @@ func (s *Server) SetState(state map[string]string) (map[string]string, error) {
 	return updated, nil
 }
 
-// DeleteState removes a single state key.
-func (s *Server) DeleteState(key string) error {
-	resp, err := s.delete("/api/state/" + url.PathEscape(key))
+// DeleteState removes a single state key: from the local config's state, or
+// with [InPack] from that pack's own state namespace.
+func (s *Server) DeleteState(key string, opts ...CallOption) error {
+	resp, err := s.delete(withQuery("/api/state/"+url.PathEscape(key), callQuery(opts)))
 	if err != nil {
 		return err
 	}
@@ -315,9 +318,10 @@ func (s *Server) CreateScenario(scenario Scenario) (*Scenario, error) {
 	return &created, nil
 }
 
-// GetScenario returns a scenario by ID.
-func (s *Server) GetScenario(id string) (*Scenario, error) {
-	resp, err := s.get("/api/scenarios/" + url.PathEscape(id))
+// GetScenario returns a scenario by ID: the local one, or with [InPack] that
+// pack's (read-only) scenario.
+func (s *Server) GetScenario(id string, opts ...CallOption) (*Scenario, error) {
+	resp, err := s.get(withQuery("/api/scenarios/"+url.PathEscape(id), callQuery(opts)))
 	if err != nil {
 		return nil, err
 	}
@@ -397,9 +401,10 @@ func (s *Server) Reset() error {
 	return nil
 }
 
-// ActivateScenario activates the scenario with the given ID.
-func (s *Server) ActivateScenario(id string) error {
-	resp, err := s.post("/api/scenarios/"+id+"/activate", nil)
+// ActivateScenario activates the scenario with the given ID: the local one,
+// or with [InPack] that pack's.
+func (s *Server) ActivateScenario(id string, opts ...CallOption) error {
+	resp, err := s.post(withQuery("/api/scenarios/"+url.PathEscape(id)+"/activate", callQuery(opts)), nil)
 	if err != nil {
 		return err
 	}
@@ -411,9 +416,10 @@ func (s *Server) ActivateScenario(id string) error {
 	return nil
 }
 
-// DeactivateScenario deactivates the scenario with the given ID.
-func (s *Server) DeactivateScenario(id string) error {
-	resp, err := s.post("/api/scenarios/"+id+"/deactivate", nil)
+// DeactivateScenario deactivates the scenario with the given ID: the local
+// one, or with [InPack] that pack's.
+func (s *Server) DeactivateScenario(id string, opts ...CallOption) error {
+	resp, err := s.post(withQuery("/api/scenarios/"+url.PathEscape(id)+"/deactivate", callQuery(opts)), nil)
 	if err != nil {
 		return err
 	}
@@ -466,7 +472,7 @@ func (s *Server) ClearFault() error {
 // GetCalls returns recorded calls for the given mock ID: the local mock's,
 // or with [InPack] that pack's.
 func (s *Server) GetCalls(mockID string, opts ...CallOption) (*CallSummary, error) {
-	resp, err := s.get(withQuery("/api/calls/http/"+mockID, callQuery(opts)))
+	resp, err := s.get(withQuery("/api/calls/http/"+url.PathEscape(mockID), callQuery(opts)))
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +491,7 @@ func (s *Server) GetCalls(mockID string, opts ...CallOption) (*CallSummary, erro
 // ClearCalls clears recorded calls for the given mock ID: the local mock's,
 // or with [InPack] that pack's.
 func (s *Server) ClearCalls(mockID string, opts ...CallOption) error {
-	resp, err := s.delete(withQuery("/api/calls/http/"+mockID, callQuery(opts)))
+	resp, err := s.delete(withQuery("/api/calls/http/"+url.PathEscape(mockID), callQuery(opts)))
 	if err != nil {
 		return err
 	}
@@ -519,7 +525,7 @@ func (s *Server) WaitForCalls(mockID string, count int, timeout time.Duration, o
 		"count":   count,
 		"timeout": timeout.String(),
 	}
-	resp, err := s.post(withQuery("/api/calls/http/"+mockID+"/wait", callQuery(opts)), payload)
+	resp, err := s.post(withQuery("/api/calls/http/"+url.PathEscape(mockID)+"/wait", callQuery(opts)), payload)
 	if err != nil {
 		return nil, err
 	}

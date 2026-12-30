@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getProtocols, resetAll } from '../api/client'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { ErrorText } from '../components/ErrorText'
 import { Link } from 'react-router-dom'
 
 const PROTOCOL_META: Record<string, { color: string; path: string }> = {
@@ -12,7 +13,7 @@ const PROTOCOL_META: Record<string, { color: string; path: string }> = {
 
 export function Dashboard() {
   const qc = useQueryClient()
-  const { data: protocols = [], isLoading } = useQuery({
+  const { data: protocols = [], isLoading, error: loadError } = useQuery({
     queryKey: ['protocols'],
     queryFn: getProtocols,
     refetchInterval: 5000,
@@ -33,6 +34,7 @@ export function Dashboard() {
       }
     >
       {isLoading && <p className="text-zinc-500 text-sm">Loading...</p>}
+      <ErrorText errors={[loadError, reset.error]} />
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
         {protocols.map((p) => {

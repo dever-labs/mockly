@@ -201,7 +201,18 @@ await server.clearCalls('get-orders', { pack })
 const logs = await server.getLogs('get-orders', { pack }) // logs[0].matched_source === pack
 ```
 
-`@dever-labs/mockly-testcontainers` takes the same `{ pack }` option on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs` and `getLogsCount`.
+#### Scenarios and state from a pack
+
+`getScenario`, `activateScenario` and `deactivateScenario` take the same `{ pack }` option — a pack's scenario is read-only, but it can be activated and deactivated — and so do `getState`, `setState` and `deleteState`, which then address that pack's own state namespace (it shares nothing with the local state or another pack's):
+
+```ts
+await server.activateScenario('payments-down', { pack })
+await server.setState({ balance: '0' }, { pack })
+const state = await server.getState({ pack })
+await server.deactivateScenario('payments-down', { pack })
+```
+
+`@dever-labs/mockly-testcontainers` takes the same `{ pack }` option on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState` and `deleteState`.
 
 ### Logs
 

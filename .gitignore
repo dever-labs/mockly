@@ -72,6 +72,9 @@ clients/java/target/
 # Java testcontainers
 clients/java/testcontainers/target/
 
+# Kotlin client
+clients/kotlin/target/
+
 # .NET client
 clients/dotnet/**/bin/
 clients/dotnet/**/obj/

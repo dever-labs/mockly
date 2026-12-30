@@ -85,6 +85,12 @@ fn test_get_users() {
 | `server.set_fault(&config)` | `POST /api/fault/http` |
 | `server.clear_fault()` | `DELETE /api/fault` |
 
+Each helper that addresses a mock, scenario or state has an `*_in_pack` twin taking `pack: Option<&str>` first — `get_calls_in_pack`, `clear_calls_in_pack`, `wait_for_calls_in_pack`, `get_logs_in_pack`, `get_logs_count_in_pack`, `get_scenario_in_pack`, `activate_scenario_in_pack`, `deactivate_scenario_in_pack`, `get_state_in_pack`, `set_state_in_pack` and `delete_state_in_pack`. The pack is a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`; the state twins address that pack's own state namespace. `None` means the local config's:
+
+```rust
+server.activate_scenario_in_pack(Some("registry.example.com/acme/payments"), "payments-down")?;
+```
+
 `MocklyServer` also implements `Drop`, so the process is killed automatically when it goes out of scope.
 
 ### `install(opts) -> Result<PathBuf>`

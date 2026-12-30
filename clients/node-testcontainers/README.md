@@ -100,27 +100,33 @@ const container = await new MocklyContainerBuilder()
 | `updateMock(id, mock)` | Replace a mock and return the updated value. |
 | `patchMock(id, patch)` | Patch a mock response and return the updated value. |
 | `deleteMock(id)` | Delete a mock by ID. |
-| `getState()` | Read the state map. |
-| `setState(kvMap)` | Merge/replace state and return the updated map. |
-| `deleteState(key)` | Delete a single state key. |
+| `getState(options?)` | Read the state map. |
+| `setState(kvMap, options?)` | Merge/replace state and return the updated map. |
+| `deleteState(key, options?)` | Delete a single state key. |
 | `reset()` | Reset to startup state: remove dynamic mocks, deactivate scenarios, clear faults, clear recorded calls/logs and call counts, and clear state. |
 | `listScenarios()` | List configured scenarios. |
 | `createScenario(scenario)` | Create a scenario. |
-| `getScenario(id)` | Read a scenario by ID. |
+| `getScenario(id, options?)` | Read a scenario by ID. |
 | `updateScenario(id, scenario)` | Replace a scenario and return the updated value. |
 | `deleteScenario(id)` | Delete a scenario. |
 | `listActiveScenarios()` | Read active scenario state. |
-| `activateScenario(id)` | Activate a configured scenario. |
-| `deactivateScenario(id)` | Deactivate a configured scenario. |
+| `activateScenario(id, options?)` | Activate a configured scenario. |
+| `deactivateScenario(id, options?)` | Deactivate a configured scenario. |
 | `setFault(config)` | Apply a global HTTP fault. |
 | `clearFault()` | Remove the active fault. |
-| `getLogs(matchedId?)` | Read parsed request logs. |
-| `getLogsCount(matchedId?)` | Count request logs. |
+| `getLogs(matchedId?, options?)` | Read parsed request logs. |
+| `getLogsCount(matchedId?, options?)` | Count request logs. |
 | `clearLogs()` | Clear stored request logs. |
-| `getCalls(mockId)` | Read recorded calls for one mock. |
-| `clearCalls(mockId)` | Clear recorded calls for one mock. |
+| `getCalls(mockId, options?)` | Read recorded calls for one mock. |
+| `clearCalls(mockId, options?)` | Clear recorded calls for one mock. |
 | `clearAllCalls()` | Clear recorded calls for all mocks. |
-| `waitForCalls(mockId, count?, timeout?)` | Wait for recorded calls on one mock. |
+| `waitForCalls(mockId, count?, timeout?, options?)` | Wait for recorded calls on one mock. |
+
+`options` is `{ pack?: string }`: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`, to address that pack's mock or scenario — or, for the state helpers, that pack's own state namespace. Left out, the local config's.
+
+```ts
+await container.activateScenario('payments-down', { pack: 'registry.example.com/acme/payments' })
+```
 
 ## Exported types
 

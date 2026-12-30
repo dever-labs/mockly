@@ -165,13 +165,21 @@ func (s *served) upload(refPath string, size int) (*io.PipeWriter, <-chan int) {
 
 // uploading reports whether an upload is being received (staged on disk).
 func (s *served) uploading() bool {
-	entries, _ := os.ReadDir(filepath.Join(s.storage, "_staging"))
+	return stagedFileSize(s.storage) > 0
+}
+
+// stagedFileSize is the size of a file being received in storage's staging
+// directory, or 0 if there is none. It stats the file by path: on Windows the
+// size in a directory listing (e.Info) is not updated while the file is open.
+func stagedFileSize(storage string) int64 {
+	staging := filepath.Join(storage, "_staging")
+	entries, _ := os.ReadDir(staging)
 	for _, e := range entries {
-		if fi, err := e.Info(); err == nil && fi.Size() > 0 {
-			return true
+		if fi, err := os.Stat(filepath.Join(staging, e.Name())); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			return fi.Size()
 		}
 	}
-	return false
+	return 0
 }
 
 // TestShutdownCutsOffAnUploadInFlight: a stop signal does not wait for an

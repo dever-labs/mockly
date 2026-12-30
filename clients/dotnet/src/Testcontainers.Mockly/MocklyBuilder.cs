@@ -26,6 +26,12 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
 
     internal const string ContainerConfigPath = "/config/mockly.yaml";
 
+    /// <summary>Where <see cref="WithLockFile"/> puts the project's <c>mockly.lock</c>, next to the config.</summary>
+    public const string ContainerLockPath = "/config/mockly.lock";
+
+    /// <summary>Where <see cref="WithCacheDir"/> mounts the pack cache.</summary>
+    public const string ContainerCacheDir = "/cache";
+
     /// <summary>Initialises a new <see cref="MocklyBuilder"/> with default configuration.</summary>
     public MocklyBuilder()
         : this(new MocklyConfiguration())
@@ -62,15 +68,79 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
         ArgumentNullException.ThrowIfNull(options);
 
         var yaml = BuildOptionsYaml(options);
-        return Merge(DockerResourceConfiguration, new MocklyConfiguration(yaml, options))
+        var builder = Merge(DockerResourceConfiguration, new MocklyConfiguration(yaml, options))
             .WithResourceMapping(Encoding.UTF8.GetBytes(yaml), ContainerConfigPath);
+        if (options.Packs is { Count: > 0 }) builder = builder.WithPacks(options.Packs.ToArray());
+        if (options.LockFile is not null) builder = builder.WithLockFile(options.LockFile);
+        if (options.FrozenLockfile) builder = builder.WithFrozenLockfile();
+        if (options.Offline) builder = builder.WithOffline();
+        foreach (var (host, token) in options.RegistryTokens ?? new Dictionary<string, string>())
+            builder = builder.WithRegistryToken(host, token);
+        return builder;
     }
+
+    /// <summary>
+    /// Declares mock packs (references as in a <c>packs:</c> entry's <c>ref</c>), appended to the
+    /// config — the default one, <see cref="WithInlineConfig"/>'s or <see cref="WithOptions"/>'s —
+    /// as a top-level <c>packs:</c> block. A pack's mocks are served on the ports the pack declares:
+    /// publish them with <c>WithPortBinding(port, true)</c>.
+    /// </summary>
+    public MocklyBuilder WithPacks(params string[] references)
+        => Merge(DockerResourceConfiguration, new MocklyConfiguration(packs: references));
+
+    /// <summary>
+    /// Copies the project's <c>mockly.lock</c> (a host path) to <see cref="ContainerLockPath"/>, so the
+    /// versions it pins are used. A file that does not exist is skipped (with
+    /// <see cref="WithFrozenLockfile"/> Mockly then fails).
+    /// </summary>
+    public MocklyBuilder WithLockFile(string hostPath)
+        => File.Exists(hostPath)
+            ? WithResourceMapping(File.ReadAllBytes(hostPath), ContainerLockPath)
+            : this;
+
+    /// <summary>Passes <c>--frozen-lockfile</c> to <c>mockly start</c>.</summary>
+    public MocklyBuilder WithFrozenLockfile() => WithCommand("--frozen-lockfile");
+
+    /// <summary>Passes <c>--offline</c> to <c>mockly start</c>: packs come from the lock and the pack cache only.</summary>
+    public MocklyBuilder WithOffline() => WithCommand("--offline");
+
+    /// <summary>
+    /// Sets a registry's bearer token as <c>MOCKLY_REGISTRY_TOKEN_&lt;HOST&gt;</c> in the container's
+    /// environment (see <see cref="RegistryTokens.EnvVarName"/>).
+    /// </summary>
+    /// <exception cref="ArgumentException">The host is invalid (the message names the host only).</exception>
+    public MocklyBuilder WithRegistryToken(string host, string token)
+        => WithEnvironment(RegistryTokens.EnvVarName(host), token);
+
+    /// <summary>
+    /// Bind-mounts a host directory as the pack cache (<c>MOCKLY_CACHE_DIR</c>), so packs are not
+    /// downloaded on every run. The container runs as UID 65532, which must be able to write to it
+    /// for downloads and <c>--frozen-lockfile</c>.
+    /// </summary>
+    public MocklyBuilder WithCacheDir(string hostDir)
+        => WithEnvironment("MOCKLY_CACHE_DIR", ContainerCacheDir)
+            .WithBindMount(Path.GetFullPath(hostDir), ContainerCacheDir, AccessMode.ReadWrite);
 
     /// <inheritdoc />
     public override MocklyContainer Build()
     {
         Validate();
-        return new MocklyContainer(DockerResourceConfiguration);
+        var configuration = DockerResourceConfiguration;
+        if (configuration.Packs is { Count: > 0 } packs)
+        {
+            var yaml = AppendPacks(configuration.InlineConfig ?? DefaultConfigYaml, packs);
+            configuration = WithResourceMapping(Encoding.UTF8.GetBytes(yaml), ContainerConfigPath).DockerResourceConfiguration;
+        }
+        return new MocklyContainer(configuration);
+    }
+
+    internal static string AppendPacks(string yaml, IReadOnlyList<string> packs)
+    {
+        var sb = new StringBuilder(yaml);
+        if (yaml.Length > 0 && !yaml.EndsWith('\n')) sb.Append('\n');
+        sb.Append("packs:\n");
+        foreach (var reference in packs) sb.Append("  - ref: ").Append(YamlStr(reference)).Append('\n');
+        return sb.ToString();
     }
 
     /// <inheritdoc />

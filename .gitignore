@@ -78,7 +78,7 @@ clients/kotlin/target/
 # .NET client
 clients/dotnet/**/bin/
 clients/dotnet/**/obj/
-dotnet/
+/dotnet/
 
 # Rust client
 clients/rust/target/

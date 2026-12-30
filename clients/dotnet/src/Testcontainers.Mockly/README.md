@@ -59,6 +59,18 @@ Use `Mockly.Driver` when you prefer running the native Mockly binary directly fr
 | `WithInlineConfig(string yaml)` | Replaces the default `/config/mockly.yaml` with your own YAML. |
 | `Build()` | Creates a `MocklyContainer`. Call `StartAsync()` before using it. |
 
+### Mock packs
+
+| Method | Description |
+|---|---|
+| `WithPacks(params string[] refs)` | Append a top-level `packs:` block to the config (default, inline or from `WithOptions`). |
+| `WithLockFile(string path)` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
+| `WithFrozenLockfile()` / `WithOffline()` | Pass `--frozen-lockfile` / `--offline` to `mockly start`. |
+| `WithRegistryToken(host, token)` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
+| `WithCacheDir(string path)` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
+
+A pack's mocks are served on the ports the pack declares; publish them with `WithPortBinding(port, true)`.
+
 ### Custom YAML config
 
 ```csharp

@@ -107,10 +107,18 @@ MocklyConfig config = MocklyConfig.builder()
 | `server.addMock(mock)` | Register an HTTP mock (`POST /api/mocks/http`). |
 | `server.deleteMock(id)` | Remove an HTTP mock (`DELETE /api/mocks/http/{id}`). |
 | `server.reset()` | Reset all mocks (`POST /api/reset`). |
-| `server.activateScenario(id)` | Activate a scenario (`POST /api/scenarios/{id}/activate`). |
-| `server.deactivateScenario(id)` | Deactivate a scenario. |
+| `server.activateScenario(id)` / `activateScenario(id, pack)` | Activate a scenario (`POST /api/scenarios/{id}/activate`). |
+| `server.deactivateScenario(id)` / `deactivateScenario(id, pack)` | Deactivate a scenario. |
+| `server.getScenario(id)` / `getScenario(id, pack)` | Read a scenario. |
+| `server.getState()` / `setState(kvMap)` / `deleteState(key)` (each with an extra `pack` overload) | Read, write and delete state keys (`/api/state`). |
 | `server.setFault(config)` | Inject a network fault (`POST /api/fault/http`). |
 | `server.clearFault()` | Clear the active fault (`DELETE /api/fault`). |
+
+The overloads taking a `pack` — on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState` and `deleteState` — address a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s mock or scenario (its `host/namespace/name`, sent as `?pack=`), or for the state methods that pack's own state namespace; a `null` pack means the local config's:
+
+```java
+server.activateScenario("payments-down", "registry.example.com/acme/payments");
+```
 
 Public fields on the server instance:
 

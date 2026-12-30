@@ -215,14 +215,18 @@ class MocklyServer:
     def delete_mock(self, mock_id: str) -> None:
         self._request("DELETE", f"/api/mocks/http/{urllib.parse.quote(mock_id, safe='')}", expected=(200,))
 
-    def get_state(self) -> dict[str, str]:
-        return json.loads(self._request("GET", "/api/state", expected=(200,)))
+    def get_state(self, *, pack: str | None = None) -> dict[str, str]:
+        """The local config's state, or with ``pack`` (a mock pack's
+        ``host/namespace/name``) that pack's own state namespace."""
+        return json.loads(self._request("GET", _with_query("/api/state", pack=pack), expected=(200,)))
 
-    def set_state(self, kv_map: dict[str, str]) -> dict[str, str]:
-        return json.loads(self._request("POST", "/api/state", kv_map, expected=(200,)))
+    def set_state(self, kv_map: dict[str, str], *, pack: str | None = None) -> dict[str, str]:
+        """Writes keys to the local state, or with ``pack`` to that pack's namespace."""
+        return json.loads(self._request("POST", _with_query("/api/state", pack=pack), kv_map, expected=(200,)))
 
-    def delete_state(self, key: str) -> None:
-        path = f"/api/state/{urllib.parse.quote(key, safe='')}"
+    def delete_state(self, key: str, *, pack: str | None = None) -> None:
+        """Deletes a key from the local state, or with ``pack`` from that pack's namespace."""
+        path = _with_query(f"/api/state/{urllib.parse.quote(key, safe='')}", pack=pack)
         self._request("DELETE", path, expected=(200,))
 
     def get_logs(self, matched_id: str | None = None, *, pack: str | None = None) -> list[CallEntry]:
@@ -249,8 +253,9 @@ class MocklyServer:
         data = json.loads(self._request("POST", "/api/scenarios", _scenario_to_dict(scenario), expected=(201,)))
         return _parse_scenario(data)
 
-    def get_scenario(self, scenario_id: str) -> Scenario:
-        path = f"/api/scenarios/{urllib.parse.quote(scenario_id, safe='')}"
+    def get_scenario(self, scenario_id: str, *, pack: str | None = None) -> Scenario:
+        """The local scenario with that ID, or with ``pack`` that pack's."""
+        path = _with_query(f"/api/scenarios/{urllib.parse.quote(scenario_id, safe='')}", pack=pack)
         data = json.loads(self._request("GET", path, expected=(200,)))
         return _parse_scenario(data)
 
@@ -273,11 +278,15 @@ class MocklyServer:
     def reset(self) -> None:
         self._request("POST", "/api/reset", expected=(200,))
 
-    def activate_scenario(self, scenario_id: str) -> None:
-        self._request("POST", f"/api/scenarios/{scenario_id}/activate", expected=(200,))
+    def activate_scenario(self, scenario_id: str, *, pack: str | None = None) -> None:
+        """Activates the local scenario with that ID, or with ``pack`` that pack's."""
+        path = _with_query(f"/api/scenarios/{urllib.parse.quote(scenario_id, safe='')}/activate", pack=pack)
+        self._request("POST", path, expected=(200,))
 
-    def deactivate_scenario(self, scenario_id: str) -> None:
-        self._request("POST", f"/api/scenarios/{scenario_id}/deactivate", expected=(200,))
+    def deactivate_scenario(self, scenario_id: str, *, pack: str | None = None) -> None:
+        """Deactivates the local scenario with that ID, or with ``pack`` that pack's."""
+        path = _with_query(f"/api/scenarios/{urllib.parse.quote(scenario_id, safe='')}/deactivate", pack=pack)
+        self._request("POST", path, expected=(200,))
 
     def set_fault(self, config: FaultConfig) -> None:
         body: dict = {"enabled": config.enabled}

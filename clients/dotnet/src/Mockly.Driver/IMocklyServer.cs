@@ -85,8 +85,9 @@ public interface IMocklyServer
 
     // -----------------------------------------------------------------------
     // Mock packs: the overloads below take the pack (host/namespace/name,
-    // without a version) whose mock the id names, sent as ?pack=. A null or
-    // empty pack addresses the local mock. Their default implementations
+    // without a version) whose mock or scenario the id names — or, for the
+    // state overloads, whose own state namespace is meant — sent as ?pack=.
+    // A null or empty pack addresses the local config's. Their default implementations
     // serve only the local mock, so that an existing implementation of this
     // interface keeps compiling; MocklyServer and MocklyContainer override
     // them.
@@ -112,6 +113,30 @@ public interface IMocklyServer
     Task<CallSummary> WaitForCallsAsync(string mockId, int count, TimeSpan? timeout, string? pack)
         => string.IsNullOrEmpty(pack) ? WaitForCallsAsync(mockId, count, timeout) : throw PackNotSupported();
 
+    /// <summary>Returns the scenario with <paramref name="scenarioId"/> in <paramref name="pack"/>.</summary>
+    Task<Scenario> GetScenarioAsync(string scenarioId, string? pack)
+        => string.IsNullOrEmpty(pack) ? GetScenarioAsync(scenarioId) : throw PackNotSupported();
+
+    /// <summary>Activates the scenario with <paramref name="scenarioId"/> in <paramref name="pack"/>.</summary>
+    Task ActivateScenarioAsync(string scenarioId, string? pack)
+        => string.IsNullOrEmpty(pack) ? ActivateScenarioAsync(scenarioId) : throw PackNotSupported();
+
+    /// <summary>Deactivates the scenario with <paramref name="scenarioId"/> in <paramref name="pack"/>.</summary>
+    Task DeactivateScenarioAsync(string scenarioId, string? pack)
+        => string.IsNullOrEmpty(pack) ? DeactivateScenarioAsync(scenarioId) : throw PackNotSupported();
+
+    /// <summary>Returns all key-value entries in the state namespace of <paramref name="pack"/>.</summary>
+    Task<Dictionary<string, string>> GetStateAsync(string? pack)
+        => string.IsNullOrEmpty(pack) ? GetStateAsync() : throw PackNotSupported();
+
+    /// <summary>Merges <paramref name="kvMap"/> into the state namespace of <paramref name="pack"/>.</summary>
+    Task<Dictionary<string, string>> SetStateAsync(Dictionary<string, string> kvMap, string? pack)
+        => string.IsNullOrEmpty(pack) ? SetStateAsync(kvMap) : throw PackNotSupported();
+
+    /// <summary>Removes the state entry with <paramref name="key"/> from the state namespace of <paramref name="pack"/>.</summary>
+    Task DeleteStateAsync(string key, string? pack)
+        => string.IsNullOrEmpty(pack) ? DeleteStateAsync(key) : throw PackNotSupported();
+
     private static NotSupportedException PackNotSupported()
-        => new("this IMocklyServer implementation does not address a mock pack's mocks (?pack=)");
+        => new("this IMocklyServer implementation does not address a mock pack's mocks, scenarios or state (?pack=)");
 }

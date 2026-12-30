@@ -106,16 +106,19 @@ export class StartedMocklyContainer {
     this.assertOk(res, `deleteMock(${id})`)
   }
 
-  async getState(): Promise<Record<string, string>> {
-    return this.getJson<Record<string, string>>('/api/state')
+  /** The local config's state, or with `options.pack` that pack's own namespace. */
+  async getState(options: PackOptions = {}): Promise<Record<string, string>> {
+    return this.getJson<Record<string, string>>(withPack('/api/state', options.pack))
   }
 
-  async setState(kvMap: Record<string, string>): Promise<Record<string, string>> {
-    return this.postAndRead<Record<string, string>>('/api/state', kvMap)
+  /** Writes keys to the local state, or with `options.pack` that pack's namespace. */
+  async setState(kvMap: Record<string, string>, options: PackOptions = {}): Promise<Record<string, string>> {
+    return this.postAndRead<Record<string, string>>(withPack('/api/state', options.pack), kvMap)
   }
 
-  async deleteState(key: string): Promise<void> {
-    const res = await this.delete(`/api/state/${encodeURIComponent(key)}`)
+  /** Deletes a key from the local state, or with `options.pack` that pack's namespace. */
+  async deleteState(key: string, options: PackOptions = {}): Promise<void> {
+    const res = await this.delete(withPack(`/api/state/${encodeURIComponent(key)}`, options.pack))
     this.assertOk(res, `deleteState(${key})`)
   }
 
@@ -132,8 +135,9 @@ export class StartedMocklyContainer {
     return this.postAndRead<Scenario>('/api/scenarios', scenario)
   }
 
-  async getScenario(id: string): Promise<Scenario> {
-    return this.getJson<Scenario>(`/api/scenarios/${encodeURIComponent(id)}`)
+  /** The local scenario with that ID, or with `options.pack` that pack's. */
+  async getScenario(id: string, options: PackOptions = {}): Promise<Scenario> {
+    return this.getJson<Scenario>(withPack(`/api/scenarios/${encodeURIComponent(id)}`, options.pack))
   }
 
   async updateScenario(id: string, scenario: Scenario): Promise<Scenario> {
@@ -149,13 +153,15 @@ export class StartedMocklyContainer {
     return this.getJson<ActiveScenariosResponse>('/api/scenarios/active')
   }
 
-  async activateScenario(id: string): Promise<void> {
-    const res = await this.post(`/api/scenarios/${encodeURIComponent(id)}/activate`, null)
+  /** Activates the local scenario with that ID, or with `options.pack` that pack's. */
+  async activateScenario(id: string, options: PackOptions = {}): Promise<void> {
+    const res = await this.post(withPack(`/api/scenarios/${encodeURIComponent(id)}/activate`, options.pack), null)
     this.assertOk(res, `activateScenario(${id})`)
   }
 
-  async deactivateScenario(id: string): Promise<void> {
-    const res = await this.post(`/api/scenarios/${encodeURIComponent(id)}/deactivate`, null)
+  /** Deactivates the local scenario with that ID, or with `options.pack` that pack's. */
+  async deactivateScenario(id: string, options: PackOptions = {}): Promise<void> {
+    const res = await this.post(withPack(`/api/scenarios/${encodeURIComponent(id)}/deactivate`, options.pack), null)
     this.assertOk(res, `deactivateScenario(${id})`)
   }
 

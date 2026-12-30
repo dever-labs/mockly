@@ -109,13 +109,14 @@ export interface CallEntry {
 }
 
 /**
- * Options for a helper that addresses a mock by ID.
+ * Options for a helper that addresses a mock, scenario or state by ID.
  */
 export interface PackOptions {
   /**
-   * Address the mock with that ID in a loaded mock pack instead of the
-   * local config's: the pack's `host/namespace/name`, without a version.
-   * Sent as the management API's `?pack=`; left out, the local mock.
+   * Address the mock (or scenario) with that ID in a loaded mock pack
+   * instead of the local config's — or, for the state helpers, that pack's
+   * own state namespace: the pack's `host/namespace/name`, without a
+   * version. Sent as the management API's `?pack=`; left out, the local one.
    */
   pack?: string
 }

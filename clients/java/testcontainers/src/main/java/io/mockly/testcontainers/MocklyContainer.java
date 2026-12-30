@@ -114,15 +114,33 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     public Map<String, String> getState() throws IOException, InterruptedException {
-        return getJson("/api/state", new TypeReference<Map<String, String>>() { }, "getState");
+        return getState(null);
+    }
+
+    /**
+     * Returns the state of mock pack {@code pack} ({@code host/namespace/name}, sent as
+     * {@code ?pack=}): that pack's own namespace; a {@code null} pack means the local state.
+     */
+    public Map<String, String> getState(String pack) throws IOException, InterruptedException {
+        return getJson(withQuery("/api/state", "pack", pack), new TypeReference<Map<String, String>>() { }, "getState");
     }
 
     public Map<String, String> setState(Map<String, String> kvMap) throws IOException, InterruptedException {
-        return postAndRead("/api/state", kvMap, new TypeReference<Map<String, String>>() { }, 200, "setState");
+        return setState(kvMap, null);
+    }
+
+    /** Writes state keys to the namespace addressed as {@link #getState(String)} does. */
+    public Map<String, String> setState(Map<String, String> kvMap, String pack) throws IOException, InterruptedException {
+        return postAndRead(withQuery("/api/state", "pack", pack), kvMap, new TypeReference<Map<String, String>>() { }, 200, "setState");
     }
 
     public void deleteState(String key) throws IOException, InterruptedException {
-        HttpResponse<String> response = delete("/api/state/" + encodeSegment(key));
+        deleteState(key, null);
+    }
+
+    /** Deletes a state key from the namespace addressed as {@link #getState(String)} does. */
+    public void deleteState(String key, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> response = delete(withQuery("/api/state/" + encodeSegment(key), "pack", pack));
         requireStatus(response, 200, "deleteState");
     }
 
@@ -183,7 +201,15 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     public Scenario getScenario(String id) throws IOException, InterruptedException {
-        return toScenario(getJson("/api/scenarios/" + encodeSegment(id), ScenarioDto.class));
+        return getScenario(id, null);
+    }
+
+    /**
+     * Returns the scenario with {@code id} in mock pack {@code pack} ({@code host/namespace/name},
+     * sent as {@code ?pack=}); a {@code null} pack means the local scenario.
+     */
+    public Scenario getScenario(String id, String pack) throws IOException, InterruptedException {
+        return toScenario(getJson(withQuery("/api/scenarios/" + encodeSegment(id), "pack", pack), ScenarioDto.class));
     }
 
     public Scenario updateScenario(String id, Scenario scenario) throws IOException, InterruptedException {
@@ -205,12 +231,22 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     public void activateScenario(String id) throws IOException, InterruptedException {
-        HttpResponse<String> response = post("/api/scenarios/" + encodeSegment(id) + "/activate", null);
+        activateScenario(id, null);
+    }
+
+    /** Activates a scenario addressed as {@link #getScenario(String, String)} does. */
+    public void activateScenario(String id, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> response = post(withQuery("/api/scenarios/" + encodeSegment(id) + "/activate", "pack", pack), null);
         requireStatus(response, 200, "activateScenario");
     }
 
     public void deactivateScenario(String id) throws IOException, InterruptedException {
-        HttpResponse<String> response = delete("/api/scenarios/" + encodeSegment(id) + "/activate");
+        deactivateScenario(id, null);
+    }
+
+    /** Deactivates a scenario addressed as {@link #getScenario(String, String)} does. */
+    public void deactivateScenario(String id, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> response = delete(withQuery("/api/scenarios/" + encodeSegment(id) + "/activate", "pack", pack));
         requireStatus(response, 200, "deactivateScenario");
     }
 
@@ -369,7 +405,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     private static String encodeSegment(String value) {
-        return urlEncode(value).replace("+", "%20");
+        return urlEncode(value).replace("+", "%20").replace("%7E", "~");
     }
 
     private static String urlEncode(String value) {

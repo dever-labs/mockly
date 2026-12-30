@@ -424,6 +424,88 @@ class MocklyDriverTest {
     }
 
     @Test
+    void scenarioAndStateOverloadsSendPackQueryOnlyWhenGiven() throws Exception {
+        List<Map<String, String>> captured = new ArrayList<>();
+        String scenario = obj(js("id", "sc1"), js("name", "sc1"), jo("patches", arr()));
+        HttpServer fakeServer = startFakeJsonServer(new FakeServerResponse(200, scenario), captured);
+        try {
+            MocklyServer server = createTestServer(fakeServer.getAddress().getPort());
+            server.getScenario("sc1", PACK);
+            server.getScenario("sc1");
+            server.activateScenario("sc1", PACK);
+            server.activateScenario("sc1");
+            server.deactivateScenario("sc1", PACK);
+            server.deactivateScenario("sc1", null);
+            List<String> got = new ArrayList<>();
+            for (Map<String, String> r : captured) {
+                got.add(r.get("method") + " " + r.get("pathAndQuery"));
+            }
+            assertEquals(List.of(
+                    "GET /api/scenarios/sc1?" + PACK_Q,
+                    "GET /api/scenarios/sc1",
+                    "POST /api/scenarios/sc1/activate?" + PACK_Q,
+                    "POST /api/scenarios/sc1/activate",
+                    "DELETE /api/scenarios/sc1/activate?" + PACK_Q,
+                    "DELETE /api/scenarios/sc1/activate"), got);
+        } finally {
+            fakeServer.stop(0);
+        }
+        captured.clear();
+        fakeServer = startFakeJsonServer(new FakeServerResponse(200, obj(js("k", "v"))), captured);
+        try {
+            MocklyServer server = createTestServer(fakeServer.getAddress().getPort());
+            assertEquals(Map.of("k", "v"), server.getState(PACK));
+            server.getState();
+            server.setState(Map.of("k", "v"), PACK);
+            server.setState(Map.of("k", "v"));
+            server.deleteState("k", PACK);
+            server.deleteState("k");
+            List<String> got = new ArrayList<>();
+            for (Map<String, String> r : captured) {
+                got.add(r.get("method") + " " + r.get("pathAndQuery"));
+            }
+            assertEquals(List.of(
+                    "GET /api/state?" + PACK_Q,
+                    "GET /api/state",
+                    "POST /api/state?" + PACK_Q,
+                    "POST /api/state",
+                    "DELETE /api/state/k?" + PACK_Q,
+                    "DELETE /api/state/k"), got);
+        } finally {
+            fakeServer.stop(0);
+        }
+    }
+
+    @Test
+    void idsAreEncodedLikeEncodeURIComponent() throws Exception {
+        List<Map<String, String>> captured = new ArrayList<>();
+        String summary = obj(js("mock_id", "x"), jn("count", 0), jo("calls", arr()));
+        HttpServer fakeServer = startFakeJsonServer(new FakeServerResponse(200, summary), captured);
+        try {
+            MocklyServer server = createTestServer(fakeServer.getAddress().getPort());
+            String id = "a/b?c%d e~";
+            String esc = "a%2Fb%3Fc%25d%20e~";
+            server.deleteMock(id);
+            server.activateScenario(id);
+            server.deleteScenario(id);
+            server.getCalls(id);
+            server.deleteState(id);
+            List<String> got = new ArrayList<>();
+            for (Map<String, String> r : captured) {
+                got.add(r.get("method") + " " + r.get("pathAndQuery"));
+            }
+            assertEquals(List.of(
+                    "DELETE /api/mocks/http/" + esc,
+                    "POST /api/scenarios/" + esc + "/activate",
+                    "DELETE /api/scenarios/" + esc,
+                    "GET /api/calls/http/" + esc,
+                    "DELETE /api/state/" + esc), got);
+        } finally {
+            fakeServer.stop(0);
+        }
+    }
+
+    @Test
     void logOverloadsSendPackAndParseMatchedSource() throws Exception {
         List<Map<String, String>> captured = new ArrayList<>();
         String entry = obj(js("id", "c1"), js("timestamp", "t"), js("protocol", "http"), js("path", "/x"),

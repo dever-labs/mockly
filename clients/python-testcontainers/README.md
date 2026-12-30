@@ -76,12 +76,21 @@ protocols:
 | `add_mock(mock)` | Register a dynamic HTTP mock. |
 | `delete_mock(mock_id)` | Delete a mock by ID. |
 | `reset()` | Remove dynamic mocks, deactivate scenarios, and clear faults. |
-| `activate_scenario(scenario_id)` | Activate a configured scenario. |
-| `deactivate_scenario(scenario_id)` | Deactivate a configured scenario. |
+| `activate_scenario(scenario_id, *, pack=None)` | Activate a configured scenario. |
+| `deactivate_scenario(scenario_id, *, pack=None)` | Deactivate a configured scenario. |
+| `get_scenario(scenario_id, *, pack=None)` | Read a scenario by ID. |
+| `get_state(*, pack=None)` / `set_state(kv_map, *, pack=None)` / `delete_state(key, *, pack=None)` | Read, write and delete state keys. |
 | `set_fault(config)` | Apply a global HTTP fault. |
 | `clear_fault()` | Remove the active fault. |
-| `get_logs()` | Read request logs as JSON. |
+| `get_logs(matched_id=None, *, pack=None)` | Read request logs. |
 | `clear_logs()` | Clear stored request logs. |
+| `get_calls(mock_id, *, pack=None)` / `clear_calls(mock_id, *, pack=None)` / `wait_for_calls(mock_id, count, timeout_seconds, *, pack=None)` | Recorded calls of one mock. |
+
+The keyword-only `pack=` is a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`, to address that pack's mock or scenario — or, for the state helpers, that pack's own state namespace. Left out, the local config's:
+
+```python
+container.activate_scenario("payments-down", pack="registry.example.com/acme/payments")
+```
 
 ## Exported types
 

@@ -141,24 +141,33 @@ export class MocklyServer {
 
   /** Removes a mock by id. */
   async deleteMock(id: string): Promise<void> {
-    await fetch(`${this.apiBase}/api/mocks/http/${id}`, { method: 'DELETE' })
+    await fetch(`${this.apiBase}/api/mocks/http/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 
-  /** Returns the full server state map. */
-  async getState(): Promise<Record<string, string>> {
-    return this._get<Record<string, string>>('/api/state')
+  /**
+   * Returns the full server state map: the local config's, or with
+   * `options.pack` that pack's own state namespace.
+   */
+  async getState(options: PackOptions = {}): Promise<Record<string, string>> {
+    return this._get<Record<string, string>>(withQuery('/api/state', { pack: options.pack }))
   }
 
-  /** Replaces or merges server state and returns the updated state map. */
-  async setState(kvMap: Record<string, string>): Promise<Record<string, string>> {
-    const res = await this._post('/api/state', kvMap)
+  /**
+   * Replaces or merges server state and returns the updated state map: the
+   * local config's state, or with `options.pack` that pack's namespace.
+   */
+  async setState(kvMap: Record<string, string>, options: PackOptions = {}): Promise<Record<string, string>> {
+    const res = await this._post(withQuery('/api/state', { pack: options.pack }), kvMap)
     if (!res.ok) throw new Error(`setState failed: HTTP ${res.status}`)
     return res.json() as Promise<Record<string, string>>
   }
 
-  /** Deletes a single state key. */
-  async deleteState(key: string): Promise<void> {
-    const res = await fetch(`${this.apiBase}/api/state/${encodeURIComponent(key)}`, { method: 'DELETE' })
+  /**
+   * Deletes a single state key: from the local config's state, or with
+   * `options.pack` from that pack's own state namespace.
+   */
+  async deleteState(key: string, options: PackOptions = {}): Promise<void> {
+    const res = await fetch(`${this.apiBase}${withQuery(`/api/state/${encodeURIComponent(key)}`, { pack: options.pack })}`, { method: 'DELETE' })
     if (!res.ok) throw new Error(`deleteState(${key}) failed: HTTP ${res.status}`)
   }
 
@@ -197,9 +206,12 @@ export class MocklyServer {
     return res.json() as Promise<Scenario>
   }
 
-  /** Returns a scenario by ID. */
-  async getScenario(id: string): Promise<Scenario> {
-    return this._get<Scenario>(`/api/scenarios/${encodeURIComponent(id)}`)
+  /**
+   * Returns a scenario by ID: the local one, or with `options.pack` that
+   * pack's (read-only) scenario.
+   */
+  async getScenario(id: string, options: PackOptions = {}): Promise<Scenario> {
+    return this._get<Scenario>(withQuery(`/api/scenarios/${encodeURIComponent(id)}`, { pack: options.pack }))
   }
 
   /** Replaces an existing scenario and returns the updated scenario. */
@@ -220,16 +232,20 @@ export class MocklyServer {
 
   /**
    * Activates a named scenario, patching the responses of referenced mocks.
-   * The scenario must have been declared in `MocklyServerOptions.scenarios`.
+   * The scenario must have been declared in `MocklyServerOptions.scenarios`,
+   * or with `options.pack` come from that loaded mock pack.
    */
-  async activateScenario(id: string): Promise<void> {
-    const res = await this._post(`/api/scenarios/${id}/activate`, null)
+  async activateScenario(id: string, options: PackOptions = {}): Promise<void> {
+    const res = await this._post(withQuery(`/api/scenarios/${encodeURIComponent(id)}/activate`, { pack: options.pack }), null)
     if (!res.ok) throw new Error(`activateScenario(${id}) failed: HTTP ${res.status}`)
   }
 
-  /** Deactivates a previously activated scenario. */
-  async deactivateScenario(id: string): Promise<void> {
-    const res = await this._post(`/api/scenarios/${id}/deactivate`, null)
+  /**
+   * Deactivates a previously activated scenario: the local one, or with
+   * `options.pack` that pack's.
+   */
+  async deactivateScenario(id: string, options: PackOptions = {}): Promise<void> {
+    const res = await this._post(withQuery(`/api/scenarios/${encodeURIComponent(id)}/deactivate`, { pack: options.pack }), null)
     if (!res.ok) throw new Error(`deactivateScenario(${id}) failed: HTTP ${res.status}`)
   }
 

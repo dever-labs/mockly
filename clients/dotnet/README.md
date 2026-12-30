@@ -132,6 +132,12 @@ await server.ClearFaultAsync();
 | `server.GetLogsAsync(matchedId?)` / `ClearLogsAsync()` / `GetLogsCountAsync(matchedId?)` | Request log retrieval and cleanup |
 | `server.StopAsync()` | Stop and clean up |
 
+`GetCallsAsync`, `ClearCallsAsync`, `WaitForCallsAsync`, `GetLogsAsync`, `GetLogsCountAsync`, `GetScenarioAsync`, `ActivateScenarioAsync`, `DeactivateScenarioAsync`, `GetStateAsync`, `SetStateAsync` and `DeleteStateAsync` have overloads taking a trailing `string? pack`: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`, to address that pack's mock or scenario — or, for the state methods, that pack's own state namespace. A `null` pack means the local config's; `Testcontainers.Mockly`'s `MocklyContainer` has the same overloads, with a `CancellationToken`.
+
+```csharp
+await server.ActivateScenarioAsync("payments-down", "registry.example.com/acme/payments");
+```
+
 ### Properties
 
 | Property | Description |

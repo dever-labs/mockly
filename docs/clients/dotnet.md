@@ -203,6 +203,19 @@ var logs = await server.GetLogsAsync("get-orders", pack); // logs[0].MatchedSour
 
 The pack overloads are part of `IMocklyServer` (`GetCallsAsync`, `ClearCallsAsync`, `WaitForCallsAsync`, `GetLogsAsync`, `GetLogsCountAsync`); `MocklyContainer` adds a `CancellationToken` to each. A `null` pack means the local mock.
 
+#### Scenarios and state from a pack
+
+`GetScenarioAsync`, `ActivateScenarioAsync` and `DeactivateScenarioAsync` have the same pack overloads — a pack's scenario is read-only, but it can be activated and deactivated — and so do `GetStateAsync`, `SetStateAsync` and `DeleteStateAsync`, which then address that pack's own state namespace (it shares nothing with the local state or another pack's). They are part of `IMocklyServer` too, and `MocklyContainer` again adds a `CancellationToken`:
+
+```csharp
+await server.ActivateScenarioAsync("payments-down", pack);
+await server.SetStateAsync(new Dictionary<string, string> { ["balance"] = "0" }, pack);
+var state = await server.GetStateAsync(pack);
+await server.DeactivateScenarioAsync("payments-down", pack);
+```
+
+`MocklyPaths` exposes the matching `Scenario`, `ActivateScenario`, `DeactivateScenario`, `State` and `StateKey` paths.
+
 ### Logs
 
 ```csharp

@@ -253,11 +253,9 @@ func (s *Server) refuseForStorage(w http.ResponseWriter, ref pack.Reference, nee
 	}
 	// A look, not a reservation: the exact check is made when the version
 	// is stored, by which time its real size is known.
-	if done, err := s.usage.reserve(ref.Namespace, max(need, 0)); err != nil {
+	if err := s.usage.fits(ref.Namespace, max(need, 0)); err != nil {
 		writeError(w, http.StatusInsufficientStorage, err.Error())
 		return publishQuota
-	} else {
-		done(false)
 	}
 	return ""
 }

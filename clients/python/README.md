@@ -132,13 +132,23 @@ Removes a previously registered mock by ID.
 
 Removes all dynamic mocks, deactivates all scenarios, and clears any active fault.
 
-### `server.activate_scenario(scenario_id: str) -> None`
+### `server.activate_scenario(scenario_id: str, *, pack: str | None = None) -> None`
 
 Activates a pre-configured scenario.
 
-### `server.deactivate_scenario(scenario_id: str) -> None`
+### `server.deactivate_scenario(scenario_id: str, *, pack: str | None = None) -> None`
 
 Deactivates a scenario.
+
+### Mock packs
+
+`get_calls`, `clear_calls`, `wait_for_calls`, `get_logs`, `get_logs_count`, `get_scenario`, `activate_scenario`, `deactivate_scenario`, `get_state`, `set_state` and `delete_state` take a keyword-only `pack=`: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`. A pack's scenario is read-only but can be activated and deactivated; the state helpers then address that pack's own state namespace. Left out, the local config's.
+
+```python
+pack = "registry.example.com/acme/payments"
+server.activate_scenario("payments-down", pack=pack)
+server.set_state({"balance": "0"}, pack=pack)
+```
 
 ### `server.set_fault(config: FaultConfig) -> None`
 

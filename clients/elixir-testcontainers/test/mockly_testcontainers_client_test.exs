@@ -179,6 +179,30 @@ defmodule Mockly.Testcontainers.ClientTest do
     assert FakeApi.last_request(fake).path == "/api/scenarios/s1"
   end
 
+  test "update_scenario sends PUT to the scenario's path", %{fake: fake, base_url: base_url} do
+    FakeApi.set_response(fake, 200, ~s({"id":"s1","name":"S1"}))
+
+    assert {:ok, %{"name" => "S1"}} =
+             Client.update_scenario(base_url, "s1", %{"id" => "s1", "name" => "S1"})
+
+    req = FakeApi.last_request(fake)
+    assert req.method == "PUT"
+    assert req.path == "/api/scenarios/s1"
+    assert req.body == ~s({"id":"s1","name":"S1"})
+  end
+
+  test "delete_scenario sends DELETE to the scenario's path and returns :ok", %{
+    fake: fake,
+    base_url: base_url
+  } do
+    FakeApi.set_response(fake, 200, ~s({"deleted":"s1"}))
+    assert :ok = Client.delete_scenario(base_url, "s1")
+
+    req = FakeApi.last_request(fake)
+    assert req.method == "DELETE"
+    assert req.path == "/api/scenarios/s1"
+  end
+
   test "deactivate_scenario sends POST to the deactivate path", %{
     fake: fake,
     base_url: base_url
@@ -246,6 +270,41 @@ defmodule Mockly.Testcontainers.ClientTest do
     assert req.path == "/api/calls/http/m1"
   end
 
+  test "clear_all_calls sends DELETE to /api/calls/http", %{fake: fake, base_url: base_url} do
+    FakeApi.set_response(fake, 200, "")
+    assert :ok = Client.clear_all_calls(base_url)
+
+    req = FakeApi.last_request(fake)
+    assert req.method == "DELETE"
+    assert req.path == "/api/calls/http"
+  end
+
+  test "ids are encoded as encodeURIComponent does", %{fake: fake, base_url: base_url} do
+    FakeApi.set_response(fake, 200, ~s({"id":"x"}))
+    id = "a/b?c%d e"
+    esc = "a%2Fb%3Fc%25d%20e"
+
+    cases = [
+      {fn -> Client.update_mock(base_url, id, %{}) end, "PUT", "/api/mocks/http/" <> esc},
+      {fn -> Client.delete_mock(base_url, id) end, "DELETE", "/api/mocks/http/" <> esc},
+      {fn -> Client.delete_state(base_url, id) end, "DELETE", "/api/state/" <> esc},
+      {fn -> Client.get_scenario(base_url, id) end, "GET", "/api/scenarios/" <> esc},
+      {fn -> Client.update_scenario(base_url, id, %{}) end, "PUT", "/api/scenarios/" <> esc},
+      {fn -> Client.delete_scenario(base_url, id) end, "DELETE", "/api/scenarios/" <> esc},
+      {fn -> Client.activate_scenario(base_url, id) end, "POST",
+       "/api/scenarios/" <> esc <> "/activate"},
+      {fn -> Client.get_calls(base_url, id) end, "GET", "/api/calls/http/" <> esc},
+      {fn -> Client.wait_for_calls(base_url, id) end, "POST",
+       "/api/calls/http/" <> esc <> "/wait"}
+    ]
+
+    for {call, method, path} <- cases do
+      call.()
+      req = FakeApi.last_request(fake)
+      assert {req.method, req.path} == {method, path}
+    end
+  end
+
   describe "pack:" do
     @pack "reg.example.com/acme/pay"
     @pack_q "pack=reg.example.com%2Facme%2Fpay"
@@ -260,7 +319,13 @@ defmodule Mockly.Testcontainers.ClientTest do
         {"[]", &Client.get_logs(base_url, &1), "/api/logs"},
         {~s({"count":0}), &Client.get_logs_count(base_url, "m1", &1),
          "/api/logs/count?matched_id=m1"},
-        {~s({"count":0}), &Client.get_logs_count(base_url, &1), "/api/logs/count"}
+        {~s({"count":0}), &Client.get_logs_count(base_url, &1), "/api/logs/count"},
+        {~s({"id":"s1"}), &Client.get_scenario(base_url, "s1", &1), "/api/scenarios/s1"},
+        {"", &Client.activate_scenario(base_url, "s1", &1), "/api/scenarios/s1/activate"},
+        {"", &Client.deactivate_scenario(base_url, "s1", &1), "/api/scenarios/s1/deactivate"},
+        {"{}", &Client.get_state(base_url, &1), "/api/state"},
+        {~s({"k":"v"}), &Client.set_state(base_url, %{"k" => "v"}, &1), "/api/state"},
+        {"", &Client.delete_state(base_url, "k", &1), "/api/state/k"}
       ]
 
       for {body, call, bare} <- cases do

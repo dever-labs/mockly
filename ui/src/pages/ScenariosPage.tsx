@@ -7,6 +7,7 @@ import {
 import type { Scenario } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { ErrorText } from '../components/ErrorText'
 import { PackBadge } from '../components/PackBadge'
 
 const emptyScenario = (): Omit<Scenario, 'id'> => ({
@@ -17,7 +18,7 @@ const emptyScenario = (): Omit<Scenario, 'id'> => ({
 
 export function ScenariosPage() {
   const qc = useQueryClient()
-  const { data: scenarios = [], isLoading } = useQuery({ queryKey: ['scenarios'], queryFn: getScenarios })
+  const { data: scenarios = [], isLoading, error: loadError } = useQuery({ queryKey: ['scenarios'], queryFn: getScenarios })
   const { data: activeData } = useQuery({ queryKey: ['scenarios-active'], queryFn: getActiveScenarios, refetchInterval: 5000 })
   const active = new Set(activeData?.active ?? [])
 
@@ -48,6 +49,7 @@ export function ScenariosPage() {
       actions={<Button size="sm" onClick={() => { setAdding(true); setDraft(emptyScenario()) }}>+ Add Scenario</Button>}
     >
       {isLoading && <p className="text-zinc-500 text-sm">Loading...</p>}
+      <ErrorText errors={[loadError, create.error, update.error, remove.error, activate.error, deactivate.error]} />
 
       {(adding || editing) && (
         <ScenarioForm

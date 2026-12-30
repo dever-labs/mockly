@@ -1001,6 +1001,18 @@ describe('pack option', () => {
       withPack: `/api/logs?matched_id=m1&${enc}`, bare: '/api/logs?matched_id=m1', method: 'GET' },
     { name: 'getLogsCount', body: '{"count":0}', call: (s, o) => s.getLogsCount('m1', o),
       withPack: `/api/logs/count?matched_id=m1&${enc}`, bare: '/api/logs/count?matched_id=m1', method: 'GET' },
+    { name: 'getScenario', body: '{"id":"sc1","name":"sc1","patches":[]}', call: (s, o) => s.getScenario('sc1', o),
+      withPack: `/api/scenarios/sc1?${enc}`, bare: '/api/scenarios/sc1', method: 'GET' },
+    { name: 'activateScenario', body: '{}', call: (s, o) => s.activateScenario('sc1', o),
+      withPack: `/api/scenarios/sc1/activate?${enc}`, bare: '/api/scenarios/sc1/activate', method: 'POST' },
+    { name: 'deactivateScenario', body: '{}', call: (s, o) => s.deactivateScenario('sc1', o),
+      withPack: `/api/scenarios/sc1/deactivate?${enc}`, bare: '/api/scenarios/sc1/deactivate', method: 'POST' },
+    { name: 'getState', body: '{}', call: (s, o) => s.getState(o),
+      withPack: `/api/state?${enc}`, bare: '/api/state', method: 'GET' },
+    { name: 'setState', body: '{"k":"v"}', call: (s, o) => s.setState({ k: 'v' }, o),
+      withPack: `/api/state?${enc}`, bare: '/api/state', method: 'POST' },
+    { name: 'deleteState', body: '{}', call: (s, o) => s.deleteState('k', o),
+      withPack: `/api/state/k?${enc}`, bare: '/api/state/k', method: 'DELETE' },
   ]
   for (const tc of cases) {
     it(`${tc.name} sends ?pack= only when given`, async () => {
@@ -1034,6 +1046,34 @@ describe('pack option', () => {
       const server = await makeServerStub(fake.url)
       const [entry] = await server.getLogs('m1', { pack })
       expect(entry?.matched_source).toBe(pack)
+    } finally {
+      await fake.close()
+    }
+  })
+})
+
+// An id holding "/", "?" or "%" must stay one path segment.
+describe('id escaping', () => {
+  it('encodes ids like encodeURIComponent', async () => {
+    const seen: string[] = []
+    const fake = await startFakeServer((method, url) => {
+      seen.push(`${method} ${url}`)
+      return { status: 200, body: '{"mock_id":"x","count":0,"calls":[]}' }
+    })
+    try {
+      const server = await makeServerStub(fake.url)
+      const id = 'a/b?c%d'
+      const esc = 'a%2Fb%3Fc%25d'
+      await server.deleteMock(id)
+      await server.activateScenario(id)
+      await server.deactivateScenario(id)
+      await server.getCalls(id)
+      expect(seen).toEqual([
+        `DELETE /api/mocks/http/${esc}`,
+        `POST /api/scenarios/${esc}/activate`,
+        `POST /api/scenarios/${esc}/deactivate`,
+        `GET /api/calls/http/${esc}`,
+      ])
     } finally {
       await fake.close()
     }

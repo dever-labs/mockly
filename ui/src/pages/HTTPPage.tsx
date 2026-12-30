@@ -4,6 +4,7 @@ import { getHTTPMocks, createHTTPMock, updateHTTPMock, deleteHTTPMock } from '..
 import type { HTTPMock } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { ErrorText } from '../components/ErrorText'
 import { PackBadge } from '../components/PackBadge'
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']
@@ -15,7 +16,7 @@ const emptyMock = (): Omit<HTTPMock, 'id'> => ({
 
 export function HTTPPage() {
   const qc = useQueryClient()
-  const { data: mocks = [], isLoading } = useQuery({ queryKey: ['mocks-http'], queryFn: getHTTPMocks })
+  const { data: mocks = [], isLoading, error: loadError } = useQuery({ queryKey: ['mocks-http'], queryFn: getHTTPMocks })
 
   const [editing, setEditing] = useState<HTTPMock | null>(null)
   const [adding, setAdding] = useState(false)
@@ -45,6 +46,7 @@ export function HTTPPage() {
       actions={<Button size="sm" onClick={() => { setAdding(true); setDraft(emptyMock()) }}>+ Add Mock</Button>}
     >
       {isLoading && <p className="text-zinc-500 text-sm">Loading...</p>}
+      <ErrorText errors={[loadError, create.error, update.error, remove.error]} />
 
       {(adding || editing) && (
         <MockForm

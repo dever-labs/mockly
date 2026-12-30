@@ -125,24 +125,31 @@ final class MocklyContainer
         $this->request('DELETE', '/api/mocks/http/' . rawurlencode($mockId), expected: [200]);
     }
 
-    /** @return array<string, string> */
-    public function getState(): array
+    /**
+     * The local config's state, or with $pack (a mock pack's host/namespace/name) that pack's own state namespace.
+     *
+     * @return array<string, string>
+     */
+    public function getState(?string $pack = null): array
     {
-        return $this->requestJson('GET', '/api/state', expected: [200]);
+        return $this->requestJson('GET', self::withQuery('/api/state', ['pack' => $pack]), expected: [200]);
     }
 
     /**
+     * Writes keys to the local state, or with $pack to that pack's own state namespace.
+     *
      * @param array<string, string> $kvMap
      * @return array<string, string>
      */
-    public function setState(array $kvMap): array
+    public function setState(array $kvMap, ?string $pack = null): array
     {
-        return $this->requestJson('POST', '/api/state', $kvMap, [200]);
+        return $this->requestJson('POST', self::withQuery('/api/state', ['pack' => $pack]), $kvMap, [200]);
     }
 
-    public function deleteState(string $key): void
+    /** Deletes a key from the local state, or with $pack from that pack's own state namespace. */
+    public function deleteState(string $key, ?string $pack = null): void
     {
-        $this->request('DELETE', '/api/state/' . rawurlencode($key), expected: [200]);
+        $this->request('DELETE', self::withQuery('/api/state/' . rawurlencode($key), ['pack' => $pack]), expected: [200]);
     }
 
     public function reset(): void
@@ -150,14 +157,18 @@ final class MocklyContainer
         $this->request('POST', '/api/reset', expected: [200]);
     }
 
-    public function activateScenario(string $scenarioId): void
+    /** Activates the local scenario with that ID, or with $pack (host/namespace/name) that pack's. */
+    public function activateScenario(string $scenarioId, ?string $pack = null): void
     {
-        $this->request('POST', '/api/scenarios/' . rawurlencode($scenarioId) . '/activate', expected: [200]);
+        $path = self::withQuery('/api/scenarios/' . rawurlencode($scenarioId) . '/activate', ['pack' => $pack]);
+        $this->request('POST', $path, expected: [200]);
     }
 
-    public function deactivateScenario(string $scenarioId): void
+    /** Deactivates the local scenario with that ID, or with $pack (host/namespace/name) that pack's. */
+    public function deactivateScenario(string $scenarioId, ?string $pack = null): void
     {
-        $this->request('POST', '/api/scenarios/' . rawurlencode($scenarioId) . '/deactivate', expected: [200]);
+        $path = self::withQuery('/api/scenarios/' . rawurlencode($scenarioId) . '/deactivate', ['pack' => $pack]);
+        $this->request('POST', $path, expected: [200]);
     }
 
     /** @return list<Scenario> */
@@ -171,9 +182,12 @@ final class MocklyContainer
         return self::parseScenario($this->requestJson('POST', '/api/scenarios', self::scenarioToArray($scenario), [201]));
     }
 
-    public function getScenario(string $scenarioId): Scenario
+    /** The local scenario with that ID, or with $pack (host/namespace/name) that pack's. */
+    public function getScenario(string $scenarioId, ?string $pack = null): Scenario
     {
-        return self::parseScenario($this->requestJson('GET', '/api/scenarios/' . rawurlencode($scenarioId), expected: [200]));
+        $path = self::withQuery('/api/scenarios/' . rawurlencode($scenarioId), ['pack' => $pack]);
+
+        return self::parseScenario($this->requestJson('GET', $path, expected: [200]));
     }
 
     public function updateScenario(string $scenarioId, Scenario $scenario): Scenario

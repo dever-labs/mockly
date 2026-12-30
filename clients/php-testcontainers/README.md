@@ -85,6 +85,12 @@ $container = (new MocklyContainer())
 | `getState()` / `setState()` / `deleteState()` | Read, write, or delete server-side key/value state. |
 | `getLogs()` / `clearLogs()` / `getLogsCount()` | Retrieve or clear request logs. |
 
+`getCalls`, `clearCalls`, `waitForCalls`, `getLogs`, `getLogsCount`, `getScenario`, `activateScenario`, `deactivateScenario`, `getState`, `setState` and `deleteState` take a trailing `?string $pack = null`: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md)'s `host/namespace/name`, sent as `?pack=`, to address that pack's mock or scenario — or, for the state methods, that pack's own state namespace. Left out, the local config's:
+
+```php
+$container->activateScenario('payments-down', 'registry.example.com/acme/payments');
+```
+
 ## Exported types
 
 The package exports these readonly value objects under `Mockly\Testcontainers\Model\`:

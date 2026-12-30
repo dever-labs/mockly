@@ -45,7 +45,7 @@ import (
 )
 
 func startCmd() *cobra.Command {
-	var watch, frozenLockfile bool
+	var watch, frozenLockfile, offline bool
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start all configured mock servers",
@@ -60,7 +60,7 @@ func startCmd() *cobra.Command {
 				mode = pack.ModeFrozen
 			}
 			// Also applies --ui-port/--api-port.
-			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, pack.InstallOptions{Mode: mode})
+			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, offlineOptions(pack.InstallOptions{Mode: mode}, offline))
 			if err != nil {
 				return err
 			}
@@ -82,7 +82,8 @@ func startCmd() *cobra.Command {
 	}
 	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
-	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing, empty or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the digests pinned in mockly.lock — cached packs included (the cached tarball must have the pinned digest and the extracted files must be exactly its content). Packs missing from the cache are still downloaded")
+	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing, empty or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the digests pinned in mockly.lock — cached packs included (the cached tarball must have the pinned digest and the extracted files must be exactly its content). Packs missing from the cache are still downloaded (unless --offline)")
+	cmd.Flags().BoolVar(&offline, "offline", false, offlineFlagHelp)
 	cmd.Flags().BoolVar(&watch, "watch", false, "Watch the config file (and any included files) for changes and reload mocks in place, without restarting")
 	return cmd
 }
@@ -417,6 +418,34 @@ func startProtocols(ctx context.Context, errCh chan<- error, p *config.Protocols
 	return ps
 }
 
+// startServers starts every server of cfg — those of cfg.Protocols and
+// each pack's own (cfg.PackServers) — sharing rt. It returns the servers of
+// cfg.Protocols, which the management API drives, and the reloaders --watch
+// calls with a reloaded config: the servers of cfg.Protocols get its
+// protocol blocks, each pack's own servers (not managed through the API) the
+// blocks that pack — found by Source, wherever it now is in the packs: list
+// — has in the reloaded config.
+func startServers(ctx context.Context, errCh chan<- error, cfg *config.Config, rt serverRuntime) (*protocolServers, []func(*config.Config)) {
+	ps := startProtocols(ctx, errCh, &cfg.Protocols, rt, "")
+	var reloaders []func(*config.Config)
+	for _, reload := range ps.reloaders {
+		reloaders = append(reloaders, func(c *config.Config) { reload(&c.Protocols) })
+	}
+	for i := range cfg.PackServers {
+		own := &cfg.PackServers[i]
+		for _, reload := range startProtocols(ctx, errCh, &own.Protocols, rt, " (own server of pack "+own.Label+")").reloaders {
+			reloaders = append(reloaders, func(c *config.Config) {
+				for j := range c.PackServers {
+					if c.PackServers[j].Source == own.Source {
+						reload(&c.PackServers[j].Protocols)
+					}
+				}
+			})
+		}
+	}
+	return ps, reloaders
+}
+
 // runServers serves loaded until a signal or a server's error, then stops
 // the servers and closes loaded — and every config a --watch reload
 // replaced it with — once they have stopped (see loadedConfig).
@@ -449,29 +478,8 @@ func runServers(loaded *loadedConfig, watch, frozen bool) error {
 	errCh := make(chan error, 20)
 
 	rt := serverRuntime{store: store, sc: sc, log: log, wh: wh, running: &running}
-	ps := startProtocols(ctx, errCh, &cfg.Protocols, rt, "")
+	ps, reloaders := startServers(ctx, errCh, cfg, rt)
 	httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv := ps.http, ps.ws, ps.grpc, ps.graphql, ps.tcp, ps.redis, ps.smtp, ps.mqtt, ps.nats, ps.snmp, ps.dns, ps.amqp, ps.kafka, ps.ldap, ps.imap, ps.ftp, ps.memcached, ps.stomp, ps.coap, ps.sip
-
-	// reloaders are what --watch calls with a reloaded config: the servers
-	// of cfg.Protocols get its protocol blocks, each pack's own servers
-	// (cfg.PackServers; not managed through the API) the blocks that pack
-	// has in the reloaded config.
-	var reloaders []func(*config.Config)
-	for _, reload := range ps.reloaders {
-		reloaders = append(reloaders, func(c *config.Config) { reload(&c.Protocols) })
-	}
-	for i := range cfg.PackServers {
-		own := &cfg.PackServers[i]
-		for _, reload := range startProtocols(ctx, errCh, &own.Protocols, rt, " (own server of pack "+own.Label+")").reloaders {
-			reloaders = append(reloaders, func(c *config.Config) {
-				for j := range c.PackServers {
-					if c.PackServers[j].Source == own.Source {
-						reload(&c.PackServers[j].Protocols)
-					}
-				}
-			})
-		}
-	}
 
 	apiSrv := api.New(cfg, store, sc, log, wh, httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv)
 

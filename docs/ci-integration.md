@@ -197,10 +197,13 @@ must end with its `end: true` line) or out of sync with `packs:`, never
 resolves a newer version, and verifies every pack, cached ones included,
 against the digests pinned in the lock. A pack's `allow:` is not part of the
 lock and is not checked. `mockly config validate --frozen-lockfile` makes the
-same checks without downloading anything. It is
+same checks without downloading anything. On its own it is
 not an offline mode: packs missing from the runner's cache are downloaded, so
 the job needs network access to the registry — and, for a registry that
-requires one, a token in `MOCKLY_REGISTRY_TOKEN_<HOST>`:
+requires one, a token in `MOCKLY_REGISTRY_TOKEN_<HOST>`. Add `--offline`
+(`mockly start --frozen-lockfile --offline`) for a run that is guaranteed not
+to touch the network: it fails, naming the pack, if anything is not already
+in the restored cache. See [`--offline`](packs/using-packs.md#-offline).
 
 ```yaml
 env:

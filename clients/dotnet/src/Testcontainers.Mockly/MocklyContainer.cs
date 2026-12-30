@@ -75,25 +75,49 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task<Dictionary<string, string>> GetStateAsync()
         => GetStateAsync(default);
 
-    /// <inheritdoc cref="IMocklyServer.GetStateAsync"/>
+    /// <inheritdoc cref="IMocklyServer.GetStateAsync()"/>
     public Task<Dictionary<string, string>> GetStateAsync(CancellationToken cancellationToken = default)
-        => GetAsync<Dictionary<string, string>>(GetOrCreateHttpClient(), "/api/state", cancellationToken);
+        => GetStateAsync(null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task<Dictionary<string, string>> IMocklyServer.GetStateAsync(string? pack)
+        => GetStateAsync(pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.GetStateAsync(string?)"/>
+    public Task<Dictionary<string, string>> GetStateAsync(string? pack, CancellationToken cancellationToken = default)
+        => GetAsync<Dictionary<string, string>>(GetOrCreateHttpClient(), MocklyPaths.State(pack), cancellationToken);
 
     /// <inheritdoc/>
     public Task<Dictionary<string, string>> SetStateAsync(Dictionary<string, string> kvMap)
         => SetStateAsync(kvMap, default);
 
-    /// <inheritdoc cref="IMocklyServer.SetStateAsync"/>
+    /// <inheritdoc cref="IMocklyServer.SetStateAsync(Dictionary{string, string})"/>
     public Task<Dictionary<string, string>> SetStateAsync(Dictionary<string, string> kvMap, CancellationToken cancellationToken = default)
-        => PostAndReadAsync<Dictionary<string, string>>(GetOrCreateHttpClient(), "/api/state", kvMap, cancellationToken);
+        => SetStateAsync(kvMap, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task<Dictionary<string, string>> IMocklyServer.SetStateAsync(Dictionary<string, string> kvMap, string? pack)
+        => SetStateAsync(kvMap, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.SetStateAsync(Dictionary{string, string}, string?)"/>
+    public Task<Dictionary<string, string>> SetStateAsync(Dictionary<string, string> kvMap, string? pack, CancellationToken cancellationToken = default)
+        => PostAndReadAsync<Dictionary<string, string>>(GetOrCreateHttpClient(), MocklyPaths.State(pack), kvMap, cancellationToken);
 
     /// <inheritdoc/>
     public Task DeleteStateAsync(string key)
         => DeleteStateAsync(key, default);
 
-    /// <inheritdoc cref="IMocklyServer.DeleteStateAsync"/>
+    /// <inheritdoc cref="IMocklyServer.DeleteStateAsync(string)"/>
     public Task DeleteStateAsync(string key, CancellationToken cancellationToken = default)
-        => DeleteAsync(GetOrCreateHttpClient(), $"/api/state/{Uri.EscapeDataString(key)}", cancellationToken);
+        => DeleteStateAsync(key, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task IMocklyServer.DeleteStateAsync(string key, string? pack)
+        => DeleteStateAsync(key, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.DeleteStateAsync(string, string?)"/>
+    public Task DeleteStateAsync(string key, string? pack, CancellationToken cancellationToken = default)
+        => DeleteAsync(GetOrCreateHttpClient(), MocklyPaths.StateKey(key, pack), cancellationToken);
 
     /// <inheritdoc/>
     public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId = null)
@@ -155,9 +179,17 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task<Scenario> GetScenarioAsync(string scenarioId)
         => GetScenarioAsync(scenarioId, default);
 
-    /// <inheritdoc cref="IMocklyServer.GetScenarioAsync"/>
+    /// <inheritdoc cref="IMocklyServer.GetScenarioAsync(string)"/>
     public Task<Scenario> GetScenarioAsync(string scenarioId, CancellationToken cancellationToken = default)
-        => GetAsync<Scenario>(GetOrCreateHttpClient(), $"/api/scenarios/{Uri.EscapeDataString(scenarioId)}", cancellationToken);
+        => GetScenarioAsync(scenarioId, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task<Scenario> IMocklyServer.GetScenarioAsync(string scenarioId, string? pack)
+        => GetScenarioAsync(scenarioId, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.GetScenarioAsync(string, string?)"/>
+    public Task<Scenario> GetScenarioAsync(string scenarioId, string? pack, CancellationToken cancellationToken = default)
+        => GetAsync<Scenario>(GetOrCreateHttpClient(), MocklyPaths.Scenario(scenarioId, pack), cancellationToken);
 
     /// <inheritdoc/>
     public Task<Scenario> UpdateScenarioAsync(string scenarioId, Scenario scenario)
@@ -195,17 +227,33 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
     public Task ActivateScenarioAsync(string scenarioId)
         => ActivateScenarioAsync(scenarioId, default);
 
-    /// <inheritdoc cref="IMocklyServer.ActivateScenarioAsync"/>
+    /// <inheritdoc cref="IMocklyServer.ActivateScenarioAsync(string)"/>
     public Task ActivateScenarioAsync(string scenarioId, CancellationToken cancellationToken = default)
-        => PostAsync(GetOrCreateHttpClient(), $"/api/scenarios/{Uri.EscapeDataString(scenarioId)}/activate", null, cancellationToken);
+        => ActivateScenarioAsync(scenarioId, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task IMocklyServer.ActivateScenarioAsync(string scenarioId, string? pack)
+        => ActivateScenarioAsync(scenarioId, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.ActivateScenarioAsync(string, string?)"/>
+    public Task ActivateScenarioAsync(string scenarioId, string? pack, CancellationToken cancellationToken = default)
+        => PostAsync(GetOrCreateHttpClient(), MocklyPaths.ActivateScenario(scenarioId, pack), null, cancellationToken);
 
     /// <inheritdoc/>
     public Task DeactivateScenarioAsync(string scenarioId)
         => DeactivateScenarioAsync(scenarioId, default);
 
-    /// <inheritdoc cref="IMocklyServer.DeactivateScenarioAsync"/>
+    /// <inheritdoc cref="IMocklyServer.DeactivateScenarioAsync(string)"/>
     public Task DeactivateScenarioAsync(string scenarioId, CancellationToken cancellationToken = default)
-        => PostAsync(GetOrCreateHttpClient(), $"/api/scenarios/{Uri.EscapeDataString(scenarioId)}/deactivate", null, cancellationToken);
+        => DeactivateScenarioAsync(scenarioId, null, cancellationToken);
+
+    /// <inheritdoc/>
+    Task IMocklyServer.DeactivateScenarioAsync(string scenarioId, string? pack)
+        => DeactivateScenarioAsync(scenarioId, pack, default);
+
+    /// <inheritdoc cref="IMocklyServer.DeactivateScenarioAsync(string, string?)"/>
+    public Task DeactivateScenarioAsync(string scenarioId, string? pack, CancellationToken cancellationToken = default)
+        => PostAsync(GetOrCreateHttpClient(), MocklyPaths.DeactivateScenario(scenarioId, pack), null, cancellationToken);
 
     /// <inheritdoc/>
     public Task SetFaultAsync(FaultConfig config)

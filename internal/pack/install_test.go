@@ -655,3 +655,68 @@ func TestNoLockUpdateFetchesWithoutRepinning(t *testing.T) {
 		t.Fatalf("lock entry = %+v, want it untouched: %+v", now, pinned)
 	}
 }
+
+// TestPruneDropsUndeclaredEntries: with Prune, the lock pins exactly the
+// specs; without it (mockly start), other entries are kept.
+func TestPruneDropsUndeclaredEntries(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "v1", 8080)
+	reg.publish("team/old:1.0.0", "old", 8081)
+	_, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^1.0.0"), reg.ref("team/old:1.0.0")), nil, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := lock.Clone()
+	sp := specs(reg.ref("team/api:^1.0.0"))
+
+	_, kept, err := installer(t).Install(context.Background(), sp, lock.Clone(), pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !kept.Equal(before) {
+		t.Fatalf("without Prune the lock changed: %+v", kept.Packs)
+	}
+
+	var notes []string
+	in := installer(t)
+	in.Log = func(msg string) { notes = append(notes, msg) }
+	_, pruned, err := in.Install(context.Background(), sp, lock, pack.InstallOptions{Prune: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pruned.Packs) != 1 || pruned.Find(reg.host+"/team/api") == nil {
+		t.Fatalf("pruned lock = %+v", pruned.Packs)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "dropped "+reg.host+"/team/old") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+// TestFrozenWarnsAboutExtraEntries: an entry packs: does not declare is not
+// an error under --frozen-lockfile — earlier versions of `mockly fetch <ref>`
+// wrote such entries into committed locks — but it is reported, and the lock
+// is not pruned.
+func TestFrozenWarnsAboutExtraEntries(t *testing.T) {
+	t.Setenv("MOCKLY_CACHE_DIR", t.TempDir())
+	reg := newTestRegistry(t)
+	reg.publish("team/api:1.0.0", "v1", 8080)
+	reg.publish("team/extra:1.0.0", "x", 8081)
+	_, lock, err := installer(t).Install(context.Background(), specs(reg.ref("team/api:^1.0.0"), reg.ref("team/extra:1.0.0")), nil, pack.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	in := installer(t)
+	in.Log = func(msg string) { notes = append(notes, msg) }
+	_, got, err := in.Install(context.Background(), specs(reg.ref("team/api:^1.0.0")), lock, pack.InstallOptions{Mode: pack.ModeFrozen, Prune: true})
+	if err != nil {
+		t.Fatalf("an extra lock entry failed a frozen install: %v", err)
+	}
+	if got.Find(reg.host+"/team/extra") == nil {
+		t.Fatal("a frozen install pruned the lock")
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "warning") || !strings.Contains(notes[0], reg.host+"/team/extra") {
+		t.Fatalf("notes = %q", notes)
+	}
+}

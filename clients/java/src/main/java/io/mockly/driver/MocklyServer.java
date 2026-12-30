@@ -115,7 +115,7 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public Mock updateMock(String id, Mock mock) throws IOException, InterruptedException {
-        HttpResponse<String> resp = put("/api/mocks/http/" + id, toJson(mock));
+        HttpResponse<String> resp = put("/api/mocks/http/" + pathSegment(id), toJson(mock));
         if (resp.statusCode() != 200) {
             throw new IOException("updateMock failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -123,7 +123,7 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public Mock patchMock(String id, MockResponsePatch patch) throws IOException, InterruptedException {
-        HttpResponse<String> resp = patch("/api/mocks/http/" + id, toJson(patch));
+        HttpResponse<String> resp = patch("/api/mocks/http/" + pathSegment(id), toJson(patch));
         if (resp.statusCode() != 200) {
             throw new IOException("patchMock failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -131,14 +131,22 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public void deleteMock(String id) throws IOException, InterruptedException {
-        HttpResponse<String> resp = delete("/api/mocks/http/" + id);
+        HttpResponse<String> resp = delete("/api/mocks/http/" + pathSegment(id));
         if (resp.statusCode() != 200) {
             throw new IOException("deleteMock failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
     }
 
     public Map<String, String> getState() throws IOException, InterruptedException {
-        HttpResponse<String> resp = get("/api/state");
+        return getState(null);
+    }
+
+    /**
+     * Returns the state of mock pack {@code pack} ({@code host/namespace/name}, sent as
+     * {@code ?pack=}): that pack's own namespace; a {@code null} pack means the local state.
+     */
+    public Map<String, String> getState(String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = get(withQuery("/api/state", "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("getState failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -146,7 +154,12 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public Map<String, String> setState(Map<String, String> kvMap) throws IOException, InterruptedException {
-        HttpResponse<String> resp = post("/api/state", jsonMap(kvMap));
+        return setState(kvMap, null);
+    }
+
+    /** Writes state keys to the namespace addressed as {@link #getState(String)} does. */
+    public Map<String, String> setState(Map<String, String> kvMap, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = post(withQuery("/api/state", "pack", pack), jsonMap(kvMap));
         if (resp.statusCode() != 200) {
             throw new IOException("setState failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -154,7 +167,12 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public void deleteState(String key) throws IOException, InterruptedException {
-        HttpResponse<String> resp = delete("/api/state/" + key);
+        deleteState(key, null);
+    }
+
+    /** Deletes a state key from the namespace addressed as {@link #getState(String)} does. */
+    public void deleteState(String key, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = delete(withQuery("/api/state/" + pathSegment(key), "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("deleteState failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -221,7 +239,15 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public Scenario getScenario(String id) throws IOException, InterruptedException {
-        HttpResponse<String> resp = get("/api/scenarios/" + id);
+        return getScenario(id, null);
+    }
+
+    /**
+     * Returns the scenario with {@code id} in mock pack {@code pack} ({@code host/namespace/name},
+     * sent as {@code ?pack=}); a {@code null} pack means the local scenario.
+     */
+    public Scenario getScenario(String id, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = get(withQuery("/api/scenarios/" + pathSegment(id), "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("getScenario failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -229,7 +255,7 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public Scenario updateScenario(String id, Scenario scenario) throws IOException, InterruptedException {
-        HttpResponse<String> resp = put("/api/scenarios/" + id, toJson(scenario));
+        HttpResponse<String> resp = put("/api/scenarios/" + pathSegment(id), toJson(scenario));
         if (resp.statusCode() != 200) {
             throw new IOException("updateScenario failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -237,7 +263,7 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public void deleteScenario(String id) throws IOException, InterruptedException {
-        HttpResponse<String> resp = delete("/api/scenarios/" + id);
+        HttpResponse<String> resp = delete("/api/scenarios/" + pathSegment(id));
         if (resp.statusCode() != 200) {
             throw new IOException("deleteScenario failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -259,14 +285,24 @@ public class MocklyServer implements AutoCloseable {
     }
 
     public void activateScenario(String id) throws IOException, InterruptedException {
-        HttpResponse<String> resp = post("/api/scenarios/" + id + "/activate", "");
+        activateScenario(id, null);
+    }
+
+    /** Activates a scenario addressed as {@link #getScenario(String, String)} does. */
+    public void activateScenario(String id, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = post(withQuery("/api/scenarios/" + pathSegment(id) + "/activate", "pack", pack), "");
         if (resp.statusCode() != 200) {
             throw new IOException("activateScenario failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
     }
 
     public void deactivateScenario(String id) throws IOException, InterruptedException {
-        HttpResponse<String> resp = delete("/api/scenarios/" + id + "/activate");
+        deactivateScenario(id, null);
+    }
+
+    /** Deactivates a scenario addressed as {@link #getScenario(String, String)} does. */
+    public void deactivateScenario(String id, String pack) throws IOException, InterruptedException {
+        HttpResponse<String> resp = delete(withQuery("/api/scenarios/" + pathSegment(id) + "/activate", "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("deactivateScenario failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -295,7 +331,7 @@ public class MocklyServer implements AutoCloseable {
      * ({@code host/namespace/name}, sent as {@code ?pack=}); a {@code null} pack means the local mock.
      */
     public CallSummary getCalls(String mockId, String pack) throws IOException, InterruptedException {
-        HttpResponse<String> resp = get(withQuery("/api/calls/http/" + mockId, "pack", pack));
+        HttpResponse<String> resp = get(withQuery("/api/calls/http/" + pathSegment(mockId), "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("getCalls failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -308,7 +344,7 @@ public class MocklyServer implements AutoCloseable {
 
     /** Clears the recorded calls of a mock, addressed as {@link #getCalls(String, String)} does. */
     public void clearCalls(String mockId, String pack) throws IOException, InterruptedException {
-        HttpResponse<String> resp = delete(withQuery("/api/calls/http/" + mockId, "pack", pack));
+        HttpResponse<String> resp = delete(withQuery("/api/calls/http/" + pathSegment(mockId), "pack", pack));
         if (resp.statusCode() != 200) {
             throw new IOException("clearCalls failed: HTTP " + resp.statusCode() + " — " + resp.body());
         }
@@ -330,7 +366,7 @@ public class MocklyServer implements AutoCloseable {
     public CallSummary waitForCalls(String mockId, int count, Duration timeout, String pack)
             throws IOException, InterruptedException {
         String json = "{\"count\":" + count + ",\"timeout\":\"" + timeout.toMillis() + "ms\"}";
-        HttpResponse<String> resp = post(withQuery("/api/calls/http/" + mockId + "/wait", "pack", pack), json);
+        HttpResponse<String> resp = post(withQuery("/api/calls/http/" + pathSegment(mockId) + "/wait", "pack", pack), json);
         if (resp.statusCode() == 408) {
             throw new IOException("waitForCalls: timeout waiting for " + count
                     + " call(s) on '" + mockId + "'");
@@ -1103,6 +1139,14 @@ public class MocklyServer implements AutoCloseable {
 
     private static String arrayBodyToJson(String arrayBody) {
         return arrayBody == null ? "[]" : "[" + arrayBody + "]";
+    }
+
+    /**
+     * Encodes one path segment as JavaScript's {@code encodeURIComponent} does, so that an id
+     * holding {@code /}, {@code ?} or {@code %} stays a single segment.
+     */
+    static String pathSegment(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20").replace("%7E", "~");
     }
 
     /** Appends the non-empty name/value pairs to path as a URL-encoded query. */

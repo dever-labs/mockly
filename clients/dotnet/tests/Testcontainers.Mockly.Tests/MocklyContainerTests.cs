@@ -150,7 +150,7 @@ public sealed class MocklyContainerTests
             .Where(p => p.Interface.GetParameters().Any(x => x.Name == "pack"))
             .ToList();
 
-        Assert.Equal(5, packMethods.Count);
+        Assert.Equal(11, packMethods.Count);
         Assert.All(packMethods, p => Assert.Equal(typeof(MocklyContainer), p.Target.DeclaringType));
     }
 

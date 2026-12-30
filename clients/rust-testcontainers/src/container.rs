@@ -82,18 +82,48 @@ impl MocklyContainer {
     }
 
     pub fn get_state(&self) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
-        self.api.get_state()
+        self.api.get_state(None)
+    }
+
+    /// As [`get_state`](Self::get_state), for the own state namespace of mock
+    /// pack `pack` (`host/namespace/name`, sent as `?pack=`); `None` means
+    /// the local state.
+    pub fn get_state_in_pack(
+        &self,
+        pack: Option<&str>,
+    ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+        self.api.get_state(pack)
     }
 
     pub fn set_state(
         &self,
         state: &HashMap<String, String>,
     ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
-        self.api.set_state(state)
+        self.api.set_state(None, state)
+    }
+
+    /// As [`set_state`](Self::set_state), in the state namespace of mock pack
+    /// `pack`; `None` means the local state.
+    pub fn set_state_in_pack(
+        &self,
+        pack: Option<&str>,
+        state: &HashMap<String, String>,
+    ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+        self.api.set_state(pack, state)
     }
 
     pub fn delete_state(&self, key: &str) -> Result<(), Box<dyn std::error::Error>> {
-        self.api.delete_state(key)
+        self.api.delete_state(None, key)
+    }
+
+    /// As [`delete_state`](Self::delete_state), in the state namespace of
+    /// mock pack `pack`; `None` means the local state.
+    pub fn delete_state_in_pack(
+        &self,
+        pack: Option<&str>,
+        key: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.api.delete_state(pack, key)
     }
 
     pub fn reset(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -101,11 +131,31 @@ impl MocklyContainer {
     }
 
     pub fn activate_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        self.api.activate_scenario(id)
+        self.api.activate_scenario(None, id)
+    }
+
+    /// Activates the scenario with that ID in mock pack `pack`
+    /// (`host/namespace/name`, sent as `?pack=`); `None` means the local one.
+    pub fn activate_scenario_in_pack(
+        &self,
+        pack: Option<&str>,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.api.activate_scenario(pack, id)
     }
 
     pub fn deactivate_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        self.api.deactivate_scenario(id)
+        self.api.deactivate_scenario(None, id)
+    }
+
+    /// Deactivates the scenario with that ID in mock pack `pack`; `None`
+    /// means the local one.
+    pub fn deactivate_scenario_in_pack(
+        &self,
+        pack: Option<&str>,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.api.deactivate_scenario(pack, id)
     }
 
     pub fn list_scenarios(&self) -> Result<Vec<Scenario>, Box<dyn std::error::Error>> {
@@ -120,7 +170,17 @@ impl MocklyContainer {
     }
 
     pub fn get_scenario(&self, id: &str) -> Result<Scenario, Box<dyn std::error::Error>> {
-        self.api.get_scenario(id)
+        self.api.get_scenario(None, id)
+    }
+
+    /// Returns the scenario with that ID in mock pack `pack`; `None` means
+    /// the local one.
+    pub fn get_scenario_in_pack(
+        &self,
+        pack: Option<&str>,
+        id: &str,
+    ) -> Result<Scenario, Box<dyn std::error::Error>> {
+        self.api.get_scenario(pack, id)
     }
 
     pub fn update_scenario(
@@ -280,7 +340,7 @@ impl ApiClient {
     }
 
     fn update_mock(&self, id: &str, mock: &Mock) -> Result<Mock, Box<dyn std::error::Error>> {
-        self.put_and_read(&format!("/api/mocks/http/{id}"), mock)
+        self.put_and_read(&format!("/api/mocks/http/{}", segment(id)), mock)
     }
 
     fn patch_mock(
@@ -288,34 +348,38 @@ impl ApiClient {
         id: &str,
         patch: &MockResponsePatch,
     ) -> Result<Mock, Box<dyn std::error::Error>> {
-        self.patch_and_read(&format!("/api/mocks/http/{id}"), patch)
+        self.patch_and_read(&format!("/api/mocks/http/{}", segment(id)), patch)
     }
 
     fn delete_mock(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status(
             "DELETE",
-            &format!("/api/mocks/http/{id}"),
+            &format!("/api/mocks/http/{}", segment(id)),
             None,
             &[200],
             "delete_mock",
         )
     }
 
-    fn get_state(&self) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
-        self.get_json("/api/state")
+    fn get_state(
+        &self,
+        pack: Option<&str>,
+    ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+        self.get_json(&with_query("/api/state", &[("pack", pack)]))
     }
 
     fn set_state(
         &self,
+        pack: Option<&str>,
         state: &HashMap<String, String>,
     ) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
-        self.post_and_read("/api/state", state)
+        self.post_and_read(&with_query("/api/state", &[("pack", pack)]), state)
     }
 
-    fn delete_state(&self, key: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn delete_state(&self, pack: Option<&str>, key: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status(
             "DELETE",
-            &format!("/api/state/{key}"),
+            &with_query(&format!("/api/state/{}", segment(key)), &[("pack", pack)]),
             None,
             &[200],
             "delete_state",
@@ -326,20 +390,20 @@ impl ApiClient {
         self.expect_status("POST", "/api/reset", None, &[200], "reset")
     }
 
-    fn activate_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn activate_scenario(&self, pack: Option<&str>, id: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status(
             "POST",
-            &format!("/api/scenarios/{id}/activate"),
+            &with_query(&format!("/api/scenarios/{}/activate", segment(id)), &[("pack", pack)]),
             None,
             &[200],
             "activate_scenario",
         )
     }
 
-    fn deactivate_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn deactivate_scenario(&self, pack: Option<&str>, id: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status(
             "POST",
-            &format!("/api/scenarios/{id}/deactivate"),
+            &with_query(&format!("/api/scenarios/{}/deactivate", segment(id)), &[("pack", pack)]),
             None,
             &[200],
             "deactivate_scenario",
@@ -354,8 +418,8 @@ impl ApiClient {
         self.post_and_read_with_status("/api/scenarios", scenario, 201)
     }
 
-    fn get_scenario(&self, id: &str) -> Result<Scenario, Box<dyn std::error::Error>> {
-        self.get_json(&format!("/api/scenarios/{id}"))
+    fn get_scenario(&self, pack: Option<&str>, id: &str) -> Result<Scenario, Box<dyn std::error::Error>> {
+        self.get_json(&with_query(&format!("/api/scenarios/{}", segment(id)), &[("pack", pack)]))
     }
 
     fn update_scenario(
@@ -363,13 +427,13 @@ impl ApiClient {
         id: &str,
         scenario: &Scenario,
     ) -> Result<Scenario, Box<dyn std::error::Error>> {
-        self.put_and_read(&format!("/api/scenarios/{id}"), scenario)
+        self.put_and_read(&format!("/api/scenarios/{}", segment(id)), scenario)
     }
 
     fn delete_scenario(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status(
             "DELETE",
-            &format!("/api/scenarios/{id}"),
+            &format!("/api/scenarios/{}", segment(id)),
             None,
             &[200],
             "delete_scenario",
@@ -423,7 +487,7 @@ impl ApiClient {
         pack: Option<&str>,
         mock_id: &str,
     ) -> Result<CallSummary, Box<dyn std::error::Error>> {
-        self.get_json(&with_query(&format!("/api/calls/http/{mock_id}"), &[("pack", pack)]))
+        self.get_json(&with_query(&format!("/api/calls/http/{}", segment(mock_id)), &[("pack", pack)]))
     }
 
     fn clear_calls(
@@ -433,7 +497,7 @@ impl ApiClient {
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.expect_status(
             "DELETE",
-            &with_query(&format!("/api/calls/http/{mock_id}"), &[("pack", pack)]),
+            &with_query(&format!("/api/calls/http/{}", segment(mock_id)), &[("pack", pack)]),
             None,
             &[200],
             "clear_calls",
@@ -453,7 +517,7 @@ impl ApiClient {
     ) -> Result<CallSummary, Box<dyn std::error::Error>> {
         let resp = self.request(
             "POST",
-            &with_query(&format!("/api/calls/http/{mock_id}/wait"), &[("pack", pack)]),
+            &with_query(&format!("/api/calls/http/{}/wait", segment(mock_id)), &[("pack", pack)]),
             Some(serde_json::json!({
                 "count": count,
                 "timeout": format!("{}ms", timeout.as_millis()),
@@ -595,6 +659,20 @@ impl ApiClient {
 
         Ok(builder.send()?)
     }
+}
+
+/// Percent-encodes `value` as one path segment, as JavaScript's
+/// `encodeURIComponent` does, so that an id holding `/`, `?` or `%` stays a
+/// single segment.
+fn segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// Appends the given (non-empty) query parameters to `path`, URL-encoded.
@@ -795,7 +873,7 @@ mod http_tests {
     #[test]
     fn get_state_gets_state_endpoint() {
         let (api, handle) = fake_api(200, Some(r#"{"key":"value"}"#));
-        let result = api.get_state().unwrap();
+        let result = api.get_state(None).unwrap();
         assert_eq!(result.get("key"), Some(&"value".to_string()));
         assert_request(&handle.join().unwrap(), "GET", "/api/state");
     }
@@ -805,7 +883,7 @@ mod http_tests {
         let (api, handle) = fake_api(200, Some(r#"{"key":"value"}"#));
         let mut state = HashMap::new();
         state.insert("key".to_string(), "value".to_string());
-        let result = api.set_state(&state).unwrap();
+        let result = api.set_state(None, &state).unwrap();
         assert_eq!(result.get("key"), Some(&"value".to_string()));
         assert_request(&handle.join().unwrap(), "POST", "/api/state");
     }
@@ -813,7 +891,7 @@ mod http_tests {
     #[test]
     fn delete_state_deletes_correct_key() {
         let (api, handle) = fake_api(200, None);
-        assert!(api.delete_state("key").is_ok());
+        assert!(api.delete_state(None, "key").is_ok());
         assert_request(&handle.join().unwrap(), "DELETE", "/api/state/key");
     }
 
@@ -827,7 +905,7 @@ mod http_tests {
     #[test]
     fn activate_scenario_posts_to_correct_endpoint() {
         let (api, handle) = fake_api(200, None);
-        assert!(api.activate_scenario("s1").is_ok());
+        assert!(api.activate_scenario(None, "s1").is_ok());
         assert_request(
             &handle.join().unwrap(),
             "POST",
@@ -838,7 +916,7 @@ mod http_tests {
     #[test]
     fn deactivate_scenario_posts_to_correct_endpoint() {
         let (api, handle) = fake_api(200, None);
-        assert!(api.deactivate_scenario("s1").is_ok());
+        assert!(api.deactivate_scenario(None, "s1").is_ok());
         assert_request(
             &handle.join().unwrap(),
             "POST",
@@ -869,7 +947,7 @@ mod http_tests {
     fn get_scenario_gets_correct_path() {
         let body = r#"{"id":"s1","name":"My Scenario","patches":[]}"#;
         let (api, handle) = fake_api(200, Some(body));
-        let result = api.get_scenario("s1").unwrap();
+        let result = api.get_scenario(None, "s1").unwrap();
         assert_eq!(result.id, "s1");
         assert_request(&handle.join().unwrap(), "GET", "/api/scenarios/s1");
     }
@@ -1037,12 +1115,42 @@ mod http_tests {
                 format!("GET /api/logs?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs?matched_id=m1 HTTP/1.1".into()),
             (r#"{"count":0}"#, Box::new(|a, p| { a.get_logs_count(p, Some("m1")).unwrap(); }),
                 format!("GET /api/logs/count?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs/count?matched_id=m1 HTTP/1.1".into()),
+            (r#"{"id":"s1","name":"S1","patches":[]}"#, Box::new(|a, p| { a.get_scenario(p, "s1").unwrap(); }),
+                format!("GET /api/scenarios/s1?{PACK_Q} HTTP/1.1"), "GET /api/scenarios/s1 HTTP/1.1".into()),
+            ("", Box::new(|a, p| { a.activate_scenario(p, "s1").unwrap(); }),
+                format!("POST /api/scenarios/s1/activate?{PACK_Q} HTTP/1.1"), "POST /api/scenarios/s1/activate HTTP/1.1".into()),
+            ("", Box::new(|a, p| { a.deactivate_scenario(p, "s1").unwrap(); }),
+                format!("POST /api/scenarios/s1/deactivate?{PACK_Q} HTTP/1.1"), "POST /api/scenarios/s1/deactivate HTTP/1.1".into()),
+            ("{}", Box::new(|a, p| { a.get_state(p).unwrap(); }),
+                format!("GET /api/state?{PACK_Q} HTTP/1.1"), "GET /api/state HTTP/1.1".into()),
+            (r#"{"k":"v"}"#, Box::new(|a, p| { a.set_state(p, &HashMap::from([("k".to_string(), "v".to_string())])).unwrap(); }),
+                format!("POST /api/state?{PACK_Q} HTTP/1.1"), "POST /api/state HTTP/1.1".into()),
+            ("", Box::new(|a, p| { a.delete_state(p, "k").unwrap(); }),
+                format!("DELETE /api/state/k?{PACK_Q} HTTP/1.1"), "DELETE /api/state/k HTTP/1.1".into()),
         ];
         for (body, call, with_pack, bare) in cases {
             assert_eq!(request_line(body, |a| call(a, Some(PACK))), with_pack);
             assert_eq!(request_line(body, |a| call(a, None)), bare);
             assert_eq!(request_line(body, |a| call(a, Some(""))), bare);
         }
+    }
+
+    #[test]
+    fn ids_are_encoded_like_encode_uri_component() {
+        assert_eq!(segment("a/b?c%d e~"), "a%2Fb%3Fc%25d%20e~");
+        let summary = r#"{"mock_id":"x","count":0,"calls":[]}"#;
+        assert_eq!(
+            request_line("", |a| { a.activate_scenario(None, "a/b?c%d").unwrap(); }),
+            "POST /api/scenarios/a%2Fb%3Fc%25d/activate HTTP/1.1"
+        );
+        assert_eq!(
+            request_line("", |a| { a.delete_mock("a/b?c%d").unwrap(); }),
+            "DELETE /api/mocks/http/a%2Fb%3Fc%25d HTTP/1.1"
+        );
+        assert_eq!(
+            request_line(summary, |a| { a.get_calls(Some(PACK), "a/b").unwrap(); }),
+            format!("GET /api/calls/http/a%2Fb?{PACK_Q} HTTP/1.1")
+        );
     }
 
     #[test]

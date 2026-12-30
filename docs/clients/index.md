@@ -27,9 +27,12 @@ Testcontainers modules:
 > driver and Testcontainers module take an optional pack, sent as the
 > management API's `?pack=<host/namespace/name>`, to address a mock from a
 > [mock pack](../packs/using-packs.md); each log entry carries
-> `matched_source`. Scenario and state helpers do not take a pack yet: for a
-> pack's scenario or state, call the
-> [management API](../reference/management-api.md) with `?pack=` directly.
+> `matched_source`. So do the get, activate and deactivate scenario helpers
+> (a pack's scenario is read-only, but it can be switched on and off) and
+> the get, set and delete state helpers, which then address that pack's own
+> state namespace. Left out, every helper addresses the local config, as
+> before. Each client's page shows its idiom (an option, a keyword argument,
+> an overload or an `*_in_pack` method).
 
 ## Go
 

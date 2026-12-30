@@ -183,6 +183,17 @@ $logs = $server->getLogs('get-orders', $pack); // $logs[0]->matchedSource
 
 The trailing `?string $pack = null` is on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs` and `getLogsCount`, in both `mockly-driver` and `mockly-testcontainers`.
 
+#### Scenarios and state from a pack
+
+`getScenario`, `activateScenario` and `deactivateScenario` take the same trailing `?string $pack = null` — a pack's scenario is read-only, but it can be activated and deactivated — and so do `getState`, `setState` and `deleteState`, which then address that pack's own state namespace (it shares nothing with the local state or another pack's), in both packages:
+
+```php
+$server->activateScenario('payments-down', $pack);
+$server->setState(['balance' => '0'], $pack);
+$state = $server->getState($pack);
+$server->deactivateScenario('payments-down', $pack);
+```
+
 ### Logs
 
 ```php

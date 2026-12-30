@@ -4,6 +4,7 @@ import { getLogs, clearLogs } from '../api/client'
 import type { LogEntry } from '../types'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
+import { ErrorText } from '../components/ErrorText'
 
 const PROTOCOL_COLOR: Record<string, string> = {
   http: 'text-blue-400',
@@ -20,20 +21,20 @@ const STATUS_COLOR = (s?: number) => {
 
 export function LogsPage() {
   const qc = useQueryClient()
-  const { data: initial = [] } = useQuery({ queryKey: ['logs'], queryFn: getLogs })
+  const { data: initial, error: loadError } = useQuery({ queryKey: ['logs'], queryFn: getLogs })
   const [entries, setEntries] = useState<LogEntry[]>([])
   const [live, setLive] = useState(true)
   const bottomRef = useRef<HTMLDivElement>(null)
 
-  // Sync local state from the query result once it loads. We intentionally
-  // keep this as an effect rather than the "sync during render" pattern:
-  // `initial` defaults to a brand new `[]` on every render while the query
-  // is still pending (data === undefined), so comparing it by reference
-  // during render would never stabilize and would trip React's "too many
-  // re-renders" loop guard as soon as anything else re-renders this
-  // component before the query resolves.
+  // Sync local state from the query result once it loads. Only a loaded
+  // result counts: while the query is pending there is no data, and
+  // defaulting it to `[]` would make a new array on every render, so the
+  // effect would set state, re-render and run again without end (a render
+  // loop that keeps the page busy until the logs arrive). Syncing during
+  // render instead would trip React's "too many re-renders" guard the same
+  // way.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { setEntries(initial) }, [initial])
+  useEffect(() => { if (initial) setEntries(initial) }, [initial])
 
   useEffect(() => {
     if (!live) return
@@ -66,6 +67,7 @@ export function LogsPage() {
         </>
       }
     >
+      <ErrorText errors={[loadError, clear.error]} />
       <div className="font-mono text-xs space-y-0.5">
         {entries.length === 0 && (
           <p className="text-zinc-600 text-center py-8 not-mono text-sm">No requests logged yet.</p>

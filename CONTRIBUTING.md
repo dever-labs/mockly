@@ -66,6 +66,9 @@ make test
 
 # E2E tests (builds the binary first)
 make test-e2e
+
+# UI unit and component tests (Vitest + React Testing Library)
+cd ui && npm test
 ```
 
 ## Development workflow

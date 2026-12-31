@@ -30,7 +30,7 @@ type Server struct {
 // Create finds the Mockly binary via GetBinaryPath, allocates ports, starts the process,
 // and retries up to 3× on port conflict.
 func Create(opts Options) (*Server, error) {
-	if _, err := registryTokenEnv(opts.RegistryTokens); err != nil {
+	if err := checkOptions(opts); err != nil {
 		return nil, err
 	}
 	binPath := GetBinaryPath("")
@@ -72,6 +72,9 @@ func Create(opts Options) (*Server, error) {
 
 // Ensure runs Install() and then Create().
 func Ensure(opts Options, installOpts InstallOptions) (*Server, error) {
+	if err := checkOptions(opts); err != nil {
+		return nil, err
+	}
 	if _, err := Install(installOpts); err != nil {
 		return nil, fmt.Errorf("installing mockly: %w", err)
 	}
@@ -563,6 +566,18 @@ func (s *Server) WaitForCalls(mockID string, count int, timeout time.Duration, o
 	return &summary, nil
 }
 
+// checkOptions rejects options mockly would refuse, before anything starts.
+func checkOptions(opts Options) error {
+	if opts.Offline && opts.DenyYanked {
+		return errors.New("mocklydriver: DenyYanked can't be combined with Offline: --deny-yanked reads each pack's yank state from the registry")
+	}
+	if opts.StartupTimeout < 0 {
+		return errors.New("mocklydriver: StartupTimeout must not be negative")
+	}
+	_, err := registryTokenEnv(opts.RegistryTokens)
+	return err
+}
+
 // start writes a config file (and the project's mockly.lock, if any) to a
 // fresh temporary directory, spawns the process, and waits for readiness.
 func (s *Server) start(binPath string, opts Options) error {
@@ -605,7 +620,11 @@ func (s *Server) start(binPath string, opts Options) error {
 		close(s.exited)
 	}()
 
-	if err := s.waitReady(15 * time.Second); err != nil {
+	timeout := opts.StartupTimeout
+	if timeout == 0 {
+		timeout = DefaultStartupTimeout
+	}
+	if err := s.waitReady(timeout); err != nil {
 		_ = cmd.Process.Kill()
 		<-s.exited
 		stderrOut := s.stderr.String()

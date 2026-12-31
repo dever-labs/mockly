@@ -1,5 +1,7 @@
 package mocklydriver
 
+import "time"
+
 // CallEntry is a single HTTP request recorded by Mockly.
 type CallEntry struct {
 	ID         string            `json:"id"`
@@ -109,13 +111,22 @@ type Options struct {
 	// cache only, the network is never used.
 	Offline bool
 	// DenyYanked passes --deny-yanked: fail instead of warning when a pack
-	// version in use was yanked (needs the network; not with Offline).
+	// version in use was yanked. It needs the network, so Create fails when
+	// it is combined with Offline.
 	DenyYanked bool
 	// RegistryTokens maps a registry host ("host[:port]") to a bearer token.
 	// Each is set as MOCKLY_REGISTRY_TOKEN_<HOST> (see RegistryTokenEnvVar)
-	// in the environment of the mockly process only.
-	RegistryTokens map[string]string
+	// in the environment of the mockly process only. Printing Options with
+	// fmt shows the hosts but not the tokens.
+	RegistryTokens RegistryTokens
+	// StartupTimeout bounds each start attempt's wait for the management
+	// API to answer; zero means DefaultStartupTimeout.
+	StartupTimeout time.Duration
 }
+
+// DefaultStartupTimeout is how long a start attempt waits for the
+// management API when Options.StartupTimeout is zero.
+const DefaultStartupTimeout = 15 * time.Second
 
 // InstallOptions controls binary download behaviour.
 type InstallOptions struct {

@@ -2,11 +2,13 @@ package mocklydriver
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The test binary doubles as a fake mockly: with MOCKLY_DRIVER_FAKE set it
@@ -56,6 +58,9 @@ func runFakeMockly() {
 	_ = os.WriteFile(os.Getenv("MOCKLY_DRIVER_FAKE_RECORD"), data, 0o644)
 	if newLock := os.Getenv("MOCKLY_DRIVER_FAKE_WRITE_LOCK"); newLock != "" {
 		_ = os.WriteFile(lockPath, []byte(newLock), 0o644)
+	}
+	if os.Getenv("MOCKLY_DRIVER_FAKE_HANG") == "1" {
+		time.Sleep(time.Minute) // never ready: exercises the startup timeout
 	}
 	http.HandleFunc("/api/protocols", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("[]"))
@@ -115,10 +120,64 @@ func TestNoPacksNoPacksBlock(t *testing.T) {
 }
 
 func TestFrozenLockfileAndOfflineFlags(t *testing.T) {
-	_, rec := startFake(t, Options{Packs: []string{"a/b:1.0.0"}, FrozenLockfile: true, Offline: true, DenyYanked: true}, "")
+	_, rec := startFake(t, Options{Packs: []string{"a/b:1.0.0"}, FrozenLockfile: true, Offline: true}, "")
 	got := strings.Join(rec.Args, " ")
-	if !strings.Contains(got, "--frozen-lockfile") || !strings.Contains(got, "--offline") || !strings.Contains(got, "--deny-yanked") {
-		t.Errorf("args = %v, want --frozen-lockfile, --offline and --deny-yanked", rec.Args)
+	if !strings.Contains(got, "--frozen-lockfile") || !strings.Contains(got, "--offline") || strings.Contains(got, "--deny-yanked") {
+		t.Errorf("args = %v, want --frozen-lockfile and --offline only", rec.Args)
+	}
+}
+
+func TestDenyYankedFlag(t *testing.T) {
+	_, rec := startFake(t, Options{Packs: []string{"a/b:1.0.0"}, DenyYanked: true}, "")
+	if !strings.Contains(strings.Join(rec.Args, " "), "--deny-yanked") {
+		t.Errorf("args = %v, want --deny-yanked", rec.Args)
+	}
+}
+
+func TestDenyYankedWithOfflineIsRejectedBeforeStarting(t *testing.T) {
+	t.Setenv("MOCKLY_BINARY_PATH", "/nonexistent/mockly")
+	opts := Options{Packs: []string{"a/b:1.0.0"}, Offline: true, DenyYanked: true}
+	if _, err := Create(opts); err == nil || !strings.Contains(err.Error(), "can't be combined with Offline") {
+		t.Errorf("Create error = %v", err)
+	}
+	if _, err := Ensure(opts, InstallOptions{}); err == nil || !strings.Contains(err.Error(), "can't be combined with Offline") {
+		t.Errorf("Ensure error = %v", err)
+	}
+}
+
+func TestStartupTimeoutIsConfigurable(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MOCKLY_BINARY_PATH", exe)
+	t.Setenv("MOCKLY_DRIVER_FAKE", "1")
+	t.Setenv("MOCKLY_DRIVER_FAKE_RECORD", filepath.Join(t.TempDir(), "record.json"))
+	t.Setenv("MOCKLY_DRIVER_FAKE_HANG", "1")
+	start := time.Now()
+	_, err = Create(Options{StartupTimeout: 300 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "after 300ms") {
+		t.Errorf("Create error = %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Create took %s", d)
+	}
+}
+
+func TestOptionsPrintWithoutTokens(t *testing.T) {
+	opts := Options{Packs: []string{"a/b:1.0.0"}, RegistryTokens: map[string]string{"localhost:5055": "s3cr3t", "b.example": "t0k"}}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		got := fmt.Sprintf(verb, opts) + fmt.Sprintf(verb, opts.RegistryTokens) + fmt.Sprintf(verb, &opts)
+		if strings.Contains(got, "s3cr3t") || strings.Contains(got, "t0k") || !strings.Contains(got, "localhost:5055") {
+			t.Errorf("%s printed %s", verb, got)
+		}
+	}
+	if got := fmt.Sprint(opts.RegistryTokens); got != "map[b.example:REDACTED localhost:5055:REDACTED]" {
+		t.Errorf("Sprint = %s", got)
+	}
+	var plain map[string]string = opts.RegistryTokens // still a plain map
+	if plain["localhost:5055"] != "s3cr3t" {
+		t.Error("token lost")
 	}
 }
 

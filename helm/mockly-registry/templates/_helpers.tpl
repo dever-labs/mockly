@@ -198,6 +198,9 @@ every key the chart writes is written here and nowhere else.
     {{- if hasKey . "maxLookupsPerSecond" -}}
       {{- $_ := set $up "max_lookups_per_second" (float64 .maxLookupsPerSecond) -}}
     {{- end -}}
+    {{- if hasKey . "honorRemovals" -}}
+      {{- $_ := set $up "honor_removals" .honorRemovals -}}
+    {{- end -}}
     {{- if hasKey . "maxConcurrentLookups" -}}
       {{- $_ := set $up "max_concurrent_lookups" (int64 .maxConcurrentLookups) -}}
     {{- end -}}

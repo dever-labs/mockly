@@ -37,6 +37,8 @@ tags:
     description: Read a pack's version list and the files of a version
   - name: Publish
     description: Publish an immutable version of a pack
+  - name: Lifecycle
+    description: Yank, deprecate and remove versions and packs
   - name: Search
     description: Search the packs stored in this registry
   - name: Auth
@@ -64,6 +66,36 @@ paths:
         - $ref: "#/components/parameters/namespace"
         - $ref: "#/components/parameters/name"
       responses:
+    Gone:
+      description: The version was removed from the registry; the error says why.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ActionDone:
+      description: Done, or nothing to do (`changed` false).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ActionResult"
+    ActionInvalid:
+      description: Not an exact tag, an unknown body key, or a reason or message that is too long, not one line, or (for a removal) missing.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ActionForbidden:
+      description: The token may not publish to the namespace (or, for a removal, is not an admin token).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ActionConflict:
+      description: An upstream pack on a mirror (act on the upstream), or unyanking a removed version.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
         "200":
           description: The pack's version list
           content:
@@ -110,6 +142,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
         "429":
           $ref: "#/components/responses/MirrorThrottled"
         "502":
@@ -142,6 +176,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
         "429":
           $ref: "#/components/responses/MirrorThrottled"
         "502":
@@ -180,6 +216,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
         "429":
           $ref: "#/components/responses/MirrorThrottled"
         "500":
@@ -344,6 +382,157 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+
+    delete:
+      tags: [Lifecycle]
+      operationId: removeVersion
+      summary: Remove a version for good (admin token)
+      description: |
+        Deletes the version's files. Its index entry stays as a tombstone
+        (`removed` and `yanked`, with this reason): the tag can never be
+        published again (409), and its files answer 410 with the reason.
+        Idempotent. Needs a token with `admin: true`. On a mirror, refused
+        (409) for an upstream pack.
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/tag"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActionRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ActionDone"
+        "400":
+          $ref: "#/components/responses/ActionInvalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ActionForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ActionConflict"
+
+  # ---------------------------------------------------------------------------
+  # Lifecycle: yank, deprecate
+  # ---------------------------------------------------------------------------
+  /v1/packs/{namespace}/{name}/{tag}/yank:
+    put:
+      tags: [Lifecycle]
+      operationId: yankVersion
+      summary: Yank a version
+      description: |
+        Ranges and "latest" stop resolving to it; exact pins and lockfiles
+        still get it (with a warning). Its files stay served. Idempotent; a
+        new reason replaces the old one. Needs a token whose `publish`
+        matches the namespace. On a mirror, refused (409) for an upstream
+        pack. Clients older than yank support ignore the mark.
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/tag"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActionRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ActionDone"
+        "400":
+          $ref: "#/components/responses/ActionInvalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ActionForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ActionConflict"
+    delete:
+      tags: [Lifecycle]
+      operationId: unyankVersion
+      summary: Unyank a version
+      description: Idempotent. A removed version can't be unyanked (409).
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/tag"
+      responses:
+        "200":
+          $ref: "#/components/responses/ActionDone"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ActionForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ActionConflict"
+
+  /v1/packs/{namespace}/{name}/_deprecation:
+    put:
+      tags: [Lifecycle]
+      operationId: deprecatePack
+      summary: Deprecate a pack
+      description: |
+        Every version keeps resolving; clients warn with the message. Sets
+        `deprecated` on the index. Idempotent; a new message replaces the old.
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActionRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ActionDone"
+        "400":
+          $ref: "#/components/responses/ActionInvalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ActionForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ActionConflict"
+    delete:
+      tags: [Lifecycle]
+      operationId: undeprecatePack
+      summary: Undeprecate a pack
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/name"
+      responses:
+        "200":
+          $ref: "#/components/responses/ActionDone"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ActionForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ActionConflict"
 
   # ---------------------------------------------------------------------------
   # Search
@@ -591,6 +780,28 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    ActionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 200
+          description: One line. Required to remove a version.
+        message:
+          type: string
+          maxLength: 1024
+          description: The deprecation message, one line.
+    ActionResult:
+      type: object
+      required: [pack, action, changed]
+      properties:
+        pack: { type: string }
+        tag: { type: string }
+        action: { enum: [yank, unyank, deprecate, undeprecate, remove] }
+        changed: { type: boolean }
+        reason: { type: string }
+        message: { type: string }
     ReadyResponse:
       type: object
       required: [status, storage]
@@ -658,7 +869,14 @@ components:
           description: "`namespace/name`"
         latest:
           type: string
-          description: The highest stable version, else the highest pre-release.
+          description: The highest stable version that isn't yanked, else the highest such pre-release. Absent when every version is yanked.
+        deprecated:
+          type: object
+          description: Present when the pack is deprecated. Clients older than it ignore it.
+          required: [message, at]
+          properties:
+            message: { type: string, maxLength: 1024 }
+            at: { type: string, format: date-time }
         versions:
           type: array
           items:
@@ -688,6 +906,15 @@ components:
           type: string
           description: Hex sha256 of the version's pack.tar.gz
           pattern: "^[0-9a-f]{64}$"
+        yanked:
+          type: boolean
+          description: Ranges and "latest" skip it; exact pins still resolve to it. Absent when false. Clients older than it ignore it.
+        yanked_reason:
+          type: string
+          maxLength: 200
+        removed:
+          type: boolean
+          description: "A tombstone: the files are gone (410) and the tag can not be published again. Always yanked too."
 
     Manifest:
       type: object

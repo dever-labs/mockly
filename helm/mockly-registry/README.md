@@ -316,6 +316,7 @@ lock when it starts.
 | `registry.upstream.url` | `""` | Upstream registry to mirror. Empty: not a mirror. |
 | `registry.upstream.tokenEnv` | `""` | Environment variable with a token for the upstream. |
 | `registry.upstream.namespaces` | `[]` | Namespaces fetched from the upstream. Empty: all. |
+| `registry.upstream.honorRemovals` | unset (server default `true`) | `honor_removals`: when the upstream removes a version, delete the mirror's copy and answer 410. `false` keeps serving copies pulled before the removal. |
 | `registry.upstream.allowAnonymousProxy` | `false` | Acknowledge that, with `tokenEnv` set and `private` false, anyone who can reach the registry reads everything the upstream token can (`allow_anonymous_proxy`). Without it the server refuses that combination at startup. No effect otherwise. |
 | `registry.upstream.indexTTL` | `1m` | How long an upstream index answer is reused (`index_ttl`). |
 | `registry.upstream.maxLookupsPerSecond` | `20` | Lookups of unknown names per second (`max_lookups_per_second`); over it, `429`. Negative: no limit. |

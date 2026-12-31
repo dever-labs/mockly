@@ -301,3 +301,6 @@ func GuardedDownload(c *Client, cancel context.CancelCauseFunc, body io.Reader, 
 	}
 	return g.download(body), g.stop
 }
+
+// ParseIndexForTest is parseIndex: an index.json as a client reads it.
+func ParseIndexForTest(data []byte) (*Index, error) { return parseIndex(data) }

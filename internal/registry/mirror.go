@@ -365,7 +365,9 @@ func (m *mirror) indexCachePath(ref pack.Reference) string {
 // checked before it is stored, merged or served. dropped is how many
 // entries were left out.
 func sanitizeIndex(ref pack.Reference, ix *pack.Index) (clean *pack.Index, dropped int) {
-	clean = &pack.Index{SchemaVersion: ix.SchemaVersion, Name: ix.Name, Versions: make([]pack.IndexVersion, 0, len(ix.Versions))}
+	// The yank, removal and deprecation flags are kept: the upstream is the
+	// authority on its own packs.
+	clean = &pack.Index{SchemaVersion: ix.SchemaVersion, Name: ix.Name, Deprecated: ix.Deprecated, Versions: make([]pack.IndexVersion, 0, len(ix.Versions))}
 	seen := make(map[string]bool, len(ix.Versions))
 	for _, v := range ix.Versions {
 		vref, err := pack.NewReference("", ref.Namespace, ref.Name, v.Tag)
@@ -414,6 +416,7 @@ func (m *mirror) fetchIndex(ref pack.Reference) indexEntry {
 		if dropped > 0 {
 			m.s.log.Warn("upstream index lists versions this registry can't serve; ignoring them", "pack", ref.Repository(), "upstream", m.cfg.URL, "ignored", dropped)
 		}
+		m.purgeRemoved(ref, ix)
 		if data, merr := pack.MarshalIndex(ix); merr == nil && m.s.lock != nil {
 			p := m.indexCachePath(ref)
 			if old, rerr := os.ReadFile(p); rerr != nil || !bytes.Equal(old, data) { //nolint:gosec // grammar-validated segments under storage
@@ -443,6 +446,44 @@ func (m *mirror) fetchIndex(ref pack.Reference) indexEntry {
 	}
 	clean, _ := sanitizeIndex(ref, &cached)
 	return indexEntry{ix: clean, state: upStale, at: at}
+}
+
+// purgeRemoved deletes this mirror's copy of every version of ref's pack
+// that the upstream index ix lists as removed (unless honor_removals is
+// off), leaving the same tombstone the upstream has. It runs whenever a
+// fresh upstream index arrives, so a removal reaches the mirror within
+// index_ttl.
+func (m *mirror) purgeRemoved(ref pack.Reference, ix *pack.Index) {
+	s := m.s
+	if !m.cfg.honorRemovals() || s.lock == nil {
+		return
+	}
+	for _, v := range ix.Versions {
+		vref := withTag(ref, v.Tag)
+		if !v.Removed || !s.versionComplete(vref) {
+			continue
+		}
+		unlock := s.packs.lock(ref.Repository())
+		_, err := s.layout.UpdateState(ref.Namespace, ref.Name, func(_ *pack.Index, st *pack.PackState) error {
+			now := s.now().UTC()
+			st.Versions[v.Tag] = &pack.VersionState{Yanked: true, Reason: v.YankedReason, At: now, By: "upstream",
+				Removed: true, RemovedReason: "removed on the upstream registry", RemovedAt: now, SHA256: v.SHA256, PublishedAt: v.PublishedAt}
+			return nil
+		})
+		if err == nil {
+			s.summaries.refresh(s.layout, ref)
+			m.localChanged(ref)
+		}
+		unlock()
+		if err != nil {
+			s.log.Error("deleting a version the upstream removed", "pack", ref.Repository()+":"+v.Tag, "err", err)
+			continue
+		}
+		if err := s.usage.load(s.cfg.Storage); err != nil {
+			s.log.Warn("measuring stored packs after a removal", "err", err)
+		}
+		s.log.Info("audit", "action", actionRemove, "pack", ref.Repository(), "tag", v.Tag, "token", "", "reason", "removed on the upstream registry: "+v.YankedReason)
+	}
 }
 
 // throttled answers a request the mirror won't ask the upstream about right
@@ -509,6 +550,15 @@ func (m *mirror) serveIndex(w http.ResponseWriter, r *http.Request, ref pack.Ref
 	if err != nil {
 		s.internalError(w, "merging index", err)
 		return
+	}
+	if !m.cfg.honorRemovals() {
+		// A copy pulled before the upstream removed the version is kept and
+		// served: listed as yanked, not removed.
+		for i := range merged.Versions {
+			if v := &merged.Versions[i]; v.Removed && s.versionComplete(withTag(ref, v.Tag)) {
+				v.Removed = false
+			}
+		}
 	}
 	if dropped > 0 {
 		m.s.log.Warn("the merged index would list more versions than clients accept; leaving out the oldest upstream-only versions (they can still be pulled by exact tag)",

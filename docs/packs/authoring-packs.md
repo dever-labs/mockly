@@ -322,7 +322,8 @@ version number.
   spelling. Each number has at most 9 digits.
 - A published version is **immutable**. Publishing the same bytes again is a
   no-op; publishing different bytes under an existing version is refused.
-  There is no unpublish, yank or overwrite — fix forward with a new version.
+  There is no overwrite — fix forward with a new version, and
+  [yank](#yanking-deprecating-and-removing) the broken one.
 - Two tags may not differ only in letter case.
 - A pack can have at most 10,000 versions, the most an `index.json` may
   list; publishing the 10,001st is refused with `400`. A registry may set a
@@ -336,6 +337,52 @@ version number.
 - Consumers pin the digest of what they downloaded in their `mockly.lock`. If
   a registry ever serves different bytes for a version,
   [every consumer's next resolve fails](using-packs.md#a-changed-digest-is-a-hard-error).
+
+## Yanking, deprecating and removing
+
+Three ways to tell consumers a version or a pack should no longer be used,
+from the gentlest. The first two take a token that may publish to the pack's
+namespace; every change is recorded in the registry's log as an `audit` line.
+
+**Yank a version** — it stays downloadable, but ranges and `latest` stop
+resolving to it, so nobody picks it up anew:
+
+```sh
+mockly yank acme.internal/payments-team/payments-api:2.3.0 --reason "wrong refund status codes; use 2.3.1"
+mockly yank acme.internal/payments-team/payments-api:2.3.0 --undo
+```
+
+Projects that pinned it exactly, or have it in `mockly.lock`, keep working and
+see a warning with the reason whenever they resolve it (see
+[Yanked and deprecated packs](using-packs.md#yanked-and-deprecated-packs));
+`mockly update` moves them off it. Clients older than yank support ignore the
+mark and still resolve to it.
+
+**Deprecate a pack** — every version keeps resolving as before, and every
+resolve warns with your message:
+
+```sh
+mockly deprecate acme.internal/payments-team/payments-api --message "use payments-team/payments-v2"
+mockly deprecate acme.internal/payments-team/payments-api --undo
+```
+
+**Remove a version** — for content that must not be served at all (a leaked
+secret, a licence problem). It needs a registry **admin** token
+([`admin: true`](../registry/configuration.md#tokens)) and a reason, and can't
+be undone:
+
+```sh
+mockly registry remove acme.internal/payments-team/payments-api:2.3.0 --reason "contained a production API key"
+```
+
+The version's files are deleted; its index entry stays as a tombstone
+(`removed` and `yanked`), so the tag can never be published again and its
+files answer `410` with the reason. Every install that needs it fails with
+that reason — a copy already in someone's local cache keeps working for them.
+
+On a [mirror](../registry/mirror.md), yank and remove upstream packs on the
+upstream: the mirror refuses them (`409`) and follows the upstream within
+`index_ttl`.
 
 ## Publish with `mockly publish`
 

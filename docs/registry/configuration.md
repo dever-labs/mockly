@@ -140,7 +140,7 @@ to create, scope and rotate them.
 | `publish` | list of strings | `[]` | Namespaces the token may publish to, as glob patterns (`payments-team`, `acme-*`, `*`). Empty or omitted: a read-only token. |
 | `read` | list of strings | — (every namespace) | On a `private` registry, the namespaces the token may read and find in search **besides** those `publish` matches, as glob patterns. Omitted: every namespace. `[]`: only the `publish` ones. Other namespaces answer `404`. No effect on a public registry (a warning is logged). See [Read scopes](index.md#read-scopes). |
 | `expires` | RFC 3339 time | — (never) | When the token stops being accepted (`401 token expired`), e.g. `2027-06-30T00:00:00Z`. A time in the past is accepted with a warning. See [Expiry](index.md#expiry). |
-| `admin` | bool | `false` | Allows the registry's administrative operations, which no `publish` list grants. |
+| `admin` | bool | `false` | Allows the registry's administrative operations, which no `publish` list grants: removing a version for good (`DELETE /v1/packs/{ns}/{name}/{tag}`, `mockly registry remove`). Yanking and deprecating need only `publish` for the namespace. |
 
 Exactly one of `sha256` and `env` must be set. Two entries may not have the
 same `name`, nor resolve to the same token — across `tokens` and
@@ -199,6 +199,7 @@ registry. Omit the block for a standalone registry.
 | `index_ttl` | duration | `1m` | How long an upstream version-list answer (including "no such pack") is reused before the upstream is asked again. Must not be negative. |
 | `max_lookups_per_second` | number | `20` | How often the upstream may be asked about pack names this mirror knows nothing about (what a client requesting made-up names causes). Requests over it get `429`. Packs already mirrored are not affected. Negative: no limit. |
 | `max_concurrent_lookups` | int | `8` | Upstream `index.json` requests in progress at once. Negative: no limit. |
+| `honor_removals` | bool | `true` | When the upstream removes a version, delete this mirror's copy and answer `410` for it, as the upstream does. `false` keeps serving a copy pulled before the removal (listed as yanked). See [Yanks and removals upstream](mirror.md#yanks-and-removals-upstream). |
 | `token_env` | string | — | Name of an environment variable holding a token for the upstream, if it needs one. Requires an `https` (or loopback) `url`, a non-empty variable, and either `private: true` or `allow_anonymous_proxy: true`. |
 | `allow_anonymous_proxy` | bool | `false` | Acknowledges that, with `token_env` set on a registry that is not `private`, anyone who can reach this registry can read everything the upstream token can. Without it that combination is refused at startup. |
 

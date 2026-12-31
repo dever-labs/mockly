@@ -107,6 +107,10 @@ registry:
     # Upstream index requests in progress at once (`max_concurrent_lookups`).
     # A negative number: no limit.
     maxConcurrentLookups: 8
+    # When the upstream removes a version, delete the mirror's copy and answer
+    # 410 for it (`honor_removals`; the server's default is true). Uncomment
+    # and set false to keep serving copies pulled before a removal.
+    # honorRemovals: true
 
   # text or json. Use json where logs are collected (one object per line).
   logFormat: text

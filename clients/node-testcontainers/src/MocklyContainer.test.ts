@@ -581,7 +581,7 @@ packs:
   })
 
   it('rejects an invalid pack entry before creating a container', async () => {
-    for (const entry of [{ ref: 'a/b', portOffset: 65535 }, { ref: 'a/b', pathPrefix: '/x/' }, { ref: 'a/b', allow: ['local-network' as const] }]) {
+    for (const entry of [{ ref: 'a/b', portOffset: 65535 }, { ref: 'a/b', pathPrefix: '/x/' }, { ref: 'a/b', pathPrefix: '/x\n' }, { ref: 'a/b', allow: ['local-network' as const] }, ' ']) {
       await expect(new MocklyContainerBuilder().withOptions({ packs: [entry] }).start()).rejects.toThrow()
     }
     expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
@@ -594,6 +594,10 @@ packs:
       expect(packId('registry.example.com/acme/api:1.2.0')).toBe('registry.example.com/acme/api')
       expect(packId('acme/api', { defaultHost: 'packs.acme.internal' })).toBe('packs.acme.internal/acme/api')
       expect(() => packId('a.io/too/many/segments')).toThrow()
+      expect(() => packId('acme/api\n:1.0.0')).toThrow()
+      expect(packId('[::1]/ns/n')).toBe('[::1]/ns/n')
+      expect(packId('a/b#frag')).toBe('mockly-packs.dever.dk/a/b')
+      expect(packId('A.Example.COM/ns/name:1.0.0')).toBe('A.Example.COM/ns/name')
     } finally {
       delete process.env.MOCKLY_DEFAULT_REGISTRY_HOST
     }

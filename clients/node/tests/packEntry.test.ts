@@ -16,10 +16,13 @@ const PACK_ID_CASES: Array<[string, string]> = [
   ['a.io/my.ns/my-name_v2', 'a.io/my.ns/my-name_v2'],
   ['[::1]:5000/ns/name:1.0.0', '[::1]:5000/ns/name'],
   ['  acme/api:^1.0.0  ', 'mockly-packs.dever.dk/acme/api'],
+  ['[::1]/ns/n', '[::1]/ns/n'],
+  ['a/b#frag', 'mockly-packs.dever.dk/a/b'],
+  ['A.Example.COM/ns/name:1.0.0', 'A.Example.COM/ns/name'],
 ]
 const PACK_ID_ERRORS = [
   '', '   ', 'just-a-name', 'a.io/too/many/segments', 'a.io/ns/name:',
-  'a.io/UPPER/name', 'a.io/ns/Name', 'a.io/ns/-bad', 'a.io/ns/bad-',
+  'a.io/UPPER/name', 'a.io/ns/Name', 'a.io/ns/-bad', 'a.io/ns/bad-', 'acme/api\n:1.0.0',
 ]
 
 describe('packId', () => {
@@ -54,6 +57,7 @@ describe('validatePackEntry', () => {
     [{ ref: 'a/b', pathPrefix: '/a//b' }, 'path_prefix'],
     [{ ref: 'a/b', pathPrefix: '/a/..' }, 'path_prefix'],
     [{ ref: 'a/b', pathPrefix: '/{id}' }, 'path_prefix'],
+    [{ ref: 'a/b', pathPrefix: '/orders\n' }, 'path_prefix'],
     [{ ref: 'a/b', allow: ['webhook'] }, 'unknown capability "webhook"'],
     [{ ref: 'a/b', allow: ['local-network'] }, 'needs'],
   ])('rejects %j', (entry, want) => {
@@ -63,6 +67,7 @@ describe('validatePackEntry', () => {
   it('accepts the edges mockly accepts', () => {
     validatePackEntry({ ref: 'a/b', portOffset: 65534, pathPrefix: '/api/v2.1~x_y-z', allow: ['snmp-traps', 'local-network', 'global-faults'] })
     validatePackEntry('a/b')
+    validatePackEntry({ ref: 'a/b', allow: ['webhooks', 'webhooks'] }) // duplicates are fine, as in mockly
   })
 
   it('renders snake_case keys and leaves unset ones out', () => {

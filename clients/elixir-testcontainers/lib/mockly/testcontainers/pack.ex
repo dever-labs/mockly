@@ -55,6 +55,11 @@ defmodule Mockly.Testcontainers.Pack do
     e
   end
 
+  def normalize!(other) do
+    raise ArgumentError,
+          "a pack entry is a reference string, or a keyword list or map with :ref, got: #{inspect(other)}"
+  end
+
   defp validate!(%{ref: ref} = e) do
     unless is_binary(ref) and String.trim(ref) != "" do
       raise ArgumentError, "pack entry: ref must not be empty"

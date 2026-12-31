@@ -179,6 +179,21 @@ defmodule Mockly.Testcontainers.PacksTest do
                ~s(    port_offset: 100\n    allow: ["webhooks", "local-network"]\n)
   end
 
+  test "with_packs takes a single entry as a keyword list" do
+    built =
+      Container.new()
+      |> Container.with_inline_config("protocols: {}")
+      |> Container.with_packs(ref: "a/b", port_offset: 1)
+      |> ContainerBuilder.build()
+
+    assert config_contents(built) ==
+             ~s(protocols: {}\npacks:\n  - ref: "a/b"\n    port_offset: 1\n)
+
+    assert_raise ArgumentError, ~r/a pack entry is a reference string/, fn ->
+      Container.with_packs(Container.new(), [42])
+    end
+  end
+
   test "an entry mockly would refuse raises" do
     for {opts, want} <- [
           {[port_offset: -1], "port_offset -1 is out of range"},
@@ -188,6 +203,7 @@ defmodule Mockly.Testcontainers.PacksTest do
           {[path_prefix: "/a//b"], "path_prefix"},
           {[path_prefix: "/a/.."], "path_prefix"},
           {[path_prefix: "/{id}"], "path_prefix"},
+          {[path_prefix: "/orders\n"], "path_prefix"},
           {[allow: ["webhook"]], ~s(unknown capability "webhook")},
           {[allow: ["local-network"]], "needs"},
           {[prefix: "/x"], "unknown key"}
@@ -207,6 +223,9 @@ defmodule Mockly.Testcontainers.PacksTest do
       path_prefix: "/api/v2.1~x_y-z",
       allow: ["snmp-traps", "local-network", "global-faults"]
     )
+
+    # Duplicates are fine, as in mockly.
+    Container.with_pack(Container.new(), "a/b", allow: ["webhooks", "webhooks"])
   end
 
   # The cases of mockly's own reference tests (internal/pack/ref_test.go) that decide the id.
@@ -224,7 +243,10 @@ defmodule Mockly.Testcontainers.PacksTest do
           {"a.io/ns/name:1.2.3-rc.1", "a.io/ns/name"},
           {"a.io/my.ns/my-name_v2", "a.io/my.ns/my-name_v2"},
           {"[::1]:5000/ns/name:1.0.0", "[::1]:5000/ns/name"},
-          {"  acme/api:^1.0.0  ", "mockly-packs.dever.dk/acme/api"}
+          {"  acme/api:^1.0.0  ", "mockly-packs.dever.dk/acme/api"},
+          {"[::1]/ns/n", "[::1]/ns/n"},
+          {"a/b#frag", "mockly-packs.dever.dk/a/b"},
+          {"A.Example.COM/ns/name:1.0.0", "A.Example.COM/ns/name"}
         ] do
       assert Container.pack_id(ref) == {:ok, want}, ref
     end
@@ -238,7 +260,8 @@ defmodule Mockly.Testcontainers.PacksTest do
           "a.io/UPPER/name",
           "a.io/ns/Name",
           "a.io/ns/-bad",
-          "a.io/ns/bad-"
+          "a.io/ns/bad-",
+          "acme/api\n:1.0.0"
         ] do
       assert {:error, _} = Container.pack_id(ref), inspect(ref)
     end

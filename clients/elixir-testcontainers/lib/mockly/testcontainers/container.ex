@@ -107,6 +107,8 @@ defmodule Mockly.Testcontainers.Container do
   `ArgumentError` for an entry mockly would refuse.
   """
   def with_packs(%__MODULE__{} = config, refs) when is_list(refs) do
+    # A single entry given as a keyword list (with_packs(config, ref: ..)) is one pack.
+    refs = if refs != [] and Keyword.keyword?(refs), do: [refs], else: refs
     %{config | packs: config.packs ++ Enum.map(refs, &Pack.normalize!/1)}
   end
 

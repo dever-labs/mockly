@@ -83,10 +83,24 @@ val server = mocklyServer {
 }
 ```
 
+A pack with remaps and capabilities takes a block (or a ready `PackEntry`); it is checked with mockly's own rules (`IllegalArgumentException`). `packId(ref)` returns the `host/namespace/name` the `pack` overloads take (a host-less ref resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`):
+
+```kotlin
+val ref = "registry.example.com/acme/hooks:^1.0.0"
+val server = mocklyServer {
+    pack(ref) {
+        portOffset = 100          // the pack's port 8080 is served on 8180
+        pathPrefix = "/hooks"
+        allow(PackEntry.WEBHOOKS)
+    }
+}
+val calls = server.getCallsSuspending("hook", packId(ref)) // "registry.example.com/acme/hooks"
+```
+
 These map onto the Java builder's pack options (see the
 [Java client](java.md#starting-with-mock-packs)): tokens are set as
 `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only, and a pack's mocks
-are served on the ports the pack declares.
+are served on the ports the pack declares, plus its `portOffset`.
 
 ## DSL builders
 

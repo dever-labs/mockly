@@ -1,5 +1,6 @@
 package io.mockly.driver.kotlin
 
+import io.mockly.driver.PackEntry
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -102,5 +103,41 @@ class MocklyConfigDslTest {
         assertEquals(null, config.lockFile)
         assertTrue(!config.isUpdateLock && !config.isFrozenLockfile && !config.isOffline)
         assertTrue(config.registryTokens.isEmpty())
+    }
+
+    @Test
+    fun `mocklyConfig applies pack entries`() {
+        val config = mocklyConfig {
+            pack("a/plain:1.0.0")
+            pack("registry.example.com/acme/hooks:^1.0.0") {
+                portOffset = 100
+                pathPrefix = "/hooks"
+                allow(PackEntry.WEBHOOKS, PackEntry.LOCAL_NETWORK)
+            }
+            pack(PackEntry.of("acme/other").withPortOffset(5))
+        }
+        assertEquals(listOf("a/plain:1.0.0", "registry.example.com/acme/hooks:^1.0.0", "acme/other"), config.packs)
+        assertEquals(
+            PackEntry.of("registry.example.com/acme/hooks:^1.0.0").withPortOffset(100).withPathPrefix("/hooks")
+                .withAllow("webhooks", "local-network"),
+            config.packEntries[1],
+        )
+        assertEquals(PackEntry.of("a/plain:1.0.0"), config.packEntries[0])
+    }
+
+    @Test
+    fun `mocklyConfig refuses an invalid pack entry`() {
+        assertFailsWith<IllegalArgumentException> {
+            mocklyConfig { pack("a/b") { portOffset = 65535 } }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            mocklyConfig { pack("a/b") { allow(PackEntry.LOCAL_NETWORK) } }
+        }
+    }
+
+    @Test
+    fun `packId resolves a host-less ref`() {
+        assertEquals("registry.example.com/acme/api", packId("registry.example.com/acme/api:1.2.0"))
+        assertTrue(packId("acme/api:^1.0.0").endsWith("/acme/api"))
     }
 }

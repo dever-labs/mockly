@@ -154,7 +154,7 @@ export interface MocklyServerOptions {
   offline?: boolean
   /**
    * Pass `--deny-yanked`: fail instead of warning when a pack version in use
-   * was yanked (needs the network; not with `offline`).
+   * was yanked. It needs the network, so it can't be combined with `offline`.
    */
   denyYanked?: boolean
   /**
@@ -162,4 +162,6 @@ export interface MocklyServerOptions {
    * `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only.
    */
   registryTokens?: Record<string, string>
+  /** How long each start attempt waits for the management API, in milliseconds (default 10000). */
+  startupTimeoutMs?: number
 }

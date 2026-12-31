@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
@@ -53,9 +53,38 @@ describe.skipIf(process.platform === 'win32')('starting with packs', () => {
     expect(record().config).not.toContain('packs:')
   })
 
-  it('passes --frozen-lockfile, --offline and --deny-yanked', async () => {
-    server = await MocklyServer.create({ packs: ['a/b:1.0.0'], frozenLockfile: true, offline: true, denyYanked: true })
-    expect(record().args).toEqual(expect.arrayContaining(['--frozen-lockfile', '--offline', '--deny-yanked']))
+  it('passes --frozen-lockfile and --offline', async () => {
+    server = await MocklyServer.create({ packs: ['a/b:1.0.0'], frozenLockfile: true, offline: true })
+    expect(record().args).toEqual(expect.arrayContaining(['--frozen-lockfile', '--offline']))
+    expect(record().args).not.toContain('--deny-yanked')
+  })
+
+  it('passes --deny-yanked', async () => {
+    server = await MocklyServer.create({ packs: ['a/b:1.0.0'], denyYanked: true })
+    expect(record().args).toContain('--deny-yanked')
+  })
+
+  it('rejects denyYanked with offline before starting', async () => {
+    for (const start of [MocklyServer.create, MocklyServer.ensure]) {
+      await expect(start({ packs: ['a/b:1.0.0'], offline: true, denyYanked: true }))
+        .rejects.toThrow("can't be combined with offline")
+    }
+    expect(existsSync(join(dir, 'record.json'))).toBe(false)
+  })
+
+  it('honours startupTimeoutMs', async () => {
+    writeFileSync(join(dir, 'hang'), '')
+    const t = Date.now()
+    await expect(MocklyServer.create({ startupTimeoutMs: 300 })).rejects.toThrow(/300ms/)
+    expect(Date.now() - t).toBeLessThan(5_000)
+  })
+
+  it('removes its temporary lock when the write-back fails', async () => {
+    const lock = join(dir, 'lock-is-a-dir')
+    mkdirSync(lock) // renaming a file onto a directory fails
+    writeFileSync(join(dir, 'write-lock'), 'version: 1\nnew\nend: true\n')
+    await expect(MocklyServer.create({ packs: ['a/b:1.0.0'], lockFile: lock, updateLock: true })).rejects.toThrow()
+    expect(readdirSync(dir).filter((f) => f.startsWith('.mockly.lock-'))).toEqual([])
   })
 
   it('copies the lock in and does not write it back by default', async () => {

@@ -1,5 +1,5 @@
 import { spawn, ChildProcess } from 'child_process'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import yaml from 'js-yaml'
@@ -61,6 +61,7 @@ export class MocklyServer {
    * variables — see {@link install} for details.
    */
   static async ensure(opts: MocklyServerOptions & InstallOptions = {}): Promise<MocklyServer> {
+    checkOptions(opts)
     if (!getBinaryPath(opts.binDir)) {
       await install(opts)
     }
@@ -78,7 +79,7 @@ export class MocklyServer {
    * with freshly allocated ports before giving up.
    */
   static async create(opts: MocklyServerOptions = {}): Promise<MocklyServer> {
-    registryTokenEnv(opts.registryTokens) // fail fast on an invalid host
+    checkOptions(opts)
     const MAX_ATTEMPTS = 3
     let lastError: Error | undefined
 
@@ -367,7 +368,7 @@ export class MocklyServer {
       proc.on('error', (err) => { stderrOutput += `mockly spawn error: ${err.message}\n`; exited = true })
 
       try {
-        await this._waitReady(10_000, () => exited)
+        await this._waitReady(opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS, () => exited)
       } catch (err) {
         const detail = stderrOutput.trim() ? `
 Mockly output:
@@ -412,7 +413,7 @@ ${stderrOutput.trim()}` : ''
     return cfgPath
   }
 
-  private async _waitReady(maxMs = 10_000, hasExited: () => boolean = () => false): Promise<void> {
+  private async _waitReady(maxMs = DEFAULT_STARTUP_TIMEOUT_MS, hasExited: () => boolean = () => false): Promise<void> {
     const deadline = Date.now() + maxMs
     while (Date.now() < deadline) {
       if (hasExited()) throw new Error('Mockly exited before it became ready')
@@ -477,10 +478,28 @@ ${stderrOutput.trim()}` : ''
 function copyBackLock(src: string, dst: string): void {
   if (!existsSync(src)) return // no packs: mockly never wrote one
   const data = readFileSync(src)
-  if (existsSync(dst) && readFileSync(dst).equals(data)) return
+  if (existsSync(dst) && statSync(dst).isFile() && readFileSync(dst).equals(data)) return
   const tmp = join(dirname(dst), `.mockly.lock-${process.pid}-${Date.now()}`)
-  writeFileSync(tmp, data)
-  renameSync(tmp, dst)
+  try {
+    writeFileSync(tmp, data)
+    renameSync(tmp, dst)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
+}
+
+/** How long each start attempt waits for the management API by default. */
+const DEFAULT_STARTUP_TIMEOUT_MS = 10_000
+
+/** Rejects options mockly would refuse, before anything is installed or started. */
+function checkOptions(opts: MocklyServerOptions): void {
+  if (opts.offline && opts.denyYanked) {
+    throw new Error(
+      "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry",
+    )
+  }
+  registryTokenEnv(opts.registryTokens) // fail fast on an invalid host
 }
 
 function isPortConflict(errorMessage: string): boolean {

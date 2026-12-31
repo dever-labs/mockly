@@ -425,8 +425,8 @@ type sseResponseWriter struct {
 	status int
 }
 
-func (r *sseResponseWriter) Header() http.Header        { return r.header }
-func (r *sseResponseWriter) WriteHeader(code int)       { r.status = code }
+func (r *sseResponseWriter) Header() http.Header         { return r.header }
+func (r *sseResponseWriter) WriteHeader(code int)        { r.status = code }
 func (r *sseResponseWriter) Write(b []byte) (int, error) { return r.body.Write(b) }
 func (r *sseResponseWriter) Flush()                      {}
 

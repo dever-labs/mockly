@@ -1,0 +1,7 @@
+# golangci-lint v2. The linters are the default ("standard") set; this file
+# only adds the gofmt check, so formatting drift fails CI instead of piling up.
+version: "2"
+
+formatters:
+  enable:
+    - gofmt

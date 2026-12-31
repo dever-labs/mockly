@@ -88,8 +88,8 @@ func TestRegistry_PushPartialFailureReturnsFirstError(t *testing.T) {
 
 	failErr := errors.New("buffer full")
 	failConn := &Connection{
-		Info: Info{ID: "fail", Protocol: "http", MockID: "m"},
-		Push: func(string) error { return failErr },
+		Info:  Info{ID: "fail", Protocol: "http", MockID: "m"},
+		Push:  func(string) error { return failErr },
 		Close: func(string) {},
 	}
 	defer r.Register(failConn)()

@@ -175,31 +175,31 @@ func TestMatchMock_WildcardOperationName(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestMatchMock_ConcurrentAccess(t *testing.T) {
-sc := scenarios.New(nil)
-st := state.New()
-srv := &Server{
-mocks:     []config.GraphQLMock{{ID: "m1", OperationName: "GetUser"}},
-store:     st,
-scenarios: sc,
-log:       logger.New(10),
-}
-var wg sync.WaitGroup
-for i := 0; i < 10; i++ {
-wg.Add(2)
-go func() {
-defer wg.Done()
-for j := 0; j < 100; j++ {
-srv.SetMocks([]config.GraphQLMock{{ID: "updated", OperationName: "GetUser"}})
-}
-}()
-go func() {
-defer wg.Done()
-for j := 0; j < 100; j++ {
-srv.matchMock("query", "GetUser")
-}
-}()
-}
-wg.Wait()
+	sc := scenarios.New(nil)
+	st := state.New()
+	srv := &Server{
+		mocks:     []config.GraphQLMock{{ID: "m1", OperationName: "GetUser"}},
+		store:     st,
+		scenarios: sc,
+		log:       logger.New(10),
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				srv.SetMocks([]config.GraphQLMock{{ID: "updated", OperationName: "GetUser"}})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				srv.matchMock("query", "GetUser")
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // ---------------------------------------------------------------------------
@@ -207,71 +207,71 @@ wg.Wait()
 // ---------------------------------------------------------------------------
 
 func TestGraphQLServer_TLS(t *testing.T) {
-dir := t.TempDir()
-certFile := dir + "/cert.pem"
-keyFile := dir + "/key.pem"
-if err := testutil.WriteSelfSignedCert(certFile, keyFile); err != nil {
-t.Fatalf("generate cert: %v", err)
-}
+	dir := t.TempDir()
+	certFile := dir + "/cert.pem"
+	keyFile := dir + "/key.pem"
+	if err := testutil.WriteSelfSignedCert(certFile, keyFile); err != nil {
+		t.Fatalf("generate cert: %v", err)
+	}
 
-ln, err := net.Listen("tcp", "127.0.0.1:0")
-if err != nil {
-t.Fatalf("listen: %v", err)
-}
-port := ln.Addr().(*net.TCPAddr).Port
-_ = ln.Close()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
 
-cfg := &config.GraphQLConfig{
-Enabled: true,
-Port:    port,
-Path:    "/graphql",
-TLS:     &config.TLSConfig{Enabled: true, CertFile: certFile, KeyFile: keyFile},
-Mocks: []config.GraphQLMock{{
-ID:            "ping",
-OperationName: "Ping",
-Response:      map[string]interface{}{"pong": true},
-}},
-}
-srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
+	cfg := &config.GraphQLConfig{
+		Enabled: true,
+		Port:    port,
+		Path:    "/graphql",
+		TLS:     &config.TLSConfig{Enabled: true, CertFile: certFile, KeyFile: keyFile},
+		Mocks: []config.GraphQLMock{{
+			ID:            "ping",
+			OperationName: "Ping",
+			Response:      map[string]interface{}{"pong": true},
+		}},
+	}
+	srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
 
-ctx, cancel := context.WithCancel(context.Background())
-t.Cleanup(cancel)
-go srv.Start(ctx) //nolint:errcheck
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go srv.Start(ctx) //nolint:errcheck
 
-client := &http.Client{
-Transport: &http.Transport{
-TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
-},
-}
-base := fmt.Sprintf("https://127.0.0.1:%d", port)
+	client := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+		},
+	}
+	base := fmt.Sprintf("https://127.0.0.1:%d", port)
 
-deadline := time.Now().Add(2 * time.Second)
-for time.Now().Before(deadline) {
-resp, err := client.Get(base + "/graphql")
-if err == nil {
-_ = resp.Body.Close()
-break
-}
-time.Sleep(10 * time.Millisecond)
-}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(base + "/graphql")
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
-body := `{"query":"query Ping { ping }","operationName":"Ping"}`
-resp, err := client.Post(base+"/graphql", "application/json", strings.NewReader(body))
-if err != nil {
-t.Fatalf("POST /graphql over TLS: %v", err)
-}
-defer resp.Body.Close() //nolint:errcheck
+	body := `{"query":"query Ping { ping }","operationName":"Ping"}`
+	resp, err := client.Post(base+"/graphql", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST /graphql over TLS: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
 
-if resp.StatusCode != 200 {
-t.Errorf("want 200, got %d", resp.StatusCode)
-}
-respBody, err := io.ReadAll(resp.Body)
-if err != nil {
-t.Fatalf("read body: %v", err)
-}
-if !strings.Contains(string(respBody), "pong") {
-t.Errorf("expected 'pong' in response, got %q", respBody)
-}
+	if resp.StatusCode != 200 {
+		t.Errorf("want 200, got %d", resp.StatusCode)
+	}
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if !strings.Contains(string(respBody), "pong") {
+		t.Errorf("expected 'pong' in response, got %q", respBody)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -279,51 +279,51 @@ t.Errorf("expected 'pong' in response, got %q", respBody)
 // ---------------------------------------------------------------------------
 
 func TestGraphQL_GetMocks_Empty(t *testing.T) {
-cfg := &config.GraphQLConfig{Enabled: true, Port: 0, Path: "/graphql"}
-srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
-if mocks := srv.GetMocks(); len(mocks) != 0 {
-t.Fatalf("expected empty mock list, got %d", len(mocks))
-}
+	cfg := &config.GraphQLConfig{Enabled: true, Port: 0, Path: "/graphql"}
+	srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
+	if mocks := srv.GetMocks(); len(mocks) != 0 {
+		t.Fatalf("expected empty mock list, got %d", len(mocks))
+	}
 }
 
 func TestGraphQL_GetMocks_PopulatedFromConfig(t *testing.T) {
-cfg := &config.GraphQLConfig{
-Enabled: true,
-Port:    0,
-Path:    "/graphql",
-Mocks: []config.GraphQLMock{
-{ID: "m1", OperationName: "GetUser"},
-{ID: "m2", OperationName: "ListUsers"},
-},
-}
-srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
-mocks := srv.GetMocks()
-if len(mocks) != 2 {
-t.Fatalf("want 2 mocks, got %d", len(mocks))
-}
+	cfg := &config.GraphQLConfig{
+		Enabled: true,
+		Port:    0,
+		Path:    "/graphql",
+		Mocks: []config.GraphQLMock{
+			{ID: "m1", OperationName: "GetUser"},
+			{ID: "m2", OperationName: "ListUsers"},
+		},
+	}
+	srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
+	mocks := srv.GetMocks()
+	if len(mocks) != 2 {
+		t.Fatalf("want 2 mocks, got %d", len(mocks))
+	}
 }
 
 func TestGraphQL_GetMocks_IsolatesSlice(t *testing.T) {
-cfg := &config.GraphQLConfig{
-Mocks: []config.GraphQLMock{{ID: "m1", OperationName: "Op"}},
-}
-srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
-got := srv.GetMocks()
-got[0].OperationName = "mutated"
-if srv.GetMocks()[0].OperationName != "Op" {
-t.Error("GetMocks should return a copy, not the internal slice")
-}
+	cfg := &config.GraphQLConfig{
+		Mocks: []config.GraphQLMock{{ID: "m1", OperationName: "Op"}},
+	}
+	srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
+	got := srv.GetMocks()
+	got[0].OperationName = "mutated"
+	if srv.GetMocks()[0].OperationName != "Op" {
+		t.Error("GetMocks should return a copy, not the internal slice")
+	}
 }
 
 func TestGraphQL_SetMocks_IsolatesSlice(t *testing.T) {
-cfg := &config.GraphQLConfig{}
-srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
-original := []config.GraphQLMock{{ID: "m1", OperationName: "Foo"}}
-srv.SetMocks(original)
-original[0].OperationName = "mutated"
-if srv.GetMocks()[0].OperationName != "Foo" {
-t.Error("SetMocks should copy the slice")
-}
+	cfg := &config.GraphQLConfig{}
+	srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
+	original := []config.GraphQLMock{{ID: "m1", OperationName: "Foo"}}
+	srv.SetMocks(original)
+	original[0].OperationName = "mutated"
+	if srv.GetMocks()[0].OperationName != "Foo" {
+		t.Error("SetMocks should copy the slice")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -331,33 +331,33 @@ t.Error("SetMocks should copy the slice")
 // ---------------------------------------------------------------------------
 
 func TestGraphQL_StatusInfo(t *testing.T) {
-cfg := &config.GraphQLConfig{
-Enabled: true,
-Port:    8082,
-Path:    "/graphql",
-Mocks:   []config.GraphQLMock{{ID: "m1"}, {ID: "m2"}, {ID: "m3"}},
-}
-srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
-info := srv.StatusInfo()
+	cfg := &config.GraphQLConfig{
+		Enabled: true,
+		Port:    8082,
+		Path:    "/graphql",
+		Mocks:   []config.GraphQLMock{{ID: "m1"}, {ID: "m2"}, {ID: "m3"}},
+	}
+	srv := New(cfg, state.New(), scenarios.New(nil), logger.New(10))
+	info := srv.StatusInfo()
 
-if info["protocol"] != "graphql" {
-t.Errorf("unexpected protocol %v", info["protocol"])
-}
-if info["enabled"] != true {
-t.Errorf("unexpected enabled %v", info["enabled"])
-}
-if info["port"] != 8082 {
-t.Errorf("want port 8082, got %v", info["port"])
-}
-if info["path"] != "/graphql" {
-t.Errorf("want path /graphql, got %v", info["path"])
-}
-if info["mocks"] != 3 {
-t.Errorf("want mocks=3, got %v", info["mocks"])
-}
-if info["tls"] != false {
-t.Errorf("expected tls=false, got %v", info["tls"])
-}
+	if info["protocol"] != "graphql" {
+		t.Errorf("unexpected protocol %v", info["protocol"])
+	}
+	if info["enabled"] != true {
+		t.Errorf("unexpected enabled %v", info["enabled"])
+	}
+	if info["port"] != 8082 {
+		t.Errorf("want port 8082, got %v", info["port"])
+	}
+	if info["path"] != "/graphql" {
+		t.Errorf("want path /graphql, got %v", info["path"])
+	}
+	if info["mocks"] != 3 {
+		t.Errorf("want mocks=3, got %v", info["mocks"])
+	}
+	if info["tls"] != false {
+		t.Errorf("expected tls=false, got %v", info["tls"])
+	}
 }
 
 // A pack's GraphQL mock is logged with its source: a local mock and a

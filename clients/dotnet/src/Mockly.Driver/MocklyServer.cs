@@ -40,13 +40,29 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
     public static async Task<MocklyServer> CreateAsync(MocklyServerOptions? opts = null)
     {
         opts ??= new MocklyServerOptions();
-        RegistryTokens.ToEnv(opts.RegistryTokens); // fail fast on an invalid host
+        CheckOptions(opts);
         var binaryPath = await MocklyInstaller.InstallAsync(opts.InstallOptions);
         return await StartAsync(binaryPath, opts);
     }
 
+    /// <summary>The default of <see cref="MocklyServerOptions.StartupTimeout"/>.</summary>
+    public static readonly TimeSpan DefaultStartupTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Rejects options mockly would refuse, before anything is installed or started.</summary>
+    private static void CheckOptions(MocklyServerOptions opts)
+    {
+        if (opts.Offline && opts.DenyYanked)
+            throw new ArgumentException(
+                "DenyYanked can't be combined with Offline: --deny-yanked reads each pack's yank state from the registry",
+                nameof(opts));
+        if (opts.StartupTimeout is { } t && t <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(opts), "StartupTimeout must be positive");
+        RegistryTokens.ToEnv(opts.RegistryTokens); // fail fast on an invalid host
+    }
+
     internal static async Task<MocklyServer> StartAsync(string binaryPath, MocklyServerOptions opts)
     {
+        CheckOptions(opts);
         var tokens = RegistryTokens.ToEnv(opts.RegistryTokens);
         for (var attempt = 0; attempt < 3; attempt++)
         {
@@ -55,10 +71,19 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
 
             // A directory of its own: `mockly start` reads and writes mockly.lock next to the config.
             var configDir = Directory.CreateTempSubdirectory("mockly-").FullName;
-            var configPath = WriteConfigIn(configDir, apiPort, httpPort, opts.Scenarios, opts.Packs);
             var lockPath = Path.Join(configDir, "mockly.lock");
-            if (opts.LockFile != null && File.Exists(opts.LockFile))
-                File.Copy(opts.LockFile, lockPath);
+            string configPath;
+            try
+            {
+                configPath = WriteConfigIn(configDir, apiPort, httpPort, opts.Scenarios, opts.Packs);
+                if (opts.LockFile != null && File.Exists(opts.LockFile))
+                    File.Copy(opts.LockFile, lockPath);
+            }
+            catch
+            {
+                DeleteDir(configDir);
+                throw;
+            }
             var stderr = new StringBuilder();
 
             var psi = new System.Diagnostics.ProcessStartInfo(binaryPath)
@@ -98,7 +123,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
 
             try
             {
-                await WaitReadyAsync(http, TimeSpan.FromSeconds(10), process);
+                await WaitReadyAsync(http, opts.StartupTimeout ?? DefaultStartupTimeout, process);
                 if (opts.UpdateLock && opts.LockFile != null)
                     CopyBackLock(lockPath, opts.LockFile);
                 return new MocklyServer(process, httpPort, apiPort, http) { _configDir = configDir };
@@ -524,8 +549,8 @@ public record MocklyServerOptions(
     public bool Offline { get; init; }
 
     /// <summary>
-    /// Pass <c>--deny-yanked</c>: fail instead of warning when a pack version in use was yanked
-    /// (needs the network, so not with <see cref="Offline"/>).
+    /// Pass <c>--deny-yanked</c>: fail instead of warning when a pack version in use was yanked.
+    /// It needs the network, so starting fails when it is combined with <see cref="Offline"/>.
     /// </summary>
     public bool DenyYanked { get; init; }
 
@@ -534,4 +559,10 @@ public record MocklyServerOptions(
     /// <c>MOCKLY_REGISTRY_TOKEN_&lt;HOST&gt;</c> on the mockly process only.
     /// </summary>
     public IReadOnlyDictionary<string, string>? RegistryTokens { get; init; }
+
+    /// <summary>
+    /// How long each start attempt waits for the management API to answer
+    /// (default <see cref="MocklyServer.DefaultStartupTimeout"/>, 10 seconds).
+    /// </summary>
+    public TimeSpan? StartupTimeout { get; init; }
 }

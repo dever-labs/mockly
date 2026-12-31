@@ -66,10 +66,56 @@ public sealed class MocklyPacksTests : IDisposable
     public async Task FrozenLockfileAndOffline_AreFlags()
     {
         if (Skip) return;
-        var rec = await StartAsync(new MocklyServerOptions { Packs = ["a/b:1.0.0"], FrozenLockfile = true, Offline = true, DenyYanked = true });
+        var rec = await StartAsync(new MocklyServerOptions { Packs = ["a/b:1.0.0"], FrozenLockfile = true, Offline = true });
         Assert.Contains("--frozen-lockfile", rec.args);
         Assert.Contains("--offline", rec.args);
+        Assert.DoesNotContain("--deny-yanked", rec.args);
+    }
+
+    [Fact]
+    public async Task DenyYanked_IsAFlag()
+    {
+        if (Skip) return;
+        var rec = await StartAsync(new MocklyServerOptions { Packs = ["a/b:1.0.0"], DenyYanked = true });
         Assert.Contains("--deny-yanked", rec.args);
+    }
+
+    [Fact]
+    public async Task DenyYankedWithOffline_IsRejectedBeforeStarting()
+    {
+        var opts = new MocklyServerOptions { Packs = ["a/b:1.0.0"], Offline = true, DenyYanked = true };
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(_fake, opts));
+        Assert.Contains("can't be combined with Offline", ex.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.CreateAsync(opts));
+        Assert.False(File.Exists(Path.Join(_dir, "record.json")));
+    }
+
+    [Fact]
+    public async Task StartupTimeout_IsHonoured()
+    {
+        if (Skip) return;
+        await File.WriteAllTextAsync(Path.Join(_dir, "hang"), "");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            MocklyServer.StartAsync(_fake, new MocklyServerOptions { StartupTimeout = TimeSpan.FromMilliseconds(300) }));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed}");
+    }
+
+    [Fact]
+    public async Task FailedLockCopy_RemovesTheConfigDir()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var lockFile = Path.Join(_dir, "unreadable.lock");
+        await File.WriteAllTextAsync(lockFile, "version: 1\nend: true\n");
+        File.SetUnixFileMode(lockFile, UnixFileMode.None);
+        if (Environment.UserName == "root") return; // root reads it anyway
+        var marker = $"leak/check-{Guid.NewGuid():N}";
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            MocklyServer.StartAsync(_fake, new MocklyServerOptions { Packs = [marker], LockFile = lockFile }));
+        var leaked = Directory.EnumerateDirectories(Path.GetTempPath(), "mockly-*")
+            .Select(d => Path.Join(d, "mockly.yaml"))
+            .Where(f => File.Exists(f) && File.ReadAllText(f).Contains(marker));
+        Assert.Empty(leaked);
     }
 
     [Fact]

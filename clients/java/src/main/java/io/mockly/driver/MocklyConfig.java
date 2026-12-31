@@ -26,6 +26,7 @@ public class MocklyConfig {
     private final boolean updateLock;
     private final boolean frozenLockfile;
     private final boolean offline;
+    private final boolean denyYanked;
     private final Map<String, String> registryTokens;
 
     private MocklyConfig(Builder builder) {
@@ -42,6 +43,7 @@ public class MocklyConfig {
         this.updateLock = builder.updateLock;
         this.frozenLockfile = builder.frozenLockfile;
         this.offline = builder.offline;
+        this.denyYanked = builder.denyYanked;
         this.registryTokens = Collections.unmodifiableMap(new LinkedHashMap<>(builder.registryTokens));
     }
 
@@ -125,6 +127,12 @@ public class MocklyConfig {
     public boolean isOffline() { return offline; }
 
     /**
+     * Whether {@code --deny-yanked} is passed.
+     * @return true for {@code --deny-yanked}
+     */
+    public boolean isDenyYanked() { return denyYanked; }
+
+    /**
      * Registry host to bearer token, set as {@code MOCKLY_REGISTRY_TOKEN_<HOST>} on the
      * mockly process only.
      * @return registry tokens by host
@@ -149,6 +157,7 @@ public class MocklyConfig {
         private boolean updateLock;
         private boolean frozenLockfile;
         private boolean offline;
+        private boolean denyYanked;
         private final Map<String, String> registryTokens = new LinkedHashMap<>();
 
         public Builder binaryPath(String binaryPath) {
@@ -265,6 +274,17 @@ public class MocklyConfig {
          */
         public Builder offline(boolean offline) {
             this.offline = offline;
+            return this;
+        }
+
+        /**
+         * Pass {@code --deny-yanked}: fail instead of warning when a pack version in use was
+         * yanked (needs the network, so not with {@link #offline(boolean)}).
+         * @param denyYanked true for {@code --deny-yanked}
+         * @return this builder
+         */
+        public Builder denyYanked(boolean denyYanked) {
+            this.denyYanked = denyYanked;
             return this;
         }
 

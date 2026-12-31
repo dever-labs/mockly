@@ -489,12 +489,13 @@ packs:
         lockFile: lock,
         frozenLockfile: true,
         offline: true,
+        denyYanked: true,
         registryTokens: { 'localhost:5055': 'tok' },
         cacheDir: '/host/cache',
         exposedPorts: [8080],
       }).start()
       expect(genericContainerMocks.chain.withCommand).toHaveBeenCalledWith(
-        ['start', '-c', CONTAINER_CONFIG_PATH, '--frozen-lockfile', '--offline'])
+        ['start', '-c', CONTAINER_CONFIG_PATH, '--frozen-lockfile', '--offline', '--deny-yanked'])
       expect(genericContainerMocks.chain.withExposedPorts).toHaveBeenCalledWith(HTTP_PORT, API_PORT, 8080)
       expect(genericContainerMocks.chain.withCopyFilesToContainer).toHaveBeenCalledWith(
         [{ source: lock, target: CONTAINER_LOCK_PATH, mode: 0o644 }])

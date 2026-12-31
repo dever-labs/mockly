@@ -97,7 +97,7 @@ Use the driver client when you prefer starting the Mockly binary directly in the
 |---|---|
 | `withPacks(String... refs)` | Append a top-level `packs:` block to the config (default or inline). |
 | `withLockFile(Path)` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
-| `withFrozenLockfile()` / `withOffline()` | Pass `--frozen-lockfile` / `--offline` to `mockly start`. |
+| `withFrozenLockfile()` / `withOffline()` / `withDenyYanked()` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `withRegistryToken(host, token)` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
 | `withCacheDir(Path)` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 

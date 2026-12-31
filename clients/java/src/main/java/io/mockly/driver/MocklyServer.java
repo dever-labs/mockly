@@ -448,6 +448,7 @@ public class MocklyServer implements AutoCloseable {
         cmd.add(String.valueOf(apiPort));
         if (config.isFrozenLockfile()) cmd.add("--frozen-lockfile");
         if (config.isOffline()) cmd.add("--offline");
+        if (config.isDenyYanked()) cmd.add("--deny-yanked");
         cmd.addAll(config.getExtraArgs());
 
         ProcessBuilder pb = new ProcessBuilder(cmd);

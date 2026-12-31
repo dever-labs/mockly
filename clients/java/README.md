@@ -96,7 +96,7 @@ MocklyConfig config = MocklyConfig.builder()
     .build();
 ```
 
-Mock packs: `pack(ref)` adds a pack reference (as in a `packs:` entry's `ref`) to the generated config; `lockFile(path)` is the project's `mockly.lock`, copied next to that config before start so its pins are used, and `updateLock(true)` writes a changed lock back (off by default); `frozenLockfile(true)` and `offline(true)` pass `--frozen-lockfile` / `--offline`; `registryToken(host, token)` sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. A pack's mocks are served on the ports the pack declares.
+Mock packs: `pack(ref)` adds a pack reference (as in a `packs:` entry's `ref`) to the generated config; `lockFile(path)` is the project's `mockly.lock`, copied next to that config before start so its pins are used, and `updateLock(true)` writes a changed lock back (off by default); `frozenLockfile(true)`, `offline(true)` and `denyYanked(true)` pass `--frozen-lockfile` / `--offline` / `--deny-yanked`; `registryToken(host, token)` sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. A pack's mocks are served on the ports the pack declares.
 
 ```java
 MocklyConfig config = MocklyConfig.builder()

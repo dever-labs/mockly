@@ -67,12 +67,22 @@ defmodule Mockly.Testcontainers.PacksTest do
       |> Container.with_frozen_lockfile()
       |> Container.with_offline()
       |> Container.with_offline()
+      |> Container.with_deny_yanked()
       |> Container.with_registry_token("localhost:5055", "tok")
       |> Container.with_cache_dir("/host/cache")
       |> Container.with_exposed_port(8080)
 
     built = ContainerBuilder.build(config)
-    assert built.cmd == ["start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline"]
+
+    assert built.cmd == [
+             "start",
+             "-c",
+             "/config/mockly.yaml",
+             "--frozen-lockfile",
+             "--offline",
+             "--deny-yanked"
+           ]
+
     assert built.environment["MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055"] == "tok"
     assert built.environment["MOCKLY_CACHE_DIR"] == "/cache"
 

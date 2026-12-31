@@ -50,11 +50,11 @@ final class MocklyPacksTest extends TestCase
 
     /** @param list<string> $packs @param array<string, string> $tokens */
     private function start(array $packs = [], ?string $lockFile = null, bool $updateLock = false,
-        bool $frozenLockfile = false, bool $offline = false, array $tokens = []): MocklyServer
+        bool $frozenLockfile = false, bool $offline = false, array $tokens = [], bool $denyYanked = false): MocklyServer
     {
         $this->server = MocklyServer::start($this->fake, null, packs: $packs, lockFile: $lockFile,
             updateLock: $updateLock, frozenLockfile: $frozenLockfile, offline: $offline,
-            tokens: RegistryTokens::toEnv($tokens));
+            tokens: RegistryTokens::toEnv($tokens), denyYanked: $denyYanked);
 
         return $this->server;
     }
@@ -66,6 +66,7 @@ final class MocklyPacksTest extends TestCase
         self::assertStringContainsString("packs:\n  - ref: \"localhost:5000/acme/pay:^1.0.0\"\n  - ref: \"team/o\\\"neil\"\n", $rec['config']);
         self::assertNotContains('--frozen-lockfile', $rec['args']);
         self::assertNotContains('--offline', $rec['args']);
+        self::assertNotContains('--deny-yanked', $rec['args']);
     }
 
     public function testNoPacksNoPacksBlock(): void
@@ -76,8 +77,9 @@ final class MocklyPacksTest extends TestCase
 
     public function testFrozenLockfileAndOfflineFlags(): void
     {
-        $this->start(['a/b:1.0.0'], frozenLockfile: true, offline: true);
+        $this->start(['a/b:1.0.0'], frozenLockfile: true, offline: true, denyYanked: true);
         $args = $this->record()['args'];
+        self::assertContains('--deny-yanked', $args);
         self::assertContains('--frozen-lockfile', $args);
         self::assertContains('--offline', $args);
     }

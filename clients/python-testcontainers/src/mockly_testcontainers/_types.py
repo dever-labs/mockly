@@ -104,6 +104,8 @@ class MocklyServerOptions:
     # Pass --frozen-lockfile / --offline to `mockly start`.
     frozen_lockfile: bool = False
     offline: bool = False
+    # Pass --deny-yanked: fail instead of warning when a pack version in use was yanked.
+    deny_yanked: bool = False
     # Registry host ("host[:port]") -> bearer token, set as
     # MOCKLY_REGISTRY_TOKEN_<HOST> in the container's environment.
     registry_tokens: dict[str, str] = field(default_factory=dict)

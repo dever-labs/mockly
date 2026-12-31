@@ -352,6 +352,7 @@ export class MocklyServer {
       const args = ['start', '--config', cfgPath, `--api-port=${this.apiPort}`]
       if (opts.frozenLockfile) args.push('--frozen-lockfile')
       if (opts.offline) args.push('--offline')
+      if (opts.denyYanked) args.push('--deny-yanked')
       const tokens = registryTokenEnv(opts.registryTokens)
 
       let stderrOutput = ''

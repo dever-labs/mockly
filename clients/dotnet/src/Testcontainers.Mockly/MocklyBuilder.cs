@@ -74,6 +74,7 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
         if (options.LockFile is not null) builder = builder.WithLockFile(options.LockFile);
         if (options.FrozenLockfile) builder = builder.WithFrozenLockfile();
         if (options.Offline) builder = builder.WithOffline();
+        if (options.DenyYanked) builder = builder.WithDenyYanked();
         foreach (var (host, token) in options.RegistryTokens ?? new Dictionary<string, string>())
             builder = builder.WithRegistryToken(host, token);
         return builder;
@@ -103,6 +104,9 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
 
     /// <summary>Passes <c>--offline</c> to <c>mockly start</c>: packs come from the lock and the pack cache only.</summary>
     public MocklyBuilder WithOffline() => WithCommand("--offline");
+
+    /// <summary>Passes <c>--deny-yanked</c> to <c>mockly start</c>: fail instead of warning when a pack version in use was yanked.</summary>
+    public MocklyBuilder WithDenyYanked() => WithCommand("--deny-yanked");
 
     /// <summary>
     /// Sets a registry's bearer token as <c>MOCKLY_REGISTRY_TOKEN_&lt;HOST&gt;</c> in the container's

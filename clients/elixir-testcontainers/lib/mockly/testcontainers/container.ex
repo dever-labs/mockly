@@ -118,6 +118,9 @@ defmodule Mockly.Testcontainers.Container do
   @doc "Passes `--offline` to `mockly start`: packs come from the lock and the pack cache only."
   def with_offline(%__MODULE__{} = config), do: add_flag(config, "--offline")
 
+  @doc "Passes `--deny-yanked` to `mockly start`: fail instead of warning when a pack version in use was yanked."
+  def with_deny_yanked(%__MODULE__{} = config), do: add_flag(config, "--deny-yanked")
+
   @doc """
   Sets a registry's bearer token as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the
   container's environment (see `Mockly.Testcontainers.RegistryTokens`).

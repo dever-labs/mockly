@@ -96,6 +96,7 @@ await using var server = await MocklyServer.CreateAsync(new MocklyServerOptions
 | `UpdateLock` | After a successful start, write the lock Mockly ended up with back to `LockFile` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `FrozenLockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `Offline` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `DenyYanked` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network, so not with offline. |
 | `RegistryTokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokens.EnvVarName(host)` gives the name). |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
@@ -434,7 +435,7 @@ public class PaymentTests
 - `MocklyBuilder.WithInlineConfig(yaml)` to replace the container config
 - Mock packs: `WithPacks(refs...)` (appended to the config as `packs:`),
   `WithLockFile(path)` (copied to `/config/mockly.lock`), `WithFrozenLockfile()`,
-  `WithOffline()`, `WithRegistryToken(host, token)` (container environment),
+  `WithOffline()`, `WithDenyYanked()`, `WithRegistryToken(host, token)` (container environment),
   `WithCacheDir(path)` (bind-mounted as `MOCKLY_CACHE_DIR`; writable by UID
   65532 for downloads and `--frozen-lockfile`). `WithOptions` applies the same
   `MocklyServerOptions` pack properties (`UpdateLock` has no effect there).

@@ -81,7 +81,8 @@ func TestWithFrozenLockfileAndOffline_AddFlagsOnce(t *testing.T) {
 	WithFrozenLockfile()(&req)
 	WithOffline()(&req)
 	WithOffline()(&req)
-	want := []string{"start", "-c", ContainerConfigPath, "--frozen-lockfile", "--offline"}
+	WithDenyYanked()(&req)
+	want := []string{"start", "-c", ContainerConfigPath, "--frozen-lockfile", "--offline", "--deny-yanked"}
 	if !reflect.DeepEqual(req.Cmd, want) {
 		t.Errorf("Cmd = %v, want %v", req.Cmd, want)
 	}

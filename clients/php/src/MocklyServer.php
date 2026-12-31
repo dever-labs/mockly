@@ -48,7 +48,8 @@ final class MocklyServer
      * $packs are mock pack references (the `ref` of a `packs:` entry) written to the
      * generated config. $lockFile is the project's mockly.lock: copied next to that config
      * before start when it exists, and written back afterwards — only if it changed — when
-     * $updateLock is true. $frozenLockfile and $offline pass --frozen-lockfile / --offline.
+     * $updateLock is true. $frozenLockfile, $offline and $denyYanked pass --frozen-lockfile /
+     * --offline / --deny-yanked.
      * $registryTokens maps a registry host to a token, set as MOCKLY_REGISTRY_TOKEN_<HOST>
      * in the mockly process's environment only.
      *
@@ -65,6 +66,7 @@ final class MocklyServer
         bool $frozenLockfile = false,
         bool $offline = false,
         array $registryTokens = [],
+        bool $denyYanked = false,
     ): self {
         $tokens = RegistryTokens::toEnv($registryTokens);
         $binary = Installer::getBinaryPath();
@@ -75,7 +77,7 @@ final class MocklyServer
         }
 
         return self::start($binary, $scenarios, packs: $packs ?? [], lockFile: $lockFile, updateLock: $updateLock,
-            frozenLockfile: $frozenLockfile, offline: $offline, tokens: $tokens);
+            frozenLockfile: $frozenLockfile, offline: $offline, tokens: $tokens, denyYanked: $denyYanked);
     }
 
     /**
@@ -98,11 +100,12 @@ final class MocklyServer
         bool $frozenLockfile = false,
         bool $offline = false,
         array $registryTokens = [],
+        bool $denyYanked = false,
     ): self {
         RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         Installer::install(version: $version, baseUrl: $baseUrl, binDir: $binDir);
 
-        return self::create($scenarios, $packs, $lockFile, $updateLock, $frozenLockfile, $offline, $registryTokens);
+        return self::create($scenarios, $packs, $lockFile, $updateLock, $frozenLockfile, $offline, $registryTokens, $denyYanked);
     }
 
     /**
@@ -123,6 +126,7 @@ final class MocklyServer
         bool $frozenLockfile = false,
         bool $offline = false,
         array $tokens = [],
+        bool $denyYanked = false,
     ): self {
         $lastError = null;
         $env = $tokens === [] ? null : array_merge(getenv(), $tokens);
@@ -149,6 +153,9 @@ final class MocklyServer
             }
             if ($offline) {
                 $command[] = '--offline';
+            }
+            if ($denyYanked) {
+                $command[] = '--deny-yanked';
             }
             $process = proc_open($command, $descriptors, $pipes, null, $env);
 

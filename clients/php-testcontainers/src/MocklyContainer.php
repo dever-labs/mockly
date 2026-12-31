@@ -110,6 +110,14 @@ final class MocklyContainer
         return $this;
     }
 
+    /** Passes --deny-yanked to `mockly start`: fail instead of warning when a pack version in use was yanked. */
+    public function withDenyYanked(): self
+    {
+        $this->flags = array_values(array_unique([...$this->flags, '--deny-yanked']));
+
+        return $this;
+    }
+
     /**
      * Sets a registry's bearer token as MOCKLY_REGISTRY_TOKEN_<HOST> in the container's
      * environment (see RegistryTokens::envVarName()).

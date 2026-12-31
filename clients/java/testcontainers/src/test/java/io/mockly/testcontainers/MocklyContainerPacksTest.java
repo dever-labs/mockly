@@ -33,8 +33,9 @@ class MocklyContainerPacksTest {
 
     @Test
     void flagsAreAdded() {
-        MocklyContainer c = new MocklyContainer().withFrozenLockfile().withOffline();
-        assertEquals(List.of("start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline"), c.getStartCommand());
+        MocklyContainer c = new MocklyContainer().withFrozenLockfile().withOffline().withDenyYanked();
+        assertEquals(List.of("start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline", "--deny-yanked"),
+                c.getStartCommand());
     }
 
     @Test

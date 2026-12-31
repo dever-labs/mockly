@@ -126,6 +126,8 @@ export interface MocklyServerOptions {
   frozenLockfile?: boolean
   /** Pass `--offline`: packs come from the lock and the pack cache only. */
   offline?: boolean
+  /** Pass `--deny-yanked`: fail instead of warning when a pack version in use was yanked. */
+  denyYanked?: boolean
   /**
    * Registry host (`host[:port]`) → bearer token, set as
    * `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment.

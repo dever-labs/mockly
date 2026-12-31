@@ -108,6 +108,9 @@ type Options struct {
 	// Offline passes --offline: packs come from the lock and the local
 	// cache only, the network is never used.
 	Offline bool
+	// DenyYanked passes --deny-yanked: fail instead of warning when a pack
+	// version in use was yanked (needs the network; not with Offline).
+	DenyYanked bool
 	// RegistryTokens maps a registry host ("host[:port]") to a bearer token.
 	// Each is set as MOCKLY_REGISTRY_TOKEN_<HOST> (see RegistryTokenEnvVar)
 	// in the environment of the mockly process only.

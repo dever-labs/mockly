@@ -79,7 +79,7 @@ dependency.
 | `with_reuse/2` | Reuse an already-running container (testcontainers "reuse" mode). |
 | `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`) to the config's top-level `packs:` block (default or inline config). |
 | `with_lock_file/2` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
-| `with_frozen_lockfile/1`, `with_offline/1` | Pass `--frozen-lockfile` / `--offline` to `mockly start`. |
+| `with_frozen_lockfile/1`, `with_offline/1`, `with_deny_yanked/1` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `with_registry_token/3` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment (raises `ArgumentError` for an invalid host; `inspect/1` of the struct leaves the environment out). |
 | `with_cache_dir/2` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 | `with_exposed_port/2` | Expose a port a pack's own server listens on (`Testcontainers.get_port(container, port)`). |

@@ -59,6 +59,7 @@ class MocklyPacksTest {
         assertTrue(rec.contains("packs:\\n  - ref: 'localhost:5000/acme/pay:^1.0.0'\\n  - ref: 'team/o''neil'\\n"), rec);
         assertFalse(rec.contains("--frozen-lockfile"), rec);
         assertFalse(rec.contains("--offline"), rec);
+        assertFalse(rec.contains("--deny-yanked"), rec);
     }
 
     @Test
@@ -69,9 +70,10 @@ class MocklyPacksTest {
 
     @Test
     void frozenLockfileAndOfflineFlags() throws Exception {
-        start(MocklyConfig.builder().pack("a/b:1.0.0").frozenLockfile(true).offline(true));
+        start(MocklyConfig.builder().pack("a/b:1.0.0").frozenLockfile(true).offline(true).denyYanked(true));
         String rec = record();
-        assertTrue(rec.contains("\"--frozen-lockfile\"") && rec.contains("\"--offline\""), rec);
+        assertTrue(rec.contains("\"--frozen-lockfile\"") && rec.contains("\"--offline\"")
+                && rec.contains("\"--deny-yanked\""), rec);
     }
 
     @Test

@@ -136,6 +136,15 @@ impl MocklyImage {
         self
     }
 
+    /// Passes `--deny-yanked` to `mockly start`: fail instead of warning when a pack version
+    /// in use was yanked.
+    pub fn with_deny_yanked(mut self) -> Self {
+        if !self.flags.contains(&"--deny-yanked") {
+            self.flags.push("--deny-yanked");
+        }
+        self
+    }
+
     /// Sets a registry's bearer token as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's
     /// environment. Errors (naming the host only) for an invalid host.
     pub fn with_registry_token(
@@ -291,13 +300,14 @@ mod tests {
             .with_frozen_lockfile()
             .with_offline()
             .with_offline()
+            .with_deny_yanked()
             .with_registry_token("localhost:5055", "tok")
             .unwrap()
             .with_cache_dir("/host/cache")
             .with_exposed_port(8080);
         assert_eq!(
             cmd_of(&image),
-            vec!["start", "-c", CONTAINER_CONFIG_PATH, "--frozen-lockfile", "--offline"]
+            vec!["start", "-c", CONTAINER_CONFIG_PATH, "--frozen-lockfile", "--offline", "--deny-yanked"]
         );
         let env: Vec<(String, String)> = image
             .env_vars()

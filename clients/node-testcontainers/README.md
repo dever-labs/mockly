@@ -90,7 +90,7 @@ const container = await new MocklyContainerBuilder()
 
 ### Mock packs
 
-`withOptions` also takes `packs` (appended to the config — generated or inline — as `packs:`), `lockFile` (a host path copied to `/config/mockly.lock`), `frozenLockfile`, `offline`, `registryTokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container), `cacheDir` (a host directory bind-mounted as the pack cache, `MOCKLY_CACHE_DIR`; the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`) and `exposedPorts` (ports a pack's own servers listen on; read them with `getMappedPort(port)`):
+`withOptions` also takes `packs` (appended to the config — generated or inline — as `packs:`), `lockFile` (a host path copied to `/config/mockly.lock`), `frozenLockfile`, `offline`, `denyYanked`, `registryTokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container), `cacheDir` (a host directory bind-mounted as the pack cache, `MOCKLY_CACHE_DIR`; the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`) and `exposedPorts` (ports a pack's own servers listen on; read them with `getMappedPort(port)`):
 
 ```ts
 const container = await new MocklyContainerBuilder()

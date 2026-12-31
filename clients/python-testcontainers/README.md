@@ -55,7 +55,7 @@ Use `mockly-driver` when you want to run the native Mockly binary directly from 
 
 ### Mock packs
 
-`with_options(MocklyServerOptions(...))` also takes `packs` (appended to the config — generated or inline — as `packs:`), `lock_file` (a host path copied to `/config/mockly.lock`), `frozen_lockfile`, `offline`, `registry_tokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container), `cache_dir` (a host directory mounted as the pack cache, `MOCKLY_CACHE_DIR`; the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`) and `exposed_ports` (ports a pack's own servers listen on):
+`with_options(MocklyServerOptions(...))` also takes `packs` (appended to the config — generated or inline — as `packs:`), `lock_file` (a host path copied to `/config/mockly.lock`), `frozen_lockfile`, `offline`, `deny_yanked`, `registry_tokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container), `cache_dir` (a host directory mounted as the pack cache, `MOCKLY_CACHE_DIR`; the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`) and `exposed_ports` (ports a pack's own servers listen on):
 
 ```python
 options = MocklyServerOptions(

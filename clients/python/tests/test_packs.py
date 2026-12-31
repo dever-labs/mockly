@@ -49,6 +49,7 @@ def test_packs_are_written_to_the_config(fake):
     assert 'packs:\n  - ref: "localhost:5000/acme/pay:^1.0.0"\n  - ref: "team/o\\"neil"\n' in rec["config"]
     assert "--frozen-lockfile" not in rec["args"]
     assert "--offline" not in rec["args"]
+    assert "--deny-yanked" not in rec["args"]
 
 
 def test_no_packs_block_without_packs(fake):
@@ -57,9 +58,9 @@ def test_no_packs_block_without_packs(fake):
 
 
 def test_frozen_lockfile_and_offline_flags(fake):
-    fake.start(packs=["a/b:1.0.0"], frozen_lockfile=True, offline=True)
+    fake.start(packs=["a/b:1.0.0"], frozen_lockfile=True, offline=True, deny_yanked=True)
     args = fake.record()["args"]
-    assert "--frozen-lockfile" in args and "--offline" in args
+    assert "--frozen-lockfile" in args and "--offline" in args and "--deny-yanked" in args
 
 
 def test_lock_is_copied_in_and_not_written_back_by_default(fake):

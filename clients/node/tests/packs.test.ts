@@ -45,6 +45,7 @@ describe.skipIf(process.platform === 'win32')('starting with packs', () => {
     expect(rec.config).toContain("ref: team/o'neil")
     expect(rec.args).not.toContain('--frozen-lockfile')
     expect(rec.args).not.toContain('--offline')
+    expect(rec.args).not.toContain('--deny-yanked')
   })
 
   it('has no packs: block without packs', async () => {
@@ -52,9 +53,9 @@ describe.skipIf(process.platform === 'win32')('starting with packs', () => {
     expect(record().config).not.toContain('packs:')
   })
 
-  it('passes --frozen-lockfile and --offline', async () => {
-    server = await MocklyServer.create({ packs: ['a/b:1.0.0'], frozenLockfile: true, offline: true })
-    expect(record().args).toEqual(expect.arrayContaining(['--frozen-lockfile', '--offline']))
+  it('passes --frozen-lockfile, --offline and --deny-yanked', async () => {
+    server = await MocklyServer.create({ packs: ['a/b:1.0.0'], frozenLockfile: true, offline: true, denyYanked: true })
+    expect(record().args).toEqual(expect.arrayContaining(['--frozen-lockfile', '--offline', '--deny-yanked']))
   })
 
   it('copies the lock in and does not write it back by default', async () => {

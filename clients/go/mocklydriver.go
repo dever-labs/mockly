@@ -633,6 +633,9 @@ func startArgs(configPath string, apiPort int, opts Options) []string {
 	if opts.Offline {
 		args = append(args, "--offline")
 	}
+	if opts.DenyYanked {
+		args = append(args, "--deny-yanked")
+	}
 	return args
 }
 

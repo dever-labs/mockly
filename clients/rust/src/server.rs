@@ -528,6 +528,9 @@ fn start(
     if packs.offline {
         cmd.arg("--offline");
     }
+    if packs.deny_yanked {
+        cmd.arg("--deny-yanked");
+    }
     cmd.envs(env);
     let child = cmd
         .stdout(Stdio::null())

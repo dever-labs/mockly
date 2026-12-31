@@ -143,6 +143,9 @@ pub struct PackOptions {
     pub frozen_lockfile: bool,
     /// Pass `--offline`: packs come from the lock and the local cache only.
     pub offline: bool,
+    /// Pass `--deny-yanked`: fail instead of warning when a pack version in use was yanked
+    /// (needs the network, so not with `offline`).
+    pub deny_yanked: bool,
     /// Registry host (`host[:port]`) to bearer token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>`
     /// on the mockly process only.
     pub registry_tokens: std::collections::HashMap<String, String>,
@@ -158,6 +161,7 @@ impl std::fmt::Debug for PackOptions {
             .field("update_lock", &self.update_lock)
             .field("frozen_lockfile", &self.frozen_lockfile)
             .field("offline", &self.offline)
+            .field("deny_yanked", &self.deny_yanked)
             .field("registry_tokens", &format_args!("<tokens for {:?}>", hosts))
             .finish()
     }

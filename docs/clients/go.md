@@ -101,6 +101,7 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 | `UpdateLock bool` | After a successful start, write the lock Mockly ended up with back to `LockFile` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `FrozenLockfile bool` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `Offline bool` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `DenyYanked bool` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network, so not with offline. |
 | `RegistryTokens map[string]string` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`mocklydriver.RegistryTokenEnvVar(host)` gives the name). |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
@@ -486,7 +487,7 @@ func TestReturnsUserFromContainer(t *testing.T) {
 - `WithImage(image)` and `WithInlineConfig(yaml)` startup options
 - Mock packs: `WithPacks(refs...)` (appended to the config as `packs:`),
   `WithLockFile(hostPath)` (copied to `/config/mockly.lock`),
-  `WithFrozenLockfile()`, `WithOffline()`, `WithRegistryTokens(map)` (container
+  `WithFrozenLockfile()`, `WithOffline()`, `WithDenyYanked()`, `WithRegistryTokens(map)` (container
   environment), `WithCacheDir(hostDir)` (bind-mounted as `MOCKLY_CACHE_DIR`;
   must be writable by UID 65532 for downloads and `--frozen-lockfile`) and
   `WithExposedPorts(ports...)` for ports a pack's own servers listen on

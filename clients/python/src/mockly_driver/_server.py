@@ -157,6 +157,7 @@ class MocklyServer:
         update_lock: bool = False,
         frozen_lockfile: bool = False,
         offline: bool = False,
+        deny_yanked: bool = False,
         registry_tokens: dict[str, str] | None = None,
     ) -> "MocklyServer":
         """Start Mockly using an already-installed binary.
@@ -165,8 +166,9 @@ class MocklyServer:
         entry) written to the generated config. ``lock_file`` is the
         project's ``mockly.lock``: copied next to that config before start
         when it exists, and written back afterwards — only if it changed —
-        when ``update_lock`` is true. ``frozen_lockfile`` and ``offline``
-        pass ``--frozen-lockfile`` / ``--offline``. ``registry_tokens`` maps
+        when ``update_lock`` is true. ``frozen_lockfile``, ``offline`` and
+        ``deny_yanked`` pass ``--frozen-lockfile`` / ``--offline`` /
+        ``--deny-yanked``. ``registry_tokens`` maps
         a registry host to a token, set as ``MOCKLY_REGISTRY_TOKEN_<HOST>``
         in the mockly process's environment only.
 
@@ -187,6 +189,7 @@ class MocklyServer:
             update_lock=update_lock,
             frozen_lockfile=frozen_lockfile,
             offline=offline,
+            deny_yanked=deny_yanked,
             tokens=tokens,
         )
 
@@ -200,6 +203,7 @@ class MocklyServer:
         update_lock: bool = False,
         frozen_lockfile: bool = False,
         offline: bool = False,
+        deny_yanked: bool = False,
         registry_tokens: dict[str, str] | None = None,
         **install_kwargs,
     ) -> "MocklyServer":
@@ -212,6 +216,7 @@ class MocklyServer:
             update_lock=update_lock,
             frozen_lockfile=frozen_lockfile,
             offline=offline,
+            deny_yanked=deny_yanked,
             registry_tokens=registry_tokens,
         )
 
@@ -227,6 +232,7 @@ class MocklyServer:
         update_lock: bool = False,
         frozen_lockfile: bool = False,
         offline: bool = False,
+        deny_yanked: bool = False,
         tokens: dict[str, str] | None = None,
     ) -> "MocklyServer":
         last_error: Exception | None = None
@@ -246,6 +252,8 @@ class MocklyServer:
                 args.append("--frozen-lockfile")
             if offline:
                 args.append("--offline")
+            if deny_yanked:
+                args.append("--deny-yanked")
             try:
                 process = subprocess.Popen(
                     args,

@@ -83,11 +83,14 @@ fn frozen_lockfile_and_offline_flags() {
             packs: vec!["a/b:1.0.0".into()],
             frozen_lockfile: true,
             offline: true,
+            deny_yanked: true,
             ..Default::default()
         })
         .unwrap();
     let a = args(&f.record());
-    assert!(a.contains(&"--frozen-lockfile".to_string()) && a.contains(&"--offline".to_string()));
+    for flag in ["--frozen-lockfile", "--offline", "--deny-yanked"] {
+        assert!(a.contains(&flag.to_string()), "{flag} missing from {a:?}");
+    }
 }
 
 #[test]

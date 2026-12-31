@@ -104,6 +104,14 @@ func WithOffline() Option {
 	}
 }
 
+// WithDenyYanked passes --deny-yanked to `mockly start`: fail instead of
+// warning when a pack version in use was yanked (needs the network).
+func WithDenyYanked() Option {
+	return func(req *testcontainers.GenericContainerRequest) {
+		req.Cmd = appendFlag(req.Cmd, "--deny-yanked")
+	}
+}
+
 // WithRegistryTokens sets a bearer token per registry host ("host[:port]")
 // as the MOCKLY_REGISTRY_TOKEN_<HOST> variable in the container's
 // environment (see [mocklydriver.RegistryTokenEnvVar]). An invalid host

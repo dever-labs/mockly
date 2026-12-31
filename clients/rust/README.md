@@ -92,7 +92,7 @@ Each helper that addresses a mock, scenario or state has an `*_in_pack` twin tak
 server.activate_scenario_in_pack(Some("registry.example.com/acme/payments"), "payments-down")?;
 ```
 
-`PackOptions` declares mock packs for the generated config: `packs` (references as in a `packs:` entry's `ref`), `lock_file` (the project's `mockly.lock`, copied next to that config before start so its pins are used), `update_lock` (write a changed lock back; off by default), `frozen_lockfile` and `offline` (`--frozen-lockfile` / `--offline`) and `registry_tokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only). A pack's mocks are served on the ports the pack declares.
+`PackOptions` declares mock packs for the generated config: `packs` (references as in a `packs:` entry's `ref`), `lock_file` (the project's `mockly.lock`, copied next to that config before start so its pins are used), `update_lock` (write a changed lock back; off by default), `frozen_lockfile`, `offline` and `deny_yanked` (`--frozen-lockfile` / `--offline` / `--deny-yanked`) and `registry_tokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only). A pack's mocks are served on the ports the pack declares.
 
 ```rust
 let server = MocklyServer::create_with_packs(

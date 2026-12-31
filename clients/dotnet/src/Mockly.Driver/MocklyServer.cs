@@ -75,6 +75,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
             psi.ArgumentList.Add(apiPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (opts.FrozenLockfile) psi.ArgumentList.Add("--frozen-lockfile");
             if (opts.Offline) psi.ArgumentList.Add("--offline");
+            if (opts.DenyYanked) psi.ArgumentList.Add("--deny-yanked");
             foreach (var (name, token) in tokens) psi.Environment[name] = token;
 
             var process = new System.Diagnostics.Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -500,6 +501,12 @@ public record MocklyServerOptions(
 
     /// <summary>Pass <c>--offline</c>: packs come from the lock and the local cache only.</summary>
     public bool Offline { get; init; }
+
+    /// <summary>
+    /// Pass <c>--deny-yanked</c>: fail instead of warning when a pack version in use was yanked
+    /// (needs the network, so not with <see cref="Offline"/>).
+    /// </summary>
+    public bool DenyYanked { get; init; }
 
     /// <summary>
     /// Registry host (<c>host[:port]</c>) to bearer token, set as

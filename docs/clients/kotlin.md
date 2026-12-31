@@ -78,6 +78,7 @@ val server = mocklyServer {
     updateLock = false                                    // true: write a changed lock back
     frozenLockfile = true                                 // --frozen-lockfile
     offline = false                                       // --offline
+    denyYanked = false                                    // --deny-yanked
     registryToken("registry.example.com", System.getenv("REGISTRY_TOKEN"))
 }
 ```

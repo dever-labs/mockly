@@ -101,7 +101,7 @@ The Testcontainers module (`testcontainersmockly.InPack`) takes the same option 
 
 ### Starting with mock packs
 
-`Options.Packs` declares mock packs (the `ref` of a `packs:` entry) for the generated config. `LockFile` is the project's `mockly.lock`, copied next to that config before start so its pins are used; set `UpdateLock` to write a changed lock back (off by default). `FrozenLockfile` and `Offline` pass `--frozen-lockfile` / `--offline`, and `RegistryTokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokenEnvVar(host)` returns the name):
+`Options.Packs` declares mock packs (the `ref` of a `packs:` entry) for the generated config. `LockFile` is the project's `mockly.lock`, copied next to that config before start so its pins are used; set `UpdateLock` to write a changed lock back (off by default). `FrozenLockfile`, `Offline` and `DenyYanked` pass `--frozen-lockfile` / `--offline` / `--deny-yanked`, and `RegistryTokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokenEnvVar(host)` returns the name):
 
 ```go
 server, err := mocklydriver.Create(mocklydriver.Options{
@@ -112,7 +112,7 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 })
 ```
 
-A pack's mocks are served on the ports the pack declares. The Testcontainers module has `WithPacks`, `WithLockFile`, `WithFrozenLockfile`, `WithOffline`, `WithRegistryTokens`, `WithCacheDir` and `WithExposedPorts`. See [Using packs](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md).
+A pack's mocks are served on the ports the pack declares. The Testcontainers module has `WithPacks`, `WithLockFile`, `WithFrozenLockfile`, `WithOffline`, `WithDenyYanked`, `WithRegistryTokens`, `WithCacheDir` and `WithExposedPorts`. See [Using packs](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md).
 
 ### `Server` fields
 
@@ -159,6 +159,7 @@ type Options struct {
     UpdateLock     bool              // write a changed lock back to LockFile
     FrozenLockfile bool              // --frozen-lockfile
     Offline        bool              // --offline
+    DenyYanked     bool              // --deny-yanked
     RegistryTokens map[string]string // host → token (MOCKLY_REGISTRY_TOKEN_<HOST>)
 }
 

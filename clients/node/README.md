@@ -175,7 +175,7 @@ await server.setState({ balance: '0' }, { pack })
 
 #### Starting with packs
 
-`packs` (references as in a `packs:` entry's `ref`) are written to the generated config. `lockFile` is the project's `mockly.lock`, copied next to that config before start so its pins are used; `updateLock: true` writes a changed lock back (off by default). `frozenLockfile` and `offline` pass `--frozen-lockfile` / `--offline`, and `registryTokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only:
+`packs` (references as in a `packs:` entry's `ref`) are written to the generated config. `lockFile` is the project's `mockly.lock`, copied next to that config before start so its pins are used; `updateLock: true` writes a changed lock back (off by default). `frozenLockfile`, `offline` and `denyYanked` pass `--frozen-lockfile` / `--offline` / `--deny-yanked`, and `registryTokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only:
 
 ```ts
 const server = await MocklyServer.create({

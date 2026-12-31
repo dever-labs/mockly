@@ -74,6 +74,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     private Path lockFile;
     private boolean frozenLockfile;
     private boolean offline;
+    private boolean denyYanked;
 
     public MocklyContainer() {
         this(DEFAULT_IMAGE);
@@ -137,6 +138,12 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         return this;
     }
 
+    /** Passes {@code --deny-yanked} to {@code mockly start}. @return this container */
+    public MocklyContainer withDenyYanked() {
+        this.denyYanked = true;
+        return this;
+    }
+
     /**
      * Sets a registry's bearer token as {@code MOCKLY_REGISTRY_TOKEN_<HOST>} in the
      * container's environment (see {@link RegistryTokens#envVarName(String)}).
@@ -193,6 +200,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         List<String> cmd = new ArrayList<>(List.of("start", "-c", DEFAULT_CONFIG_PATH));
         if (frozenLockfile) cmd.add("--frozen-lockfile");
         if (offline) cmd.add("--offline");
+        if (denyYanked) cmd.add("--deny-yanked");
         return cmd;
     }
 

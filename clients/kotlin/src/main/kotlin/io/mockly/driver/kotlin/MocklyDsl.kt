@@ -44,6 +44,9 @@ class MocklyConfigDsl internal constructor() {
     /** Pass `--offline`: packs come from the lock and the local cache only. */
     var offline: Boolean = false
 
+    /** Pass `--deny-yanked`: fail instead of warning when a pack version in use was yanked. */
+    var denyYanked: Boolean = false
+
     private val extraArgs = mutableListOf<String>()
     private val scenarios = mutableListOf<Scenario>()
     private val packs = mutableListOf<String>()
@@ -92,6 +95,7 @@ class MocklyConfigDsl internal constructor() {
         builder.updateLock(updateLock)
         builder.frozenLockfile(frozenLockfile)
         builder.offline(offline)
+        builder.denyYanked(denyYanked)
         builder.registryTokens(registryTokens)
         return builder.build()
     }

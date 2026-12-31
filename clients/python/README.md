@@ -100,12 +100,12 @@ server.clear_fault()
 Downloads the binary (if not already present) and starts the server.
 `install_kwargs` are forwarded to `install()` — see below.
 
-### `MocklyServer.create(scenarios=None, *, packs=None, lock_file=None, update_lock=False, frozen_lockfile=False, offline=False, registry_tokens=None) -> MocklyServer`
+### `MocklyServer.create(scenarios=None, *, packs=None, lock_file=None, update_lock=False, frozen_lockfile=False, offline=False, deny_yanked=False, registry_tokens=None) -> MocklyServer`
 
 Starts the server using an already-installed binary.
 Raises `RuntimeError` if no binary is found.
 
-`packs` (references as in a `packs:` entry's `ref`) are written to the generated config. `lock_file` is the project's `mockly.lock`, copied next to that config before start so its pins are used; `update_lock=True` writes a changed lock back (off by default). `frozen_lockfile` and `offline` pass `--frozen-lockfile` / `--offline`, and `registry_tokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. A pack's mocks are served on the ports the pack declares. `ensure()` takes the same keywords.
+`packs` (references as in a `packs:` entry's `ref`) are written to the generated config. `lock_file` is the project's `mockly.lock`, copied next to that config before start so its pins are used; `update_lock=True` writes a changed lock back (off by default). `frozen_lockfile`, `offline` and `deny_yanked` pass `--frozen-lockfile` / `--offline` / `--deny-yanked`, and `registry_tokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. A pack's mocks are served on the ports the pack declares. `ensure()` takes the same keywords.
 
 ```python
 server = MocklyServer.create(

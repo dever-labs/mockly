@@ -153,6 +153,11 @@ export interface MocklyServerOptions {
   /** Pass `--offline`: packs come from the lock and the local cache only. */
   offline?: boolean
   /**
+   * Pass `--deny-yanked`: fail instead of warning when a pack version in use
+   * was yanked (needs the network; not with `offline`).
+   */
+  denyYanked?: boolean
+  /**
    * Registry host (`host[:port]`) → bearer token, set as
    * `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only.
    */

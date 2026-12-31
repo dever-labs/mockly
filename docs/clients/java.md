@@ -93,6 +93,7 @@ MocklyServer server = MocklyServer.create(MocklyConfig.builder()
 | `updateLock(boolean)` | After a successful start, write the lock Mockly ended up with back to the lock file if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozenLockfile(boolean)` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `offline(boolean)` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `denyYanked(boolean)` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network, so not with offline. |
 | `registryToken(host, token)` / `registryTokens(map)` | Set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokens.envVarName(host)` gives the name). |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
@@ -413,7 +414,7 @@ class PaymentServiceTest {
 - `new MocklyContainer()` / `withInlineConfig(yaml)`
 - Mock packs: `withPacks(refs...)` (appended to the config as `packs:`),
   `withLockFile(path)` (copied to `/config/mockly.lock`), `withFrozenLockfile()`,
-  `withOffline()`, `withRegistryToken(host, token)` (container environment),
+  `withOffline()`, `withDenyYanked()`, `withRegistryToken(host, token)` (container environment),
   `withCacheDir(path)` (bind-mounted as `MOCKLY_CACHE_DIR`; writable by UID
   65532 for downloads and `--frozen-lockfile`); expose the ports a pack's own
   servers listen on with `addExposedPort(port)`

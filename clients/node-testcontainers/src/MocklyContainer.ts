@@ -57,6 +57,7 @@ export class MocklyContainerBuilder {
     const cmd = ['start', '-c', CONTAINER_CONFIG_PATH]
     if (opts.frozenLockfile) cmd.push('--frozen-lockfile')
     if (opts.offline) cmd.push('--offline')
+    if (opts.denyYanked) cmd.push('--deny-yanked')
 
     let container = new GenericContainer(this.image)
       .withExposedPorts(HTTP_PORT, API_PORT, ...(opts.exposedPorts ?? []))

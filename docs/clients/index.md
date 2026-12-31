@@ -45,7 +45,7 @@ Every driver and Testcontainers module can start Mockly with
 | `packs` | Pack references (the `ref` of a `packs:` entry), written to the generated config. | Appended to the config — the default one or an inline one — as a top-level `packs:` block. |
 | `lockFile` | The project's `mockly.lock`, copied next to the generated config before start so its pins are used. | Copied to `/config/mockly.lock`. |
 | `updateLock` | Write the lock Mockly ended up with back to `lockFile`, only if it changed. **Off by default**: a test run never rewrites a committed lock on its own. | — |
-| `frozenLockfile`, `offline` | `mockly start --frozen-lockfile` / `--offline`. | The same flags on the container's command. |
+| `frozenLockfile`, `offline`, `denyYanked` | `mockly start --frozen-lockfile` / `--offline` / `--deny-yanked`. | The same flags on the container's command. |
 | `registryTokens` | Registry host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. Each client exports the name encoding (`registryTokenEnvVar` and friends). | Set in the container's environment. |
 | `cacheDir` | — (the usual `MOCKLY_CACHE_DIR` / user cache, shared with the CLI) | A host directory bind-mounted as the pack cache (`MOCKLY_CACHE_DIR=/cache`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 | exposed ports | — | Expose the ports a pack's own servers listen on. |

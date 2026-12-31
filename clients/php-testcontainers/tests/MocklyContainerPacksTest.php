@@ -49,8 +49,8 @@ final class MocklyContainerPacksTest extends TestCase
 
     public function testFlagsAreAddedOnce(): void
     {
-        $c = (new MocklyContainer())->withFrozenLockfile()->withOffline()->withOffline();
-        self::assertSame(['start', '-c', '/config/mockly.yaml', '--frozen-lockfile', '--offline'], $c->startCommand());
+        $c = (new MocklyContainer())->withFrozenLockfile()->withOffline()->withOffline()->withDenyYanked();
+        self::assertSame(['start', '-c', '/config/mockly.yaml', '--frozen-lockfile', '--offline', '--deny-yanked'], $c->startCommand());
     }
 
     public function testTokensCacheDirAndPortsReachTheContainerRequest(): void

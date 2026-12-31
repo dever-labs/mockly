@@ -72,6 +72,8 @@ class MocklyContainer(DockerContainer):
             command += " --frozen-lockfile"
         if opts.offline:
             command += " --offline"
+        if opts.deny_yanked:
+            command += " --deny-yanked"
         for name, token in registry_token_env(opts.registry_tokens).items():
             self.with_env(name, token)
         if opts.cache_dir:

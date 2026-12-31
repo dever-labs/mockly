@@ -54,10 +54,11 @@ public sealed class MocklyBuilderPacksTests
         var configuration = GetConfiguration(new MocklyBuilder()
             .WithFrozenLockfile()
             .WithOffline()
+            .WithDenyYanked()
             .WithRegistryToken("localhost:5055", "tok")
             .WithCacheDir("/host/cache"));
 
-        Assert.Equal(new[] { "start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline" }, configuration.Command);
+        Assert.Equal(new[] { "start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline", "--deny-yanked" }, configuration.Command);
         Assert.Equal("tok", configuration.Environments["MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055"]);
         Assert.Equal(MocklyBuilder.ContainerCacheDir, configuration.Environments["MOCKLY_CACHE_DIR"]);
         Assert.Contains(configuration.Mounts, m => m.Source == "/host/cache" && m.Target == MocklyBuilder.ContainerCacheDir);

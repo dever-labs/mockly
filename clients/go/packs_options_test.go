@@ -101,7 +101,7 @@ func TestPacksAreWrittenToTheConfig(t *testing.T) {
 		}
 	}
 	for _, a := range rec.Args {
-		if a == "--frozen-lockfile" || a == "--offline" {
+		if a == "--frozen-lockfile" || a == "--offline" || a == "--deny-yanked" {
 			t.Errorf("unexpected flag %s in %v", a, rec.Args)
 		}
 	}
@@ -115,10 +115,10 @@ func TestNoPacksNoPacksBlock(t *testing.T) {
 }
 
 func TestFrozenLockfileAndOfflineFlags(t *testing.T) {
-	_, rec := startFake(t, Options{Packs: []string{"a/b:1.0.0"}, FrozenLockfile: true, Offline: true}, "")
+	_, rec := startFake(t, Options{Packs: []string{"a/b:1.0.0"}, FrozenLockfile: true, Offline: true, DenyYanked: true}, "")
 	got := strings.Join(rec.Args, " ")
-	if !strings.Contains(got, "--frozen-lockfile") || !strings.Contains(got, "--offline") {
-		t.Errorf("args = %v, want --frozen-lockfile and --offline", rec.Args)
+	if !strings.Contains(got, "--frozen-lockfile") || !strings.Contains(got, "--offline") || !strings.Contains(got, "--deny-yanked") {
+		t.Errorf("args = %v, want --frozen-lockfile, --offline and --deny-yanked", rec.Args)
 	}
 }
 

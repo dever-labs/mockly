@@ -51,6 +51,7 @@ public sealed class MocklyPacksTests : IDisposable
         Assert.Contains("packs:\n  - ref: \"localhost:5000/acme/pay:^1.0.0\"\n  - ref: \"team/o\\\"neil\"\n", rec.config);
         Assert.DoesNotContain("--frozen-lockfile", rec.args);
         Assert.DoesNotContain("--offline", rec.args);
+        Assert.DoesNotContain("--deny-yanked", rec.args);
     }
 
     [Fact]
@@ -65,9 +66,10 @@ public sealed class MocklyPacksTests : IDisposable
     public async Task FrozenLockfileAndOffline_AreFlags()
     {
         if (Skip) return;
-        var rec = await StartAsync(new MocklyServerOptions { Packs = ["a/b:1.0.0"], FrozenLockfile = true, Offline = true });
+        var rec = await StartAsync(new MocklyServerOptions { Packs = ["a/b:1.0.0"], FrozenLockfile = true, Offline = true, DenyYanked = true });
         Assert.Contains("--frozen-lockfile", rec.args);
         Assert.Contains("--offline", rec.args);
+        Assert.Contains("--deny-yanked", rec.args);
     }
 
     [Fact]

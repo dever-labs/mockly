@@ -53,7 +53,7 @@ Use `mockly-driver` when you want to run the native Mockly binary directly from 
 | `withScenarios(?array $scenarios): self` | Render the config with the given pre-configured scenarios. |
 | `withPacks(string ...$refs): self` | Append mock packs to the config's top-level `packs:` block (default, inline or scenario config). |
 | `withLockFile(string $path): self` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
-| `withFrozenLockfile(): self` / `withOffline(): self` | Pass `--frozen-lockfile` / `--offline` to `mockly start`. |
+| `withFrozenLockfile(): self` / `withOffline(): self` / `withDenyYanked(): self` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `withRegistryToken(string $host, string $token): self` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
 | `withCacheDir(string $path): self` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 | `withExposedPort(int $port): self` / `getMappedPort(int $port): int` | Expose a port a pack's own server listens on, and read its host port once started. |

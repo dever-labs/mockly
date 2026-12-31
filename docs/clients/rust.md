@@ -111,6 +111,7 @@ let server = MocklyServer::create_with_packs(
 | `update_lock` | After a successful start, write the lock Mockly ended up with back to `lock_file` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozen_lockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `offline` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `deny_yanked` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network, so not with offline. |
 | `registry_tokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`registry_token_env_var(host)` gives the name). `PackOptions`'s `Debug` never prints them. |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
@@ -398,7 +399,7 @@ fn returns_user_from_container() -> Result<(), Box<dyn std::error::Error>> {
 - `MocklyImage::with_inline_config(yaml)`
 - Mock packs: `with_pack(ref)` (appended to the config as `packs:`),
   `with_lock_file(path)` (copied to `/config/mockly.lock`),
-  `with_frozen_lockfile()`, `with_offline()`, `with_registry_token(host, token)?`
+  `with_frozen_lockfile()`, `with_offline()`, `with_deny_yanked()`, `with_registry_token(host, token)?`
   (container environment), `with_cache_dir(path)` (bind-mounted as
   `MOCKLY_CACHE_DIR`; writable by UID 65532 for downloads and
   `--frozen-lockfile`) and `with_exposed_port(port)` for ports a pack's own

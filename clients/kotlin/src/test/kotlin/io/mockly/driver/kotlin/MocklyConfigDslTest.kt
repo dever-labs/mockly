@@ -57,6 +57,7 @@ class MocklyConfigDslTest {
             updateLock = true
             frozenLockfile = true
             offline = true
+            denyYanked = true
             registryToken("registry.example.com", "tok")
         }
 
@@ -65,6 +66,7 @@ class MocklyConfigDslTest {
         assertTrue(config.isUpdateLock)
         assertTrue(config.isFrozenLockfile)
         assertTrue(config.isOffline)
+        assertTrue(config.isDenyYanked)
         assertEquals(mapOf("registry.example.com" to "tok"), config.registryTokens)
     }
 

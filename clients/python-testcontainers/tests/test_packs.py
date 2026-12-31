@@ -42,13 +42,14 @@ def test_flags_lock_tokens_cache_and_ports(tmp_path):
         lock_file=str(lock),
         frozen_lockfile=True,
         offline=True,
+        deny_yanked=True,
         registry_tokens={"localhost:5055": "tok"},
         cache_dir=str(tmp_path / "cache"),
         exposed_ports=[8080],
     ))
     try:
         config = configured(c)
-        assert c._command == f"start -c {CONTAINER_CONFIG_PATH} --frozen-lockfile --offline"
+        assert c._command == f"start -c {CONTAINER_CONFIG_PATH} --frozen-lockfile --offline --deny-yanked"
         assert c.env["MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055"] == "tok"
         assert c.env["MOCKLY_CACHE_DIR"] == CONTAINER_CACHE_DIR
         assert c.volumes[str(tmp_path / "cache")] == {"bind": CONTAINER_CACHE_DIR, "mode": "rw"}

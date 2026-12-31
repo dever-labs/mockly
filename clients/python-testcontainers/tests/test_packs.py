@@ -42,14 +42,13 @@ def test_flags_lock_tokens_cache_and_ports(tmp_path):
         lock_file=str(lock),
         frozen_lockfile=True,
         offline=True,
-        deny_yanked=True,
         registry_tokens={"localhost:5055": "tok"},
         cache_dir=str(tmp_path / "cache"),
         exposed_ports=[8080],
     ))
     try:
         config = configured(c)
-        assert c._command == f"start -c {CONTAINER_CONFIG_PATH} --frozen-lockfile --offline --deny-yanked"
+        assert c._command == f"start -c {CONTAINER_CONFIG_PATH} --frozen-lockfile --offline"
         assert c.env["MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055"] == "tok"
         assert c.env["MOCKLY_CACHE_DIR"] == CONTAINER_CACHE_DIR
         assert c.volumes[str(tmp_path / "cache")] == {"bind": CONTAINER_CACHE_DIR, "mode": "rw"}
@@ -58,6 +57,30 @@ def test_flags_lock_tokens_cache_and_ports(tmp_path):
         assert "tok" not in config and "tok" not in c._command
     finally:
         c._cleanup_config_file()
+
+
+def test_deny_yanked_flag():
+    c = MocklyContainer().with_options(MocklyServerOptions(deny_yanked=True))
+    try:
+        configured(c)
+        assert c._command == f"start -c {CONTAINER_CONFIG_PATH} --deny-yanked"
+    finally:
+        c._cleanup_config_file()
+
+
+def test_deny_yanked_with_offline_is_rejected():
+    with pytest.raises(ValueError, match="can't be combined with offline"):
+        MocklyContainer().with_options(MocklyServerOptions(offline=True, deny_yanked=True))
+    opts = MocklyServerOptions(offline=True)
+    c = MocklyContainer().with_options(opts)
+    opts.deny_yanked = True  # set after with_options: still caught at start
+    with pytest.raises(ValueError, match="can't be combined with offline"):
+        c._configure()
+
+
+def test_options_repr_hides_registry_tokens():
+    text = repr(MocklyServerOptions(packs=["a/b:1.0.0"], registry_tokens={"localhost:5055": "s3cr3t"}))
+    assert "a/b:1.0.0" in text and "s3cr3t" not in text and "registry_tokens" not in text
 
 
 def test_missing_lock_file_is_skipped(tmp_path):

@@ -40,6 +40,14 @@ protocols:
 """
 
 
+def _check_pack_flags(opts: MocklyServerOptions) -> None:
+    if opts.offline and opts.deny_yanked:
+        raise ValueError(
+            "deny_yanked can't be combined with offline: "
+            "--deny-yanked reads each pack's yank state from the registry"
+        )
+
+
 class MocklyContainer(DockerContainer):
     def __init__(self, image: str = DEFAULT_IMAGE) -> None:
         super().__init__(image)
@@ -60,6 +68,7 @@ class MocklyContainer(DockerContainer):
         keeps the pack options (packs are appended to the inline config).
         """
         registry_token_env(options.registry_tokens)  # fail fast on an invalid host
+        _check_pack_flags(options)
         self._config_yaml = _render_config(HTTP_PORT, API_PORT, options.scenarios)
         self._options = options
         return self
@@ -67,6 +76,7 @@ class MocklyContainer(DockerContainer):
     def _configure(self) -> None:
         self._cleanup_config_file()
         opts = self._options
+        _check_pack_flags(opts)
         command = f"start -c {CONTAINER_CONFIG_PATH}"
         if opts.frozen_lockfile:
             command += " --frozen-lockfile"

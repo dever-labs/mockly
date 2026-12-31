@@ -25,6 +25,9 @@ class PackEntryTest {
             "a.io/my.ns/my-name_v2, a.io/my.ns/my-name_v2",
             "[::1]:5000/ns/name:1.0.0, [::1]:5000/ns/name",
             "'  acme/api:^1.0.0  ', mockly-packs.dever.dk/acme/api",
+            "[::1]/ns/n, [::1]/ns/n",
+            "a/b#frag, mockly-packs.dever.dk/a/b",
+            "A.Example.COM/ns/name:1.0.0, A.Example.COM/ns/name",
     })
     void packId(String ref, String want) {
         assertEquals(want, PackEntry.packId(ref, PackEntry.DEFAULT_REGISTRY_HOST));
@@ -32,7 +35,7 @@ class PackEntryTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"", "   ", "just-a-name", "a.io/too/many/segments", "a.io/ns/name:",
-            "a.io/UPPER/name", "a.io/ns/Name", "a.io/ns/-bad", "a.io/ns/bad-"})
+            "a.io/UPPER/name", "a.io/ns/Name", "a.io/ns/-bad", "a.io/ns/bad-", "acme/api\n:1.0.0"})
     void packIdRejects(String ref) {
         assertThrows(IllegalArgumentException.class, () -> PackEntry.packId(ref, PackEntry.DEFAULT_REGISTRY_HOST));
     }
@@ -57,6 +60,7 @@ class PackEntryTest {
                 {PackEntry.of("a/b").withPathPrefix("/a//b"), "path_prefix"},
                 {PackEntry.of("a/b").withPathPrefix("/a/.."), "path_prefix"},
                 {PackEntry.of("a/b").withPathPrefix("/{id}"), "path_prefix"},
+                {PackEntry.of("a/b").withPathPrefix("/orders\n"), "path_prefix"},
                 {PackEntry.of("a/b").withAllow("webhook"), "unknown capability \"webhook\""},
                 {PackEntry.of("a/b").withAllow(PackEntry.LOCAL_NETWORK), "needs"},
         }) {
@@ -73,6 +77,7 @@ class PackEntryTest {
         PackEntry e = base.withPortOffset(65534).withPathPrefix("/api/v2.1~x_y-z")
                 .withAllow(PackEntry.SNMP_TRAPS, PackEntry.LOCAL_NETWORK, PackEntry.GLOBAL_FAULTS);
         e.validate();
+        PackEntry.of("a/b").withAllow(PackEntry.WEBHOOKS, PackEntry.WEBHOOKS).validate(); // duplicates are fine, as in mockly
         assertEquals(0, base.getPortOffset());
         assertEquals(List.of("snmp-traps", "local-network", "global-faults"), e.getAllow());
         assertEquals(e, PackEntry.of("a/b").withPortOffset(65534).withPathPrefix("/api/v2.1~x_y-z")

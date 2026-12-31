@@ -115,10 +115,13 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
      *
      * @param refs pack references
      * @return this container
+     * @throws IllegalArgumentException for an empty reference
      */
     public MocklyContainer withPacks(String... refs) {
         for (String ref : refs) {
-            packs.add(PackEntry.of(ref));
+            PackEntry entry = PackEntry.of(ref);
+            entry.validate();
+            packs.add(entry);
         }
         return this;
     }

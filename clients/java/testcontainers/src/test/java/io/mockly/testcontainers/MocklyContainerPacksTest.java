@@ -45,12 +45,14 @@ class MocklyContainerPacksTest {
                 () -> c.withPackEntries(io.mockly.driver.PackEntry.of("a/b").withPathPrefix("/x/")));
         assertThrows(IllegalArgumentException.class,
                 () -> c.withPackEntries(io.mockly.driver.PackEntry.of("a/b").withAllow("local-network")));
+        assertThrows(IllegalArgumentException.class, () -> c.withPacks(" "));
     }
 
     @Test
     void packIdUsesTheBuiltInDefaultHost() {
         assertEquals("mockly-packs.dever.dk/acme/api", MocklyContainer.packId("acme/api:^1.0.0"));
         assertEquals("registry.example.com/acme/api", MocklyContainer.packId("registry.example.com/acme/api:1.2.0"));
+        assertEquals("[::1]/ns/n", MocklyContainer.packId("[::1]/ns/n"));
     }
 
     @Test

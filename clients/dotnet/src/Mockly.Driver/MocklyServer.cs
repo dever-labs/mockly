@@ -61,6 +61,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
             throw new ArgumentException("UpdateLock needs a LockFile to write the lock back to", nameof(opts));
         if (opts.LockFile != null && !opts.UpdateLock && !File.Exists(opts.LockFile))
             throw new FileNotFoundException($"lockFile {opts.LockFile} does not exist", opts.LockFile);
+        foreach (var entry in opts.AllPackEntries()) entry.Validate();
         RegistryTokens.ToEnv(opts.RegistryTokens); // fail fast on an invalid host
     }
 
@@ -79,7 +80,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
             string configPath;
             try
             {
-                configPath = WriteConfigIn(configDir, apiPort, httpPort, opts.Scenarios, opts.Packs);
+                configPath = WriteConfigIn(configDir, apiPort, httpPort, opts.Scenarios, opts.AllPackEntries());
                 if (opts.LockFile != null && File.Exists(opts.LockFile))
                     File.Copy(opts.LockFile, lockPath);
             }
@@ -443,11 +444,8 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
     private static string WriteConfig(int apiPort, int httpPort, IReadOnlyList<Scenario>? scenarios)
         => WriteConfigIn(Directory.CreateTempSubdirectory("mockly-").FullName, apiPort, httpPort, scenarios, null);
 
-    private static string YamlStr(string s)
-        => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n") + "\"";
-
     private static string WriteConfigIn(string dir, int apiPort, int httpPort, IReadOnlyList<Scenario>? scenarios,
-        IReadOnlyList<string>? packs)
+        IReadOnlyList<PackEntry>? packs)
     {
         var scenariosYaml = new StringBuilder();
         if (scenarios != null && scenarios.Count > 0)
@@ -493,7 +491,7 @@ protocols:
         if (packs is { Count: > 0 })
         {
             var packsYaml = new StringBuilder("packs:\n");
-            foreach (var reference in packs) packsYaml.Append("  - ref: ").Append(YamlStr(reference)).Append('\n');
+            foreach (var entry in packs) packsYaml.Append(entry.ToYaml());
             yaml += packsYaml;
         }
 
@@ -535,6 +533,18 @@ public record MocklyServerOptions(
     /// (<c>[host/]namespace/name[:tag]</c>). A pack's mocks are served on the ports the pack declares.
     /// </summary>
     public IReadOnlyList<string>? Packs { get; init; }
+
+    /// <summary>
+    /// Mock packs with remaps or capabilities — <see cref="PackEntry.PortOffset"/>,
+    /// <see cref="PackEntry.PathPrefix"/>, <see cref="PackEntry.Allow"/> — written after <see cref="Packs"/>
+    /// and checked with mockly's own rules (<see cref="PackEntry.Validate"/>) before anything starts.
+    /// A pack's mocks are served on the ports the pack declares, plus its port offset.
+    /// </summary>
+    public IReadOnlyList<PackEntry>? PackEntries { get; init; }
+
+    /// <summary><see cref="Packs"/> followed by <see cref="PackEntries"/>, in the order they are written.</summary>
+    internal IReadOnlyList<PackEntry> AllPackEntries()
+        => (Packs ?? []).Select(r => new PackEntry(r)).Concat(PackEntries ?? []).ToArray();
 
     /// <summary>
     /// The project's <c>mockly.lock</c>: copied next to the generated config before start, so the

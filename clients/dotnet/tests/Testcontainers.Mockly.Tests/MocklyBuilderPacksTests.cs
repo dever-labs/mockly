@@ -21,7 +21,40 @@ public sealed class MocklyBuilderPacksTests
 
         Assert.Equal(new[] { "localhost:5000/acme/pay:^1.0.0", "team/orders" }, configuration.Packs);
         Assert.Equal("protocols: {}\npacks:\n  - ref: \"localhost:5000/acme/pay:^1.0.0\"\n  - ref: \"team/orders\"\n",
-            MocklyBuilder.AppendPacks(configuration.InlineConfig!, configuration.Packs!));
+            MocklyBuilder.AppendPacks(configuration.InlineConfig!, configuration.PackEntries!));
+    }
+
+    [Fact]
+    public void WithPackEntries_KeepOrderAndWriteRemapsAndAllow()
+    {
+        var builder = new MocklyBuilder().WithInlineConfig("protocols: {}")
+            .WithPacks("a/plain:1.0.0")
+            .WithPackEntries(new PackEntry("team/o'neil:1.0.0") { PortOffset = 100, PathPrefix = "/hooks", Allow = ["webhooks", "local-network"] })
+            .WithOptions(new MocklyServerOptions { PackEntries = [new PackEntry("z/last") { PortOffset = 1 }] })
+            .WithInlineConfig("protocols: {}");
+        var configuration = GetConfiguration(builder);
+
+        Assert.Equal(new[] { "a/plain:1.0.0", "team/o'neil:1.0.0", "z/last" }, configuration.Packs);
+        Assert.Equal("protocols: {}\npacks:\n  - ref: \"a/plain:1.0.0\"\n  - ref: \"team/o'neil:1.0.0\"\n"
+            + "    path_prefix: \"/hooks\"\n    port_offset: 100\n    allow: [\"webhooks\", \"local-network\"]\n"
+            + "  - ref: \"z/last\"\n    port_offset: 1\n",
+            MocklyBuilder.AppendPacks(configuration.InlineConfig!, configuration.PackEntries!));
+    }
+
+    [Fact]
+    public void WithPackEntries_RejectsAnEntryMocklyWouldRefuse()
+    {
+        Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPackEntries(new PackEntry("a/b") { PortOffset = 65535 }));
+        Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPackEntries(new PackEntry("a/b") { PathPrefix = "/x/" }));
+        Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPackEntries(new PackEntry("a/b") { Allow = ["local-network"] }));
+    }
+
+    [Fact]
+    public void PackId_UsesTheBuiltInDefaultHost()
+    {
+        Assert.Equal("mockly-packs.dever.dk/acme/api", MocklyBuilder.PackId("acme/api:^1.0.0"));
+        Assert.Equal("registry.example.com/acme/api", MocklyBuilder.PackId("registry.example.com/acme/api:1.2.0"));
+        Assert.Equal("packs.acme.internal/acme/api", MocklyBuilder.PackId("acme/api", "packs.acme.internal"));
     }
 
     [Fact]

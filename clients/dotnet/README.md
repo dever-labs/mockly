@@ -122,6 +122,18 @@ await using var server = await MocklyServer.CreateAsync(new MocklyServerOptions
 });
 ```
 
+`PackEntries` takes packs with remaps and capabilities — `new PackEntry(ref) { PortOffset, PathPrefix, Allow }` (`PackCapabilities.Webhooks`, `SnmpTraps`, `LocalNetwork`, `GlobalFaults`) — written after `Packs` and checked with mockly's own rules before anything starts (`ArgumentException`). `PackEntry.PackId(ref)` turns a reference into the `host/namespace/name` the `pack` overloads take (a host-less ref resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`):
+
+```csharp
+const string PackRef = "registry.example.com/acme/hooks:^1.0.0";
+await using var server = await MocklyServer.CreateAsync(new MocklyServerOptions
+{
+    PackEntries = [new PackEntry(PackRef) { PortOffset = 100, PathPrefix = "/hooks", Allow = [PackCapabilities.Webhooks] }],
+});
+// The pack's port 8080 is served on 8180, its mocks under /hooks.
+var calls = await server.GetCallsAsync("hook", PackEntry.PackId(PackRef)); // "registry.example.com/acme/hooks"
+```
+
 ## API Reference
 
 | Method | Description |

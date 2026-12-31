@@ -5,11 +5,12 @@ public sealed class MocklyConfiguration : ContainerConfiguration
 {
     /// <summary>Initialises a new configuration with an optional inline YAML override.</summary>
     public MocklyConfiguration(string? inlineConfig = null, MocklyServerOptions? options = null,
-        IReadOnlyList<string>? packs = null)
+        IReadOnlyList<string>? packs = null, IReadOnlyList<PackEntry>? packEntries = null)
     {
         InlineConfig = inlineConfig;
         Options = options;
-        Packs = packs;
+        if (packs is not null || packEntries is not null)
+            PackEntries = (packs ?? []).Select(r => new PackEntry(r)).Concat(packEntries ?? []).ToArray();
     }
 
     /// <inheritdoc />
@@ -36,7 +37,7 @@ public sealed class MocklyConfiguration : ContainerConfiguration
     {
         InlineConfig = BuildConfiguration.Combine(oldValue.InlineConfig, newValue.InlineConfig);
         Options = BuildConfiguration.Combine(oldValue.Options, newValue.Options);
-        Packs = (oldValue.Packs, newValue.Packs) switch
+        PackEntries = (oldValue.PackEntries, newValue.PackEntries) switch
         {
             (null, var n) => n,
             (var o, null) => o,
@@ -45,10 +46,17 @@ public sealed class MocklyConfiguration : ContainerConfiguration
     }
 
     /// <summary>
-    /// Mock pack references added with <see cref="MocklyBuilder.WithPacks"/> (or the options'
-    /// <c>Packs</c>), appended to the config as a top-level <c>packs:</c> block.
+    /// The references of the mock packs added with <see cref="MocklyBuilder.WithPacks"/> and
+    /// <see cref="MocklyBuilder.WithPackEntries"/> (or the options' <c>Packs</c> and <c>PackEntries</c>).
     /// </summary>
-    public IReadOnlyList<string>? Packs { get; }
+    public IReadOnlyList<string>? Packs => PackEntries?.Select(p => p.Ref).ToArray();
+
+    /// <summary>
+    /// The mock packs added with <see cref="MocklyBuilder.WithPacks"/> and
+    /// <see cref="MocklyBuilder.WithPackEntries"/>, in that order, appended to the config as a
+    /// top-level <c>packs:</c> block.
+    /// </summary>
+    public IReadOnlyList<PackEntry>? PackEntries { get; }
 
     /// <summary>
     /// The raw YAML string set via <see cref="MocklyBuilder.WithInlineConfig"/>,

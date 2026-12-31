@@ -84,6 +84,7 @@ public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, Mock
         var builder = Merge(DockerResourceConfiguration, new MocklyConfiguration(yaml, options))
             .WithResourceMapping(Encoding.UTF8.GetBytes(yaml), ContainerConfigPath);
         if (options.Packs is { Count: > 0 }) builder = builder.WithPacks(options.Packs.ToArray());
+        if (options.PackEntries is { Count: > 0 }) builder = builder.WithPackEntries(options.PackEntries.ToArray());
         if (options.LockFile is not null) builder = builder.WithLockFile(options.LockFile);
         if (options.FrozenLockfile) builder = builder.WithFrozenLockfile();
         if (options.Offline) builder = builder.WithOffline();
@@ -102,6 +103,29 @@ public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, Mock
     /// </summary>
     public MocklyBuilder WithPacks(params string[] references)
         => Merge(DockerResourceConfiguration, new MocklyConfiguration(packs: references));
+
+    /// <summary>
+    /// Declares mock packs with remaps or capabilities (<see cref="PackEntry.PortOffset"/>,
+    /// <see cref="PackEntry.PathPrefix"/>, <see cref="PackEntry.Allow"/>), appended like
+    /// <see cref="WithPacks"/>. A pack's ports move by its port offset, so publish the moved port: a
+    /// pack on 8080 with <c>PortOffset = 100</c> is served on 8180 in the container
+    /// (<c>WithPortBinding(8180, true)</c>, then <c>GetMappedPublicPort(8180)</c>).
+    /// </summary>
+    /// <exception cref="ArgumentException">An entry mockly would refuse (see <see cref="PackEntry.Validate"/>).</exception>
+    public MocklyBuilder WithPackEntries(params PackEntry[] entries)
+    {
+        foreach (var entry in entries) entry.Validate();
+        return Merge(DockerResourceConfiguration, new MocklyConfiguration(packEntries: entries));
+    }
+
+    /// <summary>
+    /// The <c>host/namespace/name</c> id of a pack reference, for the <c>pack</c> argument of the call,
+    /// scenario and state helpers. A reference without a host resolves against
+    /// <see cref="PackEntry.DefaultRegistryHost"/>: the container does not see this process's
+    /// <c>MOCKLY_DEFAULT_REGISTRY_HOST</c> (pass <paramref name="defaultHost"/> if you set it in the container).
+    /// </summary>
+    public static string PackId(string reference, string defaultHost = PackEntry.DefaultRegistryHost)
+        => PackEntry.PackId(reference, defaultHost);
 
     /// <summary>
     /// Copies the project's <c>mockly.lock</c> (a host path) to <see cref="ContainerLockPath"/>, so the
@@ -156,7 +180,7 @@ public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, Mock
             {
                 if (timeout is { } t) wait.WithTimeout(t);
             }));
-        if (DockerResourceConfiguration.Packs is { Count: > 0 } packs)
+        if (DockerResourceConfiguration.PackEntries is { Count: > 0 } packs)
         {
             var yaml = AppendPacks(DockerResourceConfiguration.InlineConfig ?? DefaultConfigYaml, packs);
             builder = builder.WithResourceMapping(Encoding.UTF8.GetBytes(yaml), ContainerConfigPath);
@@ -171,7 +195,7 @@ public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, Mock
         if (command.Contains("--offline") && command.Contains("--deny-yanked"))
             throw new ArgumentException(
                 "WithDenyYanked can't be combined with WithOffline: --deny-yanked reads each pack's yank state from the registry");
-        if (DockerResourceConfiguration.Packs is { Count: > 0 } && DockerResourceConfiguration.InlineConfig is { } yaml
+        if (DockerResourceConfiguration.PackEntries is { Count: > 0 } && DockerResourceConfiguration.InlineConfig is { } yaml
             && TopLevelPacks().IsMatch(yaml))
             throw new ArgumentException(
                 "the inline config already has a top-level packs: block; list every pack there or with WithPacks, not both");
@@ -181,12 +205,12 @@ public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, Mock
     [System.Text.RegularExpressions.GeneratedRegex(@"^packs[ \t]*:", System.Text.RegularExpressions.RegexOptions.Multiline)]
     private static partial System.Text.RegularExpressions.Regex TopLevelPacks();
 
-    internal static string AppendPacks(string yaml, IReadOnlyList<string> packs)
+    internal static string AppendPacks(string yaml, IReadOnlyList<PackEntry> packs)
     {
         var sb = new StringBuilder(yaml);
         if (yaml.Length > 0 && !yaml.EndsWith('\n')) sb.Append('\n');
         sb.Append("packs:\n");
-        foreach (var reference in packs) sb.Append("  - ref: ").Append(YamlStr(reference)).Append('\n');
+        foreach (var entry in packs) sb.Append(entry.ToYaml());
         return sb.ToString();
     }
 

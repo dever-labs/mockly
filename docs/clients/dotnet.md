@@ -92,6 +92,7 @@ await using var server = await MocklyServer.CreateAsync(new MocklyServerOptions
 | Property | Description |
 |---|---|
 | `Packs` | Pack references, written to the generated config's `packs:` list. |
+| `PackEntries` | Packs with [remaps](../packs/using-packs.md#remaps-path_prefix-and-port_offset) and [capabilities](../packs/using-packs.md#capabilities-allow), written after `Packs`: `new PackEntry(ref) { PortOffset = 100, PathPrefix = "/orders", Allow = [PackCapabilities.Webhooks] }` (`PortOffset` 0–65534; `Allow` from `PackCapabilities`). Checked with mockly's own rules (`PackEntry.Validate()`) before anything starts. |
 | `LockFile` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `UpdateLock` is set (the write-back then creates it). |
 | `UpdateLock` | After a successful start, write the lock Mockly ended up with back to `LockFile` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `FrozenLockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
@@ -100,9 +101,34 @@ await using var server = await MocklyServer.CreateAsync(new MocklyServerOptions
 | `StartupTimeout` | How long each start attempt waits for the management API (default 10 seconds; must be positive). |
 | `RegistryTokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokens.EnvVarName(host)` gives the name). |
 
+A pack that needs a port of its own and may fire its webhooks:
+
+```csharp
+const string PackRef = "mockly-registry.acme.internal/orders-team/orders-api:^1.4.0";
+await using var server = await MocklyServer.CreateAsync(new MocklyServerOptions
+{
+    PackEntries =
+    [
+        new PackEntry(PackRef)
+        {
+            PortOffset = 100, // the pack's HTTP port 8080 becomes 8180
+            PathPrefix = "/orders",
+            Allow = [PackCapabilities.Webhooks, PackCapabilities.LocalNetwork],
+        },
+    ],
+});
+var calls = await server.GetCallsAsync("create-order", PackEntry.PackId(PackRef));
+```
+
+`PackEntry.PackId(ref)` returns the `host/namespace/name` id the `pack`
+overloads take, reading the reference as mockly does: a reference without a
+host resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else
+`mockly-packs.dever.dk` (`PackEntry.PackId(ref, defaultHost)` names it
+explicitly).
+
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
 directory), shared with the `mockly` CLI. A pack's mocks are served on the
-ports the pack declares — an HTTP pack on its own port is reachable at
+ports the pack declares, plus its `PortOffset` — an HTTP pack on its own port is reachable at
 `http://127.0.0.1:<that port>`, not at `server.HttpBase`.
 
 ## API reference
@@ -435,13 +461,18 @@ public class PaymentTests
 
 - `MocklyBuilder.WithInlineConfig(yaml)` to replace the container config
 - Mock packs: `WithPacks(refs...)` (appended to the config as `packs:`),
+  `WithPackEntries(entries...)` (`PackEntry` with `PortOffset`, `PathPrefix`
+  and `Allow`), `MocklyBuilder.PackId(ref)` (the id the `pack` overloads take;
+  a host-less ref resolves against `mockly-packs.dever.dk`, since the container
+  does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`),
   `WithLockFile(path)` (copied to `/config/mockly.lock`), `WithFrozenLockfile()`,
   `WithOffline()`, `WithDenyYanked()`, `WithRegistryToken(host, token)` (container environment),
   `WithCacheDir(path)` (bind-mounted as `MOCKLY_CACHE_DIR`; writable by UID
   65532 for downloads and `--frozen-lockfile`). `WithOptions` applies the same
   `MocklyServerOptions` pack properties, with `StartupTimeout` as the readiness wait's timeout; it rejects
   `UpdateLock`, since the lock Mockly writes stays in the container (run `mockly fetch` instead).
-  Publish the ports a pack's own servers listen on with `WithPortBinding(port, true)`
+  Publish the ports a pack's own servers listen on — the pack's port plus its
+  `PortOffset` — with `WithPortBinding(port, true)`
 - `MocklyContainer.GetHttpBaseAddress()` / `GetApiBaseAddress()` for base URLs
 - `AddMockAsync`, `DeleteMockAsync`, `ResetAsync`
 - `ActivateScenarioAsync`, `DeactivateScenarioAsync`

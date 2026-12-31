@@ -53,6 +53,7 @@ import {
   CONTAINER_CONFIG_PATH,
   CONTAINER_LOCK_PATH,
   registryTokenEnvVar,
+  packId,
   DEFAULT_IMAGE,
   HTTP_PORT,
   MocklyContainerBuilder,
@@ -567,6 +568,35 @@ packs:
     const c = await new MocklyContainerBuilder().start()
     expect(c.getHost()).toBe('127.0.0.1')
     expect(c.getMappedPort(9091)).toBe(39091)
+  })
+
+  it('writes pack entries with their remaps and allow list', async () => {
+    await new MocklyContainerBuilder().withInlineConfig('protocols: {}').withOptions({
+      packs: ['a/plain:1.0.0', { ref: "team/o'neil:1.0.0", portOffset: 100, pathPrefix: '/hooks', allow: ['webhooks', 'local-network'] }],
+      exposedPorts: [8180],
+    }).start()
+    expect(copiedConfig()).toBe(
+      'protocols: {}\npacks:\n  - ref: "a/plain:1.0.0"\n  - ref: "team/o\'neil:1.0.0"\n    path_prefix: "/hooks"\n    port_offset: 100\n    allow: ["webhooks", "local-network"]\n',
+    )
+  })
+
+  it('rejects an invalid pack entry before creating a container', async () => {
+    for (const entry of [{ ref: 'a/b', portOffset: 65535 }, { ref: 'a/b', pathPrefix: '/x/' }, { ref: 'a/b', allow: ['local-network' as const] }]) {
+      await expect(new MocklyContainerBuilder().withOptions({ packs: [entry] }).start()).rejects.toThrow()
+    }
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('packId ignores the host process MOCKLY_DEFAULT_REGISTRY_HOST', () => {
+    process.env.MOCKLY_DEFAULT_REGISTRY_HOST = 'packs.acme.internal'
+    try {
+      expect(packId('acme/api:^1.0.0')).toBe('mockly-packs.dever.dk/acme/api')
+      expect(packId('registry.example.com/acme/api:1.2.0')).toBe('registry.example.com/acme/api')
+      expect(packId('acme/api', { defaultHost: 'packs.acme.internal' })).toBe('packs.acme.internal/acme/api')
+      expect(() => packId('a.io/too/many/segments')).toThrow()
+    } finally {
+      delete process.env.MOCKLY_DEFAULT_REGISTRY_HOST
+    }
   })
 
   it('registryTokenEnvVar matches mockly', () => {

@@ -18,6 +18,8 @@ import type { InstallOptions } from './install.js'
 import { install, getBinaryPath } from './install.js'
 import { getFreePorts, sleep } from './utils.js'
 import { registryTokenEnv } from './registryToken.js'
+import { toPackSpec, validatePackEntry } from './packEntry.js'
+import type { PackEntry } from './packEntry.js'
 
 /**
  * Controls a Mockly server process for use in integration tests.
@@ -382,7 +384,7 @@ ${stderrOutput.trim()}` : ''
     }
   }
 
-  private _writeConfig(scenarios: Scenario[], packs: string[] = [], dir: string = mkdtempSync(join(tmpdir(), 'mockly-node-'))): string {
+  private _writeConfig(scenarios: Scenario[], packs: Array<string | PackEntry> = [], dir: string = mkdtempSync(join(tmpdir(), 'mockly-node-'))): string {
     const cfgPath = join(dir, 'mockly.yaml')
 
     const config: Record<string, unknown> = {
@@ -407,7 +409,7 @@ ${stderrOutput.trim()}` : ''
       }))
     }
 
-    if (packs.length > 0) config.packs = packs.map((ref) => ({ ref }))
+    if (packs.length > 0) config.packs = packs.map(toPackSpec)
 
     writeFileSync(cfgPath, yaml.dump(config), 'utf-8')
     return cfgPath
@@ -508,6 +510,7 @@ function checkOptions(opts: MocklyServerOptions): void {
   if (opts.lockFile && !opts.updateLock && !existsSync(opts.lockFile)) {
     throw new Error(`lockFile ${opts.lockFile} does not exist`)
   }
+  for (const entry of opts.packs ?? []) validatePackEntry(entry)
   registryTokenEnv(opts.registryTokens) // fail fast on an invalid host
 }
 

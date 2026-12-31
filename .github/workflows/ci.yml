@@ -245,6 +245,15 @@ jobs:
         run: npm ci
         working-directory: clients
 
+      # The Node driver against the same host binary: a pack published to a
+      # local registry, served with a port offset and a path prefix, and
+      # addressed by packId() through the ?pack= helpers.
+      - name: Run Node driver pack end-to-end test
+        run: npx vitest run tests/packs.e2e.test.ts
+        working-directory: clients/node
+        env:
+          MOCKLY_E2E_BINARY: ${{ runner.temp }}/mockly
+
       - name: Run Node testcontainers tests
         run: npm run test:integration
         working-directory: clients/node-testcontainers

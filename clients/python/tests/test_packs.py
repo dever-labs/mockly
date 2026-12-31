@@ -8,7 +8,9 @@ content of write-lock (if any) as the new mockly.lock, and serves
 import json
 import os
 import shutil
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -58,9 +60,41 @@ def test_no_packs_block_without_packs(fake):
 
 
 def test_frozen_lockfile_and_offline_flags(fake):
-    fake.start(packs=["a/b:1.0.0"], frozen_lockfile=True, offline=True, deny_yanked=True)
+    fake.start(packs=["a/b:1.0.0"], frozen_lockfile=True, offline=True)
     args = fake.record()["args"]
-    assert "--frozen-lockfile" in args and "--offline" in args and "--deny-yanked" in args
+    assert "--frozen-lockfile" in args and "--offline" in args and "--deny-yanked" not in args
+
+
+def test_deny_yanked_flag(fake):
+    fake.start(packs=["a/b:1.0.0"], deny_yanked=True)
+    assert "--deny-yanked" in fake.record()["args"]
+
+
+def test_deny_yanked_with_offline_is_rejected_before_starting(fake):
+    with pytest.raises(ValueError, match="can't be combined with offline"):
+        fake.start(packs=["a/b:1.0.0"], offline=True, deny_yanked=True)
+    assert not (fake.dir / "record.json").exists()
+    with pytest.raises(ValueError, match="can't be combined with offline"):
+        MocklyServer.ensure(offline=True, deny_yanked=True)
+
+
+def test_startup_timeout_kills_each_attempt(fake, monkeypatch):
+    (fake.dir / "hang").write_text("")
+    started = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    t = time.monotonic()
+    with pytest.raises(RuntimeError, match="after 3 attempts") as exc:
+        fake.start(startup_timeout_ms=200)
+    assert "within 200ms" in str(exc.value.__cause__)
+    assert time.monotonic() - t < 10
+    assert len(started) == 3
+    assert all(p.returncode is not None for p in started)  # killed and reaped
 
 
 def test_lock_is_copied_in_and_not_written_back_by_default(fake):

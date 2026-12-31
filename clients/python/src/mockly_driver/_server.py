@@ -26,6 +26,18 @@ from ._types import (
 )
 
 
+DEFAULT_STARTUP_TIMEOUT_MS = 10000
+"""How long each start attempt waits for the management API by default."""
+
+
+def _check_pack_flags(offline: bool, deny_yanked: bool) -> None:
+    if offline and deny_yanked:
+        raise ValueError(
+            "deny_yanked can't be combined with offline: "
+            "--deny-yanked reads each pack's yank state from the registry"
+        )
+
+
 def _get_free_port() -> int:
     """Bind to port 0 to let the OS pick a free port, then return it."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -161,6 +173,7 @@ class MocklyServer:
         offline: bool = False,
         deny_yanked: bool = False,
         registry_tokens: dict[str, str] | None = None,
+        startup_timeout_ms: int = DEFAULT_STARTUP_TIMEOUT_MS,
     ) -> "MocklyServer":
         """Start Mockly using an already-installed binary.
 
@@ -170,13 +183,16 @@ class MocklyServer:
         when it exists, and written back afterwards — only if it changed —
         when ``update_lock`` is true. ``frozen_lockfile``, ``offline`` and
         ``deny_yanked`` pass ``--frozen-lockfile`` / ``--offline`` /
-        ``--deny-yanked``. ``registry_tokens`` maps
+        ``--deny-yanked`` (``deny_yanked`` can't be combined with
+        ``offline``). ``registry_tokens`` maps
         a registry host to a token, set as ``MOCKLY_REGISTRY_TOKEN_<HOST>``
-        in the mockly process's environment only.
+        in the mockly process's environment only. ``startup_timeout_ms``
+        bounds each attempt's wait for the management API.
 
         Raises RuntimeError if the binary cannot be found.
         Retries up to 3 times on port conflicts.
         """
+        _check_pack_flags(offline, deny_yanked)
         tokens = registry_token_env(registry_tokens)
         binary = get_binary_path()
         if not binary:
@@ -193,6 +209,7 @@ class MocklyServer:
             offline=offline,
             deny_yanked=deny_yanked,
             tokens=tokens,
+            startup_timeout_ms=startup_timeout_ms,
         )
 
     @classmethod
@@ -207,9 +224,11 @@ class MocklyServer:
         offline: bool = False,
         deny_yanked: bool = False,
         registry_tokens: dict[str, str] | None = None,
+        startup_timeout_ms: int = DEFAULT_STARTUP_TIMEOUT_MS,
         **install_kwargs,
     ) -> "MocklyServer":
         """Install the binary if necessary, then start Mockly (see create())."""
+        _check_pack_flags(offline, deny_yanked)
         install(**install_kwargs)
         return cls.create(
             scenarios=scenarios,
@@ -220,6 +239,7 @@ class MocklyServer:
             offline=offline,
             deny_yanked=deny_yanked,
             registry_tokens=registry_tokens,
+            startup_timeout_ms=startup_timeout_ms,
         )
 
     @classmethod
@@ -236,7 +256,9 @@ class MocklyServer:
         offline: bool = False,
         deny_yanked: bool = False,
         tokens: dict[str, str] | None = None,
+        startup_timeout_ms: int = DEFAULT_STARTUP_TIMEOUT_MS,
     ) -> "MocklyServer":
+        _check_pack_flags(offline, deny_yanked)
         last_error: Exception | None = None
         env = {**os.environ, **tokens} if tokens else None
         for _ in range(attempts):
@@ -245,10 +267,14 @@ class MocklyServer:
             # A directory of its own: `mockly start` reads and writes
             # mockly.lock next to the config.
             directory = tempfile.mkdtemp(prefix="mockly-")
-            config_path = _write_config(http_port, api_port, scenarios, packs, directory)
             lock_path = os.path.join(directory, "mockly.lock")
-            if lock_file and os.path.exists(lock_file):
-                shutil.copyfile(lock_file, lock_path)
+            try:
+                config_path = _write_config(http_port, api_port, scenarios, packs, directory)
+                if lock_file and os.path.exists(lock_file):
+                    shutil.copyfile(lock_file, lock_path)
+            except BaseException:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
             args = [binary, "start", "--config", config_path, "--api-port", str(api_port)]
             if frozen_lockfile:
                 args.append("--frozen-lockfile")
@@ -263,39 +289,41 @@ class MocklyServer:
                     stderr=subprocess.PIPE,
                     env=env,
                 )
-                server = cls(process, http_port, api_port, config_path)
-                try:
-                    server._wait_ready()
-                except TimeoutError as exc:
-                    process.poll()
-                    if process.returncode is not None:
-                        stderr_text = ""
-                        if process.stderr:
-                            stderr_text = process.stderr.read().decode(errors="replace")
-                        if _is_port_conflict(stderr_text):
-                            last_error = exc
-                            shutil.rmtree(directory, ignore_errors=True)
-                            continue
-                        server.stop()
-                        raise RuntimeError(
-                            f"mockly exited before it was ready (exit code {process.returncode}):\n"
-                            + stderr_text.strip()
-                        ) from None
-                    raise
-                if update_lock and lock_file:
-                    try:
-                        _copy_back_lock(lock_path, lock_file)
-                    except Exception:
-                        server.stop()
-                        raise
-                return server
-            except RuntimeError:
-                shutil.rmtree(directory, ignore_errors=True)
-                raise
             except Exception as exc:
                 last_error = exc
                 shutil.rmtree(directory, ignore_errors=True)
                 continue
+            server = cls(process, http_port, api_port, config_path)
+            try:
+                server._wait_ready(startup_timeout_ms)
+            except TimeoutError as exc:
+                process.poll()
+                if process.returncode is None:
+                    # Still starting: kill and reap it before the next attempt.
+                    server.stop()
+                    last_error = exc
+                    continue
+                stderr_text = ""
+                if process.stderr:
+                    stderr_text = process.stderr.read().decode(errors="replace")
+                server.stop()
+                if _is_port_conflict(stderr_text):
+                    last_error = exc
+                    continue
+                raise RuntimeError(
+                    f"mockly exited before it was ready (exit code {process.returncode}):\n"
+                    + stderr_text.strip()
+                ) from None
+            except BaseException:
+                server.stop()
+                raise
+            if update_lock and lock_file:
+                try:
+                    _copy_back_lock(lock_path, lock_file)
+                except BaseException:
+                    server.stop()
+                    raise
+            return server
 
         raise RuntimeError(f"Failed to start mockly after {attempts} attempts") from last_error
 
@@ -450,7 +478,7 @@ class MocklyServer:
             raise
         return _parse_call_summary(json.loads(raw))
 
-    def _wait_ready(self, max_ms: int = 10000) -> None:
+    def _wait_ready(self, max_ms: int = DEFAULT_STARTUP_TIMEOUT_MS) -> None:
         url = f"{self.api_base}/api/protocols"
         deadline = time.monotonic() + max_ms / 1000
         while time.monotonic() < deadline:

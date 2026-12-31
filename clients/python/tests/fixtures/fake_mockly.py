@@ -4,11 +4,13 @@
 # config, MOCKLY_REGISTRY_TOKEN_* variables) to record.json beside this
 # script, optionally writes a new mockly.lock (the content of write-lock
 # beside this script) the way `mockly start` does when it resolves packs,
-# and serves the management API's /api/protocols until it is killed.
+# and serves the management API's /api/protocols until it is killed (or,
+# with a hang file beside this script, never serves it).
 import http.server
 import json
 import os
 import sys
+import time
 
 here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
@@ -60,6 +62,9 @@ if os.path.exists(fail):
     with open(fail) as f:
         sys.stderr.write(f.read() + "\n")
     sys.exit(1)
+
+if os.path.exists(os.path.join(here, "hang")):
+    time.sleep(60)  # never ready: exercises the startup timeout
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

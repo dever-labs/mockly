@@ -46,7 +46,7 @@ defmodule Mockly.Testcontainers.PacksTest do
     end
   end
 
-  test "an existing lock file is copied next to the config, a missing one skipped" do
+  test "an existing lock file is copied next to the config, a missing one raises" do
     path = Path.join(System.tmp_dir!(), "mockly-ex-#{System.unique_integer([:positive])}.lock")
     File.write!(path, "version: 1\nend: true\n")
     on_exit(fn -> File.rm(path) end)
@@ -55,10 +55,27 @@ defmodule Mockly.Testcontainers.PacksTest do
 
     assert %{"target" => "/config/mockly.lock", "contents" => "version: 1\nend: true\n"} in built.copy_to
 
-    built =
-      Container.new() |> Container.with_lock_file(path <> ".nope") |> ContainerBuilder.build()
+    missing = path <> ".nope"
+    config = Container.new() |> Container.with_lock_file(missing)
+    error = assert_raise ArgumentError, fn -> ContainerBuilder.build(config) end
+    assert error.message == "lockFile #{missing} does not exist"
+  end
 
-    refute Enum.any?(built.copy_to, &(&1["target"] == "/config/mockly.lock"))
+  test "packs with an inline config that has its own packs: block raise when building" do
+    config =
+      Container.new()
+      |> Container.with_inline_config("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")
+      |> Container.with_packs(["a/b:1.0.0"])
+
+    error = assert_raise ArgumentError, fn -> ContainerBuilder.build(config) end
+    assert error.message =~ "already has a top-level packs: block"
+
+    yaml = "packs:\n  - ref: x/y:1.0.0\n"
+
+    assert Container.new()
+           |> Container.with_inline_config(yaml)
+           |> ContainerBuilder.build()
+           |> config_contents() == yaml
   end
 
   test "flags, tokens, the cache dir and extra ports reach the container" do

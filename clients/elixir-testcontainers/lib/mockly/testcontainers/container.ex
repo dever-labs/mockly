@@ -95,8 +95,9 @@ defmodule Mockly.Testcontainers.Container do
   @doc """
   Declares mock packs (references as in a `packs:` entry's `ref`), appended to
   the config — the default one or `with_inline_config/2`'s — as a top-level
-  `packs:` block. A pack's mocks are served on the ports the pack declares:
-  expose them with `with_exposed_port/2`.
+  `packs:` block. Building the container raises when the inline config has a
+  `packs:` block of its own: list every pack in one place. A pack's mocks are
+  served on the ports the pack declares: expose them with `with_exposed_port/2`.
   """
   def with_packs(%__MODULE__{} = config, refs) when is_list(refs) do
     %{config | packs: config.packs ++ refs}
@@ -104,9 +105,8 @@ defmodule Mockly.Testcontainers.Container do
 
   @doc """
   Copies the project's `mockly.lock` (a host path) to `#{@lock_path}`, next to
-  the config, so the versions it pins are used. A file that does not exist
-  when the container is built is skipped (with `with_frozen_lockfile/1` Mockly
-  then fails).
+  the config, so the versions it pins are used. Building the container raises
+  when the file can't be read (e.g. it does not exist).
   """
   def with_lock_file(%__MODULE__{} = config, path) when is_binary(path) do
     %{config | lock_file: path}
@@ -160,6 +160,12 @@ defmodule Mockly.Testcontainers.Container do
   def rendered_config(%__MODULE__{config_yaml: yaml, packs: []}), do: yaml
 
   def rendered_config(%__MODULE__{config_yaml: yaml, packs: packs}) do
+    if Regex.match?(~r/^packs[ \t]*:/m, yaml) do
+      raise ArgumentError,
+            "the inline config already has a top-level packs: block; " <>
+              "list every pack there or with with_packs/2, not both"
+    end
+
     sep = if yaml == "" or String.ends_with?(yaml, "\n"), do: "", else: "\n"
     yaml <> sep <> "packs:\n" <> Enum.map_join(packs, &"  - ref: #{Jason.encode!(&1)}\n")
   end
@@ -251,8 +257,14 @@ defmodule Mockly.Testcontainers.Container do
 
     defp copy_lock(container, path) do
       case File.read(path) do
-        {:ok, contents} -> with_copy_to(container, MocklyContainer.lock_path(), contents)
-        {:error, _} -> container
+        {:ok, contents} ->
+          with_copy_to(container, MocklyContainer.lock_path(), contents)
+
+        {:error, :enoent} ->
+          raise ArgumentError, "lockFile #{path} does not exist"
+
+        {:error, reason} ->
+          raise ArgumentError, "lockFile #{path}: #{:file.format_error(reason)}"
       end
     end
 

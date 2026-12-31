@@ -319,7 +319,6 @@ func TestSNMPServer_GETBULK_LargeMaxRepetitionsBounded(t *testing.T) {
 	}
 }
 
-
 // TestSNMPServer_GETBULK_DuplicateRepeaterOID verifies that two repeater
 // variable-bindings requesting the same OID name each get their own
 // end-of-MIB marker (and value) every round, instead of the dedup map

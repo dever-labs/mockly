@@ -246,6 +246,7 @@ func TestSNMPServer_V3_StaleReplayedTime_Dropped(t *testing.T) {
 		t.Errorf("want usmStatsNotInTimeWindows varbind, got %+v", decoded.Variables)
 	}
 }
+
 // server's USM authentication check: it crafts a GetRequest for a real,
 // configured username but signs it with the WRONG passphrase, submitting
 // the raw bytes directly to agent.respond (bypassing gosnmp's client-side

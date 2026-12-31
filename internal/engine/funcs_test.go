@@ -241,9 +241,9 @@ func TestFuncs_Seq(t *testing.T) {
 
 func TestFuncs_Seq_Independent(t *testing.T) {
 	engine.ResetSequences()
-	execute(t, `{{seq "a"}}`) // a=1
-	execute(t, `{{seq "a"}}`) // a=2
-	execute(t, `{{seq "b"}}`) // b=1
+	execute(t, `{{seq "a"}}`)         // a=1
+	execute(t, `{{seq "a"}}`)         // a=2
+	execute(t, `{{seq "b"}}`)         // b=1
 	outA := execute(t, `{{seq "a"}}`) // a=3
 	outB := execute(t, `{{seq "b"}}`) // b=2
 	if outA != "3" {

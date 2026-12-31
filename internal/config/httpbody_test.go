@@ -257,19 +257,19 @@ func TestHTTPBody_Resolve_UnresolvedFileFallsBackToRawPath(t *testing.T) {
 
 func TestIsBinaryContentType(t *testing.T) {
 	cases := map[string]bool{
-		"":                          false,
-		"text/html; charset=utf-8":  false,
-		"application/json":          false,
-		"image/png":                 true,
-		"image/jpeg":                true,
-		"font/woff2":                true,
-		"application/octet-stream":  true,
-		"application/pdf":           true,
-		"application/wasm":          true,
-		"audio/mpeg":                true,
-		"video/mp4":                 true,
-		"application/javascript":    false,
-		"image/svg+xml":             true,
+		"":                         false,
+		"text/html; charset=utf-8": false,
+		"application/json":         false,
+		"image/png":                true,
+		"image/jpeg":               true,
+		"font/woff2":               true,
+		"application/octet-stream": true,
+		"application/pdf":          true,
+		"application/wasm":         true,
+		"audio/mpeg":               true,
+		"video/mp4":                true,
+		"application/javascript":   false,
+		"image/svg+xml":            true,
 	}
 	for ct, want := range cases {
 		if got := IsBinaryContentType(ct); got != want {

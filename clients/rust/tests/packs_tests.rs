@@ -126,6 +126,64 @@ fn deny_yanked_with_offline_is_rejected_before_starting() {
 }
 
 #[test]
+fn zero_startup_timeout_is_rejected() {
+    let f = fake();
+    let err = f
+        .start(PackOptions {
+            startup_timeout: Some(std::time::Duration::ZERO),
+            ..Default::default()
+        })
+        .err()
+        .expect("start should fail")
+        .to_string();
+    assert!(err.contains("startup_timeout must be positive"), "{err}");
+    assert!(!f.dir.path().join("record.json").exists());
+}
+
+#[test]
+fn huge_startup_timeout_does_not_overflow() {
+    let f = fake();
+    let server = f
+        .start(PackOptions {
+            startup_timeout: Some(std::time::Duration::MAX),
+            ..Default::default()
+        })
+        .expect("start");
+    drop(server);
+}
+
+#[test]
+fn missing_lock_file_fails_fast_without_update_lock() {
+    let f = fake();
+    let lock = f.dir.path().join("missing.lock");
+    let err = f
+        .start(PackOptions {
+            packs: vec!["a/b:1.0.0".into()],
+            lock_file: Some(lock.clone()),
+            ..Default::default()
+        })
+        .err()
+        .expect("start should fail")
+        .to_string();
+    assert_eq!(err, format!("lockFile {} does not exist", lock.display()));
+    assert!(!f.dir.path().join("record.json").exists());
+}
+
+#[test]
+fn update_lock_without_lock_file_is_rejected() {
+    let f = fake();
+    let err = f
+        .start(PackOptions {
+            update_lock: true,
+            ..Default::default()
+        })
+        .err()
+        .expect("start should fail")
+        .to_string();
+    assert!(err.contains("update_lock needs a lock_file"), "{err}");
+}
+
+#[test]
 fn startup_timeout_is_honoured() {
     let f = fake();
     fs::write(f.dir.path().join("hang"), "").unwrap();

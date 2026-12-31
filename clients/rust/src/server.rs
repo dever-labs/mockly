@@ -478,7 +478,7 @@ struct CountResponse {
 // ── internals ────────────────────────────────────────────────────────────────
 
 /// The readiness wait when [`PackOptions::startup_timeout`] is `None`.
-const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Rejects pack options mockly would refuse, before anything is installed or started.
 fn check_pack_options(packs: &PackOptions) -> Result<(), Box<dyn std::error::Error>> {
@@ -486,6 +486,18 @@ fn check_pack_options(packs: &PackOptions) -> Result<(), Box<dyn std::error::Err
         return Err("deny_yanked can't be combined with offline: --deny-yanked reads each pack's \
                     yank state from the registry"
             .into());
+    }
+    if packs.startup_timeout.is_some_and(|d| d.is_zero()) {
+        return Err("startup_timeout must be positive".into());
+    }
+    match (&packs.lock_file, packs.update_lock) {
+        (None, true) => {
+            return Err("update_lock needs a lock_file to write the lock back to".into())
+        }
+        (Some(lock), false) if !lock.exists() => {
+            return Err(format!("lockFile {} does not exist", lock.display()).into());
+        }
+        _ => {}
     }
     crate::registry_token::registry_token_env(&packs.registry_tokens)?;
     Ok(())
@@ -566,10 +578,8 @@ fn start(
         _config_dir: Some(config_dir),
     };
 
-    let timeout_ms = packs
-        .startup_timeout
-        .map_or(DEFAULT_STARTUP_TIMEOUT_MS, |d| d.as_millis().try_into().unwrap_or(u64::MAX));
-    match wait_ready(&server.client, &server.api_base, timeout_ms, &mut server.proc) {
+    let timeout = packs.startup_timeout.unwrap_or(DEFAULT_STARTUP_TIMEOUT);
+    match wait_ready(&server.client, &server.api_base, timeout, &mut server.proc) {
         Ok(()) => {
             if let (true, Some(lock_file)) = (packs.update_lock, &packs.lock_file) {
                 copy_back_lock(&lock_path, lock_file)?;
@@ -715,13 +725,14 @@ fn yaml_str(s: &str) -> String {
 fn wait_ready(
     client: &reqwest::blocking::Client,
     api_base: &str,
-    max_ms: u64,
+    timeout: std::time::Duration,
     child: &mut Child,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
+    // A timeout too large for an Instant never runs out (instead of overflowing).
+    let deadline = std::time::Instant::now().checked_add(timeout);
     let poll = std::time::Duration::from_millis(50);
 
-    while std::time::Instant::now() < deadline {
+    while deadline.map_or(true, |d| std::time::Instant::now() < d) {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!("mockly exited ({}) before it was ready", status).into());
         }
@@ -733,7 +744,12 @@ fn wait_ready(
         std::thread::sleep(poll);
     }
 
-    Err(format!("server did not respond on {} within {}ms", api_base, max_ms).into())
+    Err(format!(
+        "server did not respond on {} within {}ms",
+        api_base,
+        timeout.as_millis()
+    )
+    .into())
 }
 
 fn collect_stderr(child: &mut Child) -> String {

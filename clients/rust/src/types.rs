@@ -133,11 +133,12 @@ pub struct PackOptions {
     /// Pack references as in a `packs:` entry's `ref` (`[host/]namespace/name[:tag]`),
     /// written to the generated config. A pack's mocks are served on the ports the pack declares.
     pub packs: Vec<String>,
-    /// The project's `mockly.lock`: when it exists it is copied next to the generated
-    /// config before start, so the versions it pins are used.
+    /// The project's `mockly.lock`: copied next to the generated config before start, so
+    /// the versions it pins are used. Starting fails when it does not exist, unless
+    /// `update_lock` is set (the write-back then creates it).
     pub lock_file: Option<std::path::PathBuf>,
-    /// Write the lock Mockly ended up with back to `lock_file` (only when it changed).
-    /// Off by default, so tests never rewrite a committed lock on their own.
+    /// Write the lock Mockly ended up with back to `lock_file` (only when it changed), which
+    /// it needs. Off by default, so tests never rewrite a committed lock on their own.
     pub update_lock: bool,
     /// Pass `--frozen-lockfile`: fail unless the lock pins exactly the declared packs.
     pub frozen_lockfile: bool,
@@ -150,8 +151,8 @@ pub struct PackOptions {
     /// on the mockly process only.
     pub registry_tokens: std::collections::HashMap<String, String>,
     /// How long each start attempt waits for the management API to answer; `None` keeps the
-    /// default of 5 seconds. (Here rather than on [`ServerOptions`] so adding it does not break
-    /// struct literals of that type.)
+    /// default of 5 seconds, and zero makes starting fail. (Here rather than on
+    /// [`ServerOptions`] so adding it does not break struct literals of that type.)
     pub startup_timeout: Option<std::time::Duration>,
 }
 

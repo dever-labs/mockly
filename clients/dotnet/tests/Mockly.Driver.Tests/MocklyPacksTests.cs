@@ -101,6 +101,43 @@ public sealed class MocklyPacksTests : IDisposable
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed}");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task NonPositiveStartupTimeout_IsRejectedBeforeStarting(int ms)
+    {
+        var opts = new MocklyServerOptions { StartupTimeout = TimeSpan.FromMilliseconds(ms) };
+        var ex = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => MocklyServer.StartAsync(_fake, opts));
+        Assert.Contains("StartupTimeout must be positive", ex.Message);
+        Assert.False(File.Exists(Path.Join(_dir, "record.json")));
+    }
+
+    [Fact]
+    public async Task HugeStartupTimeout_DoesNotOverflow()
+    {
+        if (Skip) return;
+        await StartAsync(new MocklyServerOptions { StartupTimeout = TimeSpan.MaxValue });
+    }
+
+    [Fact]
+    public async Task MissingLockFile_FailsFastWithoutUpdateLock()
+    {
+        var lockFile = Path.Join(_dir, "missing.lock");
+        var opts = new MocklyServerOptions { Packs = ["a/b:1.0.0"], LockFile = lockFile };
+        var ex = await Assert.ThrowsAsync<FileNotFoundException>(() => MocklyServer.StartAsync(_fake, opts));
+        Assert.Equal($"lockFile {lockFile} does not exist", ex.Message);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => MocklyServer.CreateAsync(opts));
+        Assert.False(File.Exists(Path.Join(_dir, "record.json")));
+    }
+
+    [Fact]
+    public async Task UpdateLockWithoutLockFile_IsRejected()
+    {
+        var opts = new MocklyServerOptions { Packs = ["a/b:1.0.0"], UpdateLock = true };
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(_fake, opts));
+        Assert.Contains("UpdateLock needs a LockFile", ex.Message);
+    }
+
     [Fact]
     public async Task FailedLockCopy_RemovesTheConfigDir()
     {

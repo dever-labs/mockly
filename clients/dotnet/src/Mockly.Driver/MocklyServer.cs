@@ -57,6 +57,10 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
                 nameof(opts));
         if (opts.StartupTimeout is { } t && t <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(opts), "StartupTimeout must be positive");
+        if (opts.UpdateLock && opts.LockFile == null)
+            throw new ArgumentException("UpdateLock needs a LockFile to write the lock back to", nameof(opts));
+        if (opts.LockFile != null && !opts.UpdateLock && !File.Exists(opts.LockFile))
+            throw new FileNotFoundException($"lockFile {opts.LockFile} does not exist", opts.LockFile);
         RegistryTokens.ToEnv(opts.RegistryTokens); // fail fast on an invalid host
     }
 
@@ -500,7 +504,9 @@ protocols:
 
     private static async Task WaitReadyAsync(HttpClient http, TimeSpan maxWait, System.Diagnostics.Process? process = null)
     {
-        var deadline = DateTime.UtcNow + maxWait;
+        var now = DateTime.UtcNow;
+        // A wait too long for a DateTime never runs out (instead of overflowing).
+        var deadline = maxWait >= DateTime.MaxValue - now ? DateTime.MaxValue : now + maxWait;
         while (DateTime.UtcNow < deadline)
         {
             if (process is { HasExited: true })
@@ -531,14 +537,15 @@ public record MocklyServerOptions(
     public IReadOnlyList<string>? Packs { get; init; }
 
     /// <summary>
-    /// The project's <c>mockly.lock</c>: when it exists it is copied next to the generated config
-    /// before start, so the versions it pins are used.
+    /// The project's <c>mockly.lock</c>: copied next to the generated config before start, so the
+    /// versions it pins are used. Starting fails when it does not exist, unless
+    /// <see cref="UpdateLock"/> is set (the write-back then creates it).
     /// </summary>
     public string? LockFile { get; init; }
 
     /// <summary>
-    /// Write the lock Mockly ended up with back to <see cref="LockFile"/> (only when it changed).
-    /// Off by default, so tests never rewrite a committed lock on their own.
+    /// Write the lock Mockly ended up with back to <see cref="LockFile"/> (only when it changed),
+    /// which it needs. Off by default, so tests never rewrite a committed lock on their own.
     /// </summary>
     public bool UpdateLock { get; init; }
 
@@ -562,7 +569,7 @@ public record MocklyServerOptions(
 
     /// <summary>
     /// How long each start attempt waits for the management API to answer
-    /// (default <see cref="MocklyServer.DefaultStartupTimeout"/>, 10 seconds).
+    /// (default <see cref="MocklyServer.DefaultStartupTimeout"/>, 10 seconds). It must be positive.
     /// </summary>
     public TimeSpan? StartupTimeout { get; init; }
 }

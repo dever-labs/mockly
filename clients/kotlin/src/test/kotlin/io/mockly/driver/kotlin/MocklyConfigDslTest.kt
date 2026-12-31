@@ -2,6 +2,8 @@ package io.mockly.driver.kotlin
 
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MocklyConfigDslTest {
@@ -57,7 +59,6 @@ class MocklyConfigDslTest {
             updateLock = true
             frozenLockfile = true
             offline = true
-            denyYanked = true
             registryToken("registry.example.com", "tok")
         }
 
@@ -66,8 +67,31 @@ class MocklyConfigDslTest {
         assertTrue(config.isUpdateLock)
         assertTrue(config.isFrozenLockfile)
         assertTrue(config.isOffline)
-        assertTrue(config.isDenyYanked)
+        assertFalse(config.isDenyYanked)
         assertEquals(mapOf("registry.example.com" to "tok"), config.registryTokens)
+    }
+
+    @Test
+    fun `mocklyConfig applies denyYanked`() {
+        val config = mocklyConfig {
+            pack("registry.example.com/acme/payments:^1.0.0")
+            denyYanked = true
+        }
+
+        assertTrue(config.isDenyYanked)
+        assertFalse(config.isOffline)
+    }
+
+    @Test
+    fun `mocklyConfig refuses denyYanked with offline`() {
+        val error = assertFailsWith<IllegalStateException> {
+            mocklyConfig {
+                offline = true
+                denyYanked = true
+            }
+        }
+
+        assertTrue(error.message!!.contains("can't be combined with offline"))
     }
 
     @Test

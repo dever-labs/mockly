@@ -7,6 +7,7 @@ import (
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/scenarios"
 )
+
 func TestStore_SetAndGet(t *testing.T) {
 	s := scenarios.New(nil)
 
@@ -336,7 +337,7 @@ func TestStore_RateLimited_WindowResets(t *testing.T) {
 
 func TestStore_New_AutoIDForEmptyID(t *testing.T) {
 	s := scenarios.New([]config.Scenario{
-		{Name: "unnamed"},          // empty ID → should get auto-generated
+		{Name: "unnamed"}, // empty ID → should get auto-generated
 		{ID: "explicit", Name: "explicit"},
 	})
 	all := s.All()

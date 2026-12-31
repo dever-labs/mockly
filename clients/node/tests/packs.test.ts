@@ -48,6 +48,20 @@ describe.skipIf(process.platform === 'win32')('starting with packs', () => {
     expect(rec.args).not.toContain('--deny-yanked')
   })
 
+  it('writes pack entries with their remaps and allow list', async () => {
+    server = await MocklyServer.create({
+      packs: ['a/plain:1.0.0', { ref: 'localhost:5000/acme/hooks:1.0.0', portOffset: 100, pathPrefix: '/hooks', allow: ['webhooks', 'local-network'] }],
+    })
+    expect(record().config).toContain(
+      'packs:\n  - ref: a/plain:1.0.0\n  - ref: localhost:5000/acme/hooks:1.0.0\n    path_prefix: /hooks\n    port_offset: 100\n    allow:\n      - webhooks\n      - local-network\n',
+    )
+  })
+
+  it('rejects an invalid pack entry before starting', async () => {
+    await expect(MocklyServer.create({ packs: [{ ref: 'a/b', portOffset: 70000 }] })).rejects.toThrow('port_offset 70000')
+    expect(existsSync(join(dir, 'record.json'))).toBe(false)
+  })
+
   it('has no packs: block without packs', async () => {
     server = await MocklyServer.create()
     expect(record().config).not.toContain('packs:')

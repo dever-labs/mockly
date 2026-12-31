@@ -116,6 +116,17 @@ server = MocklyServer.create(
 )
 ```
 
+An item of `packs` can also be a `PackEntry(ref, port_offset=0, path_prefix=None, allow=())` to give the pack a port of its own, confine it to a path prefix, or grant it capabilities (`"webhooks"`, `"snmp-traps"`, `"local-network"`, `"global-faults"`); entries are checked with mockly's own rules before anything starts (`ValueError`). `pack_id(ref)` turns a reference into the `host/namespace/name` that `pack=` takes (a host-less ref resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`):
+
+```python
+from mockly_driver import MocklyServer, PackEntry, pack_id
+
+ref = "registry.example.com/acme/hooks:^1.0.0"
+server = MocklyServer.create(packs=[PackEntry(ref, port_offset=100, path_prefix="/hooks", allow=["webhooks"])])
+# The pack's port 8080 is served on 8180, its mocks under /hooks.
+calls = server.get_calls("hook", pack=pack_id(ref))  # pack "registry.example.com/acme/hooks"
+```
+
 ### `server.stop() -> None`
 
 Kills the Mockly process and removes the temp config file.

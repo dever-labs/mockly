@@ -52,11 +52,13 @@ Use `mockly-driver` when you want to run the native Mockly binary directly from 
 | `withInlineConfig(string $yaml): self` | Replace `/config/mockly.yaml` with inline YAML before startup. |
 | `withScenarios(?array $scenarios): self` | Render the config with the given pre-configured scenarios. |
 | `withPacks(string ...$refs): self` | Append mock packs to the config's top-level `packs:` block (default, inline or scenario config). |
+| `withPackEntries(PackEntry ...$entries): self` | The same for packs with remaps and capabilities (`new PackEntry($ref, portOffset: 100, pathPrefix: '/hooks', allow: [PackEntry::WEBHOOKS])`), checked with mockly's own rules (`InvalidArgumentException`). |
+| `PackEntry::packId(string $ref): string` | The `host/namespace/name` the `$pack` arguments take. A host-less ref resolves against `mockly-packs.dever.dk`: the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST` (pass the host as the second argument if you set it in the container). |
 | `withLockFile(string $path): self` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
 | `withFrozenLockfile(): self` / `withOffline(): self` / `withDenyYanked(): self` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `withRegistryToken(string $host, string $token): self` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
 | `withCacheDir(string $path): self` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
-| `withExposedPort(int $port): self` / `getMappedPort(int $port): int` | Expose a port a pack's own server listens on, and read its host port once started. |
+| `withExposedPort(int $port): self` / `getMappedPort(int $port): int` | Expose a port a pack's own server listens on — the pack's port plus its `portOffset`, e.g. `8180` for a pack on 8080 with `portOffset: 100` — and read its host port once started. |
 | `start(): self` | Copy the config into the container, start it, and wait for the management API. |
 | `stop(): void` | Stop the container. |
 

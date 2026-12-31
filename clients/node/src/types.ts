@@ -1,3 +1,5 @@
+import type { PackEntry } from './packEntry.js'
+
 /** Authentication requirement for an HTTP mock. */
 export interface AuthRequirement {
   /** Authentication scheme. */
@@ -134,10 +136,11 @@ export interface MocklyServerOptions {
   scenarios?: Scenario[]
   /**
    * Mock packs to merge in at startup: references as in a `packs:` entry's
-   * `ref` (`[host/]namespace/name[:tag]`). A pack's mocks are served on the
-   * ports the pack declares.
+   * `ref` (`[host/]namespace/name[:tag]`), or {@link PackEntry} objects with
+   * a `portOffset`, `pathPrefix` or `allow` list. A pack's mocks are served
+   * on the ports the pack declares, plus its `portOffset`.
    */
-  packs?: string[]
+  packs?: Array<string | PackEntry>
   /**
    * Path of the project's `mockly.lock`. It is copied next to the generated
    * config before start, so the versions it pins are used. Starting fails when

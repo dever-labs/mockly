@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from mockly_driver import MocklyServer, registry_token_env_var
+from mockly_driver import MocklyServer, PackEntry, registry_token_env_var
 
 FAKE = os.path.join(os.path.dirname(__file__), "fixtures", "fake_mockly.py")
 
@@ -52,6 +52,20 @@ def test_packs_are_written_to_the_config(fake):
     assert "--frozen-lockfile" not in rec["args"]
     assert "--offline" not in rec["args"]
     assert "--deny-yanked" not in rec["args"]
+
+
+def test_pack_entries_are_written_to_the_config(fake):
+    fake.start(packs=["a/plain:1.0.0", PackEntry("localhost:5000/acme/hooks:1.0.0", port_offset=100, path_prefix="/hooks", allow=("webhooks",))])
+    assert (
+        'packs:\n  - ref: "a/plain:1.0.0"\n  - ref: "localhost:5000/acme/hooks:1.0.0"\n'
+        '    path_prefix: "/hooks"\n    port_offset: 100\n    allow: ["webhooks"]\n'
+    ) in fake.record()["config"]
+
+
+def test_invalid_pack_entry_is_rejected_before_starting(fake):
+    with pytest.raises(ValueError, match="port_offset 70000"):
+        fake.start(packs=[PackEntry("a/b", port_offset=70000)])
+    assert not (fake.dir / "record.json").exists()
 
 
 def test_no_packs_block_without_packs(fake):

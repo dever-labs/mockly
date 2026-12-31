@@ -77,16 +77,18 @@ dependency.
 | `with_inline_config/2` | Replace the inline `mockly.yaml` written into the container. |
 | `with_wait_timeout/2` | Override the readiness-wait timeout (ms). |
 | `with_reuse/2` | Reuse an already-running container (testcontainers "reuse" mode). |
-| `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`) to the config as a top-level `packs:` block (default or inline config). Building raises when the inline config has a `packs:` block of its own. |
+| `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`, or entries with `:port_offset`, `:path_prefix` and `:allow`) to the config as a top-level `packs:` block (default or inline config). Building raises when the inline config has a `packs:` block of its own. |
+| `with_pack/3` | Append one mock pack with its remaps and capabilities: `with_pack(config, ref, port_offset: 100, path_prefix: "/hooks", allow: ["webhooks"])`. Raises `ArgumentError` for an entry mockly would refuse (mockly's own rules). |
+| `pack_id/1`, `pack_id/2` | `{:ok, "host/namespace/name"}` for a reference, the id the client's `pack:` option takes. A host-less ref resolves against `mockly-packs.dever.dk` (the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`; pass the host as the second argument if you set it in the container). `Mockly.Testcontainers.Pack.pack_id!/1` raises instead. |
 | `with_lock_file/2` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. Building raises when the file can't be read. |
 | `with_frozen_lockfile/1`, `with_offline/1`, `with_deny_yanked/1` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `with_registry_token/3` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment (raises `ArgumentError` for an invalid host; `inspect/1` of the struct leaves the environment out). |
 | `with_cache_dir/2` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
-| `with_exposed_port/2` | Expose a port a pack's own server listens on (`Testcontainers.get_port(container, port)`). |
+| `with_exposed_port/2` | Expose a port a pack's own server listens on — the pack's port plus its `:port_offset` (`Testcontainers.get_port(container, port)`). |
 | `http_port/1`, `api_port/1` | Host-mapped ports for the started container. |
 | `http_base_url/1`, `api_base_url/1` | Base URLs for the mocked protocol / management API. |
 
-A pack's mocks are served on the ports the pack declares:
+A pack's mocks are served on the ports the pack declares, plus its `:port_offset`:
 
 ```elixir
 config =
@@ -96,6 +98,21 @@ config =
   |> Mockly.Testcontainers.Container.with_frozen_lockfile()
   |> Mockly.Testcontainers.Container.with_registry_token("registry.example.com", System.fetch_env!("REGISTRY_TOKEN"))
   |> Mockly.Testcontainers.Container.with_exposed_port(8080)
+```
+
+A pack with a port of its own that may fire its webhooks:
+
+```elixir
+ref = "registry.example.com/acme/hooks:^1.0.0"
+
+config =
+  Mockly.Testcontainers.Container.new()
+  |> Mockly.Testcontainers.Container.with_pack(ref, port_offset: 100, allow: ["webhooks"])
+  |> Mockly.Testcontainers.Container.with_exposed_port(8180) # the pack's 8080 + 100
+
+{:ok, container} = Testcontainers.start_container(config)
+{:ok, pack} = Mockly.Testcontainers.Container.pack_id(ref) # "registry.example.com/acme/hooks"
+{:ok, calls} = Mockly.Testcontainers.Client.get_calls(Mockly.Testcontainers.Container.api_base_url(container), "hook", pack: pack)
 ```
 
 ### `Mockly.Testcontainers.Client`

@@ -21,7 +21,7 @@ public class MocklyConfig {
     private final int startupTimeoutMs;
     private final List<String> extraArgs;
     private final List<Scenario> scenarios;
-    private final List<String> packs;
+    private final List<PackEntry> packs;
     private final Path lockFile;
     private final boolean updateLock;
     private final boolean frozenLockfile;
@@ -97,10 +97,23 @@ public class MocklyConfig {
 
     /**
      * Mock pack references ({@code [host/]namespace/name[:tag]}, the {@code ref} of a
-     * {@code packs:} entry) written to the generated config.
+     * {@code packs:} entry) written to the generated config, of every pack added.
      * @return pack references
      */
-    public List<String> getPacks() { return packs; }
+    public List<String> getPacks() {
+        List<String> refs = new ArrayList<>();
+        for (PackEntry p : packs) {
+            refs.add(p.getRef());
+        }
+        return Collections.unmodifiableList(refs);
+    }
+
+    /**
+     * The {@code packs:} entries written to the generated config, with their remaps and
+     * capabilities, in the order they were added.
+     * @return pack entries
+     */
+    public List<PackEntry> getPackEntries() { return packs; }
 
     /**
      * The project's {@code mockly.lock}, copied next to the generated config before start.
@@ -152,7 +165,7 @@ public class MocklyConfig {
         private int startupTimeoutMs = 10_000;
         private final List<String> extraArgs = new ArrayList<>();
         private final List<Scenario> scenarios = new ArrayList<>();
-        private final List<String> packs = new ArrayList<>();
+        private final List<PackEntry> packs = new ArrayList<>();
         private Path lockFile;
         private boolean updateLock;
         private boolean frozenLockfile;
@@ -228,12 +241,39 @@ public class MocklyConfig {
          * @return this builder
          */
         public Builder pack(String ref) {
-            packs.add(ref);
+            return pack(PackEntry.of(ref));
+        }
+
+        /**
+         * Adds a mock pack with remaps or capabilities, e.g.
+         * {@code PackEntry.of(ref).withPortOffset(100).withAllow(PackEntry.WEBHOOKS)}. A pack's
+         * mocks are served on the ports the pack declares, plus its port offset.
+         * @param entry pack entry
+         * @return this builder
+         * @throws IllegalArgumentException for an entry mockly would refuse (see {@link PackEntry#validate()})
+         */
+        public Builder pack(PackEntry entry) {
+            entry.validate();
+            packs.add(entry);
             return this;
         }
 
         public Builder packs(List<String> refs) {
-            packs.addAll(refs);
+            for (String ref : refs) {
+                pack(ref);
+            }
+            return this;
+        }
+
+        /**
+         * Adds mock packs with remaps or capabilities (see {@link #pack(PackEntry)}).
+         * @param entries pack entries
+         * @return this builder
+         */
+        public Builder packEntries(List<PackEntry> entries) {
+            for (PackEntry entry : entries) {
+                pack(entry);
+            }
             return this;
         }
 

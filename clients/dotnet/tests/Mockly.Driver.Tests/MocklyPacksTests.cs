@@ -55,6 +55,28 @@ public sealed class MocklyPacksTests : IDisposable
     }
 
     [Fact]
+    public async Task PackEntries_AreWrittenAfterThePacks()
+    {
+        if (Skip) return;
+        var rec = await StartAsync(new MocklyServerOptions
+        {
+            Packs = ["a/plain:1.0.0"],
+            PackEntries = [new PackEntry("localhost:5000/acme/hooks:1.0.0") { PortOffset = 100, PathPrefix = "/hooks", Allow = [PackCapabilities.Webhooks] }],
+        });
+        Assert.Contains("packs:\n  - ref: \"a/plain:1.0.0\"\n  - ref: \"localhost:5000/acme/hooks:1.0.0\"\n"
+            + "    path_prefix: \"/hooks\"\n    port_offset: 100\n    allow: [\"webhooks\"]\n", rec.config);
+    }
+
+    [Fact]
+    public async Task InvalidPackEntry_IsRejectedBeforeStarting()
+    {
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(_fake,
+            new MocklyServerOptions { PackEntries = [new PackEntry("a/b") { PortOffset = 70000 }] }));
+        Assert.Contains("port_offset 70000", e.Message);
+        Assert.False(File.Exists(Path.Join(_dir, "record.json")));
+    }
+
+    [Fact]
     public async Task NoPacks_NoPacksBlock()
     {
         if (Skip) return;

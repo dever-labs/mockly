@@ -26,6 +26,36 @@ class MocklyContainerPacksTest {
     }
 
     @Test
+    void packEntriesAreWrittenWithRemapsAndAllow() {
+        MocklyContainer c = new MocklyContainer().withInlineConfig("protocols: {}")
+                .withPacks("a/plain:1.0.0")
+                .withPackEntries(io.mockly.driver.PackEntry.of("team/o'neil:1.0.0").withPortOffset(100)
+                        .withPathPrefix("/hooks").withAllow("webhooks", "local-network"));
+        assertEquals("protocols: {}\npacks:\n  - ref: 'a/plain:1.0.0'\n  - ref: 'team/o''neil:1.0.0'\n"
+                + "    path_prefix: '/hooks'\n    port_offset: 100\n    allow: ['webhooks', 'local-network']\n",
+                c.getRenderedConfig());
+    }
+
+    @Test
+    void invalidPackEntriesAreRejected() {
+        MocklyContainer c = new MocklyContainer();
+        assertThrows(IllegalArgumentException.class,
+                () -> c.withPackEntries(io.mockly.driver.PackEntry.of("a/b").withPortOffset(65535)));
+        assertThrows(IllegalArgumentException.class,
+                () -> c.withPackEntries(io.mockly.driver.PackEntry.of("a/b").withPathPrefix("/x/")));
+        assertThrows(IllegalArgumentException.class,
+                () -> c.withPackEntries(io.mockly.driver.PackEntry.of("a/b").withAllow("local-network")));
+        assertThrows(IllegalArgumentException.class, () -> c.withPacks(" "));
+    }
+
+    @Test
+    void packIdUsesTheBuiltInDefaultHost() {
+        assertEquals("mockly-packs.dever.dk/acme/api", MocklyContainer.packId("acme/api:^1.0.0"));
+        assertEquals("registry.example.com/acme/api", MocklyContainer.packId("registry.example.com/acme/api:1.2.0"));
+        assertEquals("[::1]/ns/n", MocklyContainer.packId("[::1]/ns/n"));
+    }
+
+    @Test
     void packsWithAnInlineConfigThatHasPacksFailBeforeStarting() {
         MocklyContainer c = new MocklyContainer()
                 .withInlineConfig("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")

@@ -4,7 +4,10 @@
 //! /api/protocols.
 #![cfg(unix)]
 
-use mockly_driver::{registry_token_env_var, MocklyServer, PackOptions, ServerOptions};
+use mockly_driver::{
+    pack_id_with_default_host, registry_token_env_var, MocklyServer, PackEntry, PackOptions,
+    ServerOptions, ALLOW_LOCAL_NETWORK, ALLOW_WEBHOOKS,
+};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -60,10 +63,9 @@ fn packs_are_written_to_the_config() {
         })
         .unwrap();
     let rec = f.record();
-    assert!(rec["config"]
-        .as_str()
-        .unwrap()
-        .contains("packs:\n  - ref: 'localhost:5000/acme/pay:^1.0.0'\n  - ref: 'team/o''neil'\n"));
+    assert!(rec["config"].as_str().unwrap().contains(
+        "packs:\n  - ref: \"localhost:5000/acme/pay:^1.0.0\"\n  - ref: \"team/o'neil\"\n"
+    ));
     let a = args(&rec);
     assert!(!a.contains(&"--frozen-lockfile".to_string()) && !a.contains(&"--offline".to_string()));
 }
@@ -115,7 +117,11 @@ fn deny_yanked_with_offline_is_rejected_before_starting() {
         deny_yanked: true,
         ..Default::default()
     };
-    let err = f.start(packs.clone()).err().expect("start should fail").to_string();
+    let err = f
+        .start(packs.clone())
+        .err()
+        .expect("start should fail")
+        .to_string();
     assert!(err.contains("can't be combined with offline"), "{err}");
     assert!(!f.dir.path().join("record.json").exists());
     let err = MocklyServer::create_with_packs(ServerOptions::default(), packs)
@@ -197,7 +203,11 @@ fn startup_timeout_is_honoured() {
         .expect("start should fail")
         .to_string();
     assert!(err.contains("did not become ready"), "{err}");
-    assert!(t.elapsed() < std::time::Duration::from_secs(4), "took {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(4),
+        "took {:?}",
+        t.elapsed()
+    );
 }
 
 #[test]
@@ -366,4 +376,150 @@ fn registry_token_env_var_matches_mockly() {
     ] {
         assert!(registry_token_env_var(bad).is_err(), "{bad:?} accepted");
     }
+}
+
+#[test]
+fn pack_entries_are_written_after_the_packs() {
+    let f = fake();
+    let _s = f
+        .start(PackOptions {
+            packs: vec!["a/plain:1.0.0".into()],
+            pack_entries: vec![PackEntry::new("localhost:5000/acme/hooks:1.0.0")
+                .port_offset(100)
+                .path_prefix("/hooks")
+                .allow([ALLOW_WEBHOOKS, ALLOW_LOCAL_NETWORK])],
+            ..Default::default()
+        })
+        .unwrap();
+    let rec = f.record();
+    let config = rec["config"].as_str().unwrap();
+    assert!(
+        config.contains(
+            "packs:\n  - ref: \"a/plain:1.0.0\"\n  - ref: \"localhost:5000/acme/hooks:1.0.0\"\n    \
+             path_prefix: \"/hooks\"\n    port_offset: 100\n    allow: [\"webhooks\", \"local-network\"]\n"
+        ),
+        "{config}"
+    );
+}
+
+#[test]
+fn an_invalid_pack_entry_is_rejected_before_starting() {
+    let f = fake();
+    let Err(err) = f.start(PackOptions {
+        pack_entries: vec![PackEntry::new("a/b").port_offset(70000)],
+        ..Default::default()
+    }) else {
+        panic!("started with an invalid pack entry");
+    };
+    assert!(err.to_string().contains("port_offset 70000"), "{err}");
+    assert!(!f.dir.path().join("record.json").exists());
+}
+
+// The cases of mockly's own reference tests (internal/pack/ref_test.go) that decide the id.
+#[test]
+fn pack_id_mirrors_mockly() {
+    for (reference, want) in [
+        (
+            "payments-team/payments-api",
+            "mockly-packs.dever.dk/payments-team/payments-api",
+        ),
+        (
+            "payments-team/payments-api:2.3.0",
+            "mockly-packs.dever.dk/payments-team/payments-api",
+        ),
+        (
+            "mockly-registry.acme.internal/payments-team/payments-api:^2.3.0",
+            "mockly-registry.acme.internal/payments-team/payments-api",
+        ),
+        ("localhost:5000/ns/name:1.0.0", "localhost:5000/ns/name"),
+        ("localhost/ns/name", "localhost/ns/name"),
+        ("acme.example/a/b:~1.4.0", "acme.example/a/b"),
+        ("a.io/ns/name:latest", "a.io/ns/name"),
+        ("a.io/ns/name:1.2.3-rc.1", "a.io/ns/name"),
+        ("a.io/my.ns/my-name_v2", "a.io/my.ns/my-name_v2"),
+        ("[::1]:5000/ns/name:1.0.0", "[::1]:5000/ns/name"),
+        ("  acme/api:^1.0.0  ", "mockly-packs.dever.dk/acme/api"),
+        ("[::1]/ns/n", "[::1]/ns/n"),
+        ("a/b#frag", "mockly-packs.dever.dk/a/b"),
+        ("A.Example.COM/ns/name:1.0.0", "A.Example.COM/ns/name"),
+    ] {
+        assert_eq!(
+            pack_id_with_default_host(reference, "mockly-packs.dever.dk").as_deref(),
+            Ok(want),
+            "{reference}"
+        );
+    }
+    for reference in [
+        "",
+        "   ",
+        "just-a-name",
+        "a.io/too/many/segments",
+        "a.io/ns/name:",
+        "a.io/UPPER/name",
+        "a.io/ns/Name",
+        "a.io/ns/-bad",
+        "a.io/ns/bad-",
+        "acme/api\n:1.0.0",
+    ] {
+        assert!(
+            pack_id_with_default_host(reference, "x.io").is_err(),
+            "{reference:?}"
+        );
+    }
+    assert_eq!(
+        pack_id_with_default_host("team/api:1.0.0", "packs.acme.internal").unwrap(),
+        "packs.acme.internal/team/api"
+    );
+}
+
+#[test]
+fn pack_entry_validation_mirrors_mockly() {
+    for (entry, want) in [
+        (PackEntry::new(" "), "ref must not be empty"),
+        (
+            PackEntry::new("a/b").port_offset(65535),
+            "port_offset 65535 is out of range",
+        ),
+        (PackEntry::new("a/b").path_prefix("orders"), "path_prefix"),
+        (PackEntry::new("a/b").path_prefix("/orders/"), "path_prefix"),
+        (PackEntry::new("a/b").path_prefix("/a//b"), "path_prefix"),
+        (PackEntry::new("a/b").path_prefix("/a/.."), "path_prefix"),
+        (PackEntry::new("a/b").path_prefix("/{id}"), "path_prefix"),
+        (
+            PackEntry::new("a/b").path_prefix("/orders\n"),
+            "path_prefix",
+        ),
+        (
+            PackEntry::new("a/b").allow(["webhook"]),
+            "unknown capability \"webhook\"",
+        ),
+        (PackEntry::new("a/b").allow([ALLOW_LOCAL_NETWORK]), "needs"),
+    ] {
+        let err = entry.validate().unwrap_err();
+        assert!(err.contains(want), "{entry:?}: {err}");
+    }
+    PackEntry::new("a/b")
+        .port_offset(65534)
+        .path_prefix("/api/v2.1~x_y-z")
+        .allow(["snmp-traps", "local-network", "global-faults"])
+        .validate()
+        .unwrap();
+    // Duplicates are fine, as in mockly.
+    PackEntry::new("a/b")
+        .allow([ALLOW_WEBHOOKS, ALLOW_WEBHOOKS])
+        .validate()
+        .unwrap();
+    assert_eq!(PackEntry::from("a/b"), PackEntry::new("a/b"));
+}
+
+#[test]
+fn an_empty_plain_ref_is_rejected_before_starting() {
+    let f = fake();
+    let Err(err) = f.start(PackOptions {
+        packs: vec![" ".into()],
+        ..Default::default()
+    }) else {
+        panic!("started with an empty ref");
+    };
+    assert!(err.to_string().contains("ref must not be empty"), "{err}");
 }

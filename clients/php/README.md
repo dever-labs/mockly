@@ -132,6 +132,19 @@ $server = MocklyServer::create(
 );
 ```
 
+An item of `packs` can also be a `PackEntry` — `new PackEntry($ref, portOffset: 100, pathPrefix: '/hooks', allow: [PackEntry::WEBHOOKS])` (capabilities `WEBHOOKS`, `SNMP_TRAPS`, `LOCAL_NETWORK`, `GLOBAL_FAULTS`) — checked with mockly's own rules before anything starts (`InvalidArgumentException`). `PackEntry::packId($ref)` turns a reference into the `host/namespace/name` the `$pack` arguments take (a host-less ref resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`):
+
+```php
+use Mockly\Driver\PackEntry;
+
+$ref = 'registry.example.com/acme/hooks:^1.0.0';
+$server = MocklyServer::create(packs: [
+    new PackEntry($ref, portOffset: 100, pathPrefix: '/hooks', allow: [PackEntry::WEBHOOKS]),
+]);
+// The pack's port 8080 is served on 8180, its mocks under /hooks.
+$calls = $server->getCalls('hook', PackEntry::packId($ref)); // 'registry.example.com/acme/hooks'
+```
+
 ### `$server->stop(): void`
 
 Kills the Mockly process and removes the temp config file.

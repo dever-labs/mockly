@@ -70,6 +70,21 @@ with MocklyContainer().with_options(options) as container:
     payments = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(8080)}"
 ```
 
+An item of `packs` can also be a `PackEntry(ref, port_offset=0, path_prefix=None, allow=())`, checked with mockly's own rules in `with_options` (`ValueError`). A pack's ports move by its `port_offset`, so expose the moved port. `pack_id(ref)` gives the `host/namespace/name` that `pack=` takes; a host-less ref resolves against `mockly-packs.dever.dk` (the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`; pass `default_host=` if you set it in the container):
+
+```python
+from mockly_testcontainers import MocklyContainer, MocklyServerOptions, PackEntry, pack_id
+
+ref = "registry.example.com/acme/hooks:^1.0.0"
+options = MocklyServerOptions(
+    packs=[PackEntry(ref, port_offset=100, allow=["webhooks"])],
+    exposed_ports=[8180],  # the pack's 8080 + 100
+)
+with MocklyContainer().with_options(options) as container:
+    hooks = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(8180)}"
+    container.wait_for_calls("hook", 1, 5, pack=pack_id(ref))
+```
+
 ### Custom YAML config
 
 ```python

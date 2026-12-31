@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	mocklydriver "github.com/dever-labs/mockly/clients/go"
 	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -191,5 +192,55 @@ func TestWithExposedPorts(t *testing.T) {
 	WithExposedPorts("8080/tcp")(&req)
 	if !reflect.DeepEqual(req.ExposedPorts, []string{HTTPPort, APIPort, "8080/tcp"}) {
 		t.Errorf("ExposedPorts = %v", req.ExposedPorts)
+	}
+}
+
+func TestWithPackEntries_WritesRemapsAndAllow(t *testing.T) {
+	req := defaultContainerRequest()
+	WithPacks("a/plain:1.0.0")(&req)
+	WithPackEntries(mocklydriver.PackEntry{
+		Ref: "localhost:5000/acme/hooks:1.0.0", PortOffset: 100, PathPrefix: "/hooks",
+		Allow: []string{mocklydriver.AllowWebhooks, mocklydriver.AllowLocalNetwork},
+	}, mocklydriver.PackEntry{Ref: "team/o'neil"})(&req)
+	got := renderedConfig(t, &req)
+	want := defaultConfig + "packs:\n" +
+		"  - ref: 'a/plain:1.0.0'\n" +
+		"  - ref: 'localhost:5000/acme/hooks:1.0.0'\n" +
+		"    path_prefix: '/hooks'\n" +
+		"    port_offset: 100\n" +
+		"    allow: ['webhooks', 'local-network']\n" +
+		"  - ref: 'team/o''neil'\n"
+	if got != want {
+		t.Errorf("config =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestWithPackEntries_InvalidEntryFailsRun(t *testing.T) {
+	for _, e := range []mocklydriver.PackEntry{
+		{Ref: "a/b", PortOffset: 65535},
+		{Ref: "a/b", PathPrefix: "/x/"},
+		{Ref: "a/b", Allow: []string{"local-network"}},
+		{Ref: " "},
+	} {
+		_, err := Run(context.Background(), WithPackEntries(e))
+		if err == nil {
+			t.Errorf("Run(%+v) succeeded", e)
+		}
+	}
+}
+
+func TestWithPacks_EmptyRefFailsRun(t *testing.T) {
+	if _, err := Run(context.Background(), WithPacks("")); err == nil || !strings.Contains(err.Error(), "ref must not be empty") {
+		t.Errorf("Run error = %v", err)
+	}
+}
+
+func TestPackID_IgnoresTheHostsDefaultRegistryEnv(t *testing.T) {
+	t.Setenv("MOCKLY_DEFAULT_REGISTRY_HOST", "packs.acme.internal")
+	if got, err := PackID("acme/api:^1.0.0"); err != nil || got != "mockly-packs.dever.dk/acme/api" {
+		t.Errorf("PackID = %q, %v", got, err)
+	}
+	if got, _ := PackID("registry.example.com/acme/api:1.2.0"); got != "registry.example.com/acme/api" {
+		t.Errorf("PackID = %q", got)
 	}
 }

@@ -3,6 +3,8 @@ import { resolve } from 'path'
 import { inspect } from 'util'
 import { GenericContainer, Wait } from 'testcontainers'
 import { registryTokenEnv } from './registryToken.js'
+import { toPackSpec, validatePackEntry } from './packEntry.js'
+import type { PackEntry } from './packEntry.js'
 import type { StartedTestContainer } from 'testcontainers'
 import type {
   ActiveScenariosResponse,
@@ -76,6 +78,7 @@ export class MocklyContainerBuilder {
     if (opts.lockFile && !existsSync(opts.lockFile)) {
       throw new Error(`lockFile ${opts.lockFile} does not exist`)
     }
+    for (const entry of opts.packs ?? []) validatePackEntry(entry)
     const tokens = registryTokenEnv(opts.registryTokens)
     const configYaml = withPacks(this.inlineConfig ?? buildConfigYaml(opts), opts.packs ?? [])
     const cmd = ['start', '-c', CONTAINER_CONFIG_PATH]
@@ -119,15 +122,24 @@ export class MocklyContainerBuilder {
  * has a top-level packs: key already: YAML forbids the duplicate key, and
  * mockly would see only one of the two lists.
  */
-function withPacks(configYaml: string, refs: string[]): string {
-  if (refs.length === 0) return configYaml
+function withPacks(configYaml: string, packs: Array<string | PackEntry>): string {
+  if (packs.length === 0) return configYaml
   if (/^packs[ \t]*:/m.test(configYaml)) {
     throw new Error(
       'the inline config already has a top-level packs: block; list every pack there or in options.packs, not both',
     )
   }
   const sep = configYaml === '' || configYaml.endsWith('\n') ? '' : '\n'
-  return configYaml + sep + 'packs:\n' + refs.map((ref) => `  - ref: ${yamlString(ref)}\n`).join('')
+  return configYaml + sep + 'packs:\n' + packs.map(packYaml).join('')
+}
+
+function packYaml(entry: string | PackEntry): string {
+  const spec = toPackSpec(entry)
+  let out = `  - ref: ${yamlString(spec.ref as string)}\n`
+  if (spec.path_prefix !== undefined) out += `    path_prefix: ${yamlString(spec.path_prefix as string)}\n`
+  if (spec.port_offset !== undefined) out += `    port_offset: ${spec.port_offset as number}\n`
+  if (spec.allow !== undefined) out += `    allow: [${(spec.allow as string[]).map(yamlString).join(', ')}]\n`
+  return out
 }
 
 export class StartedMocklyContainer {

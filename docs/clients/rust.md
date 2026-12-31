@@ -107,6 +107,7 @@ let server = MocklyServer::create_with_packs(
 | Field | Description |
 |---|---|
 | `packs` | Pack references (the `ref` of a `packs:` entry), written to the generated config's `packs:` list. |
+| `pack_entries` | Packs with [remaps](../packs/using-packs.md#remaps-path_prefix-and-port_offset) and [capabilities](../packs/using-packs.md#capabilities-allow), written after `packs`: `PackEntry::new(ref)` with `.port_offset(u32)` (0–65534), `.path_prefix("/orders")` and `.allow([ALLOW_WEBHOOKS, ..])`. Checked with mockly's own rules (`PackEntry::validate`) before anything starts. |
 | `lock_file` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `update_lock` is set (the write-back then creates it). |
 | `update_lock` | After a successful start, write the lock Mockly ended up with back to `lock_file` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozen_lockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
@@ -115,9 +116,33 @@ let server = MocklyServer::create_with_packs(
 | `startup_timeout` | How long each start attempt waits for the management API (`None`: 5 seconds; zero is an error). |
 | `registry_tokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`registry_token_env_var(host)` gives the name). `PackOptions`'s `Debug` never prints them. |
 
+A pack that needs a port of its own and may fire its webhooks:
+
+```rust
+use mockly_driver::{pack_id, PackEntry, ALLOW_LOCAL_NETWORK, ALLOW_WEBHOOKS};
+
+let reference = "mockly-registry.acme.internal/orders-team/orders-api:^1.4.0";
+let server = MocklyServer::create_with_packs(
+    ServerOptions::default(),
+    PackOptions {
+        pack_entries: vec![PackEntry::new(reference)
+            .port_offset(100) // the pack's HTTP port 8080 becomes 8180
+            .path_prefix("/orders")
+            .allow([ALLOW_WEBHOOKS, ALLOW_LOCAL_NETWORK])],
+        ..Default::default()
+    },
+)?;
+let calls = server.get_calls_in_pack(Some(&pack_id(reference)?), "create-order")?;
+```
+
+`pack_id(ref)` returns the `host/namespace/name` id the `*_in_pack` helpers
+take, reading the reference as mockly does: a reference without a host
+resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`
+(`pack_id_with_default_host(ref, host)` names it explicitly).
+
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
 directory), shared with the `mockly` CLI. A pack's mocks are served on the
-ports the pack declares — an HTTP pack on its own port is reachable at
+ports the pack declares, plus its `port_offset` — an HTTP pack on its own port is reachable at
 `http://127.0.0.1:<that port>`, not at `server.http_base`.
 
 ## API reference
@@ -399,6 +424,10 @@ fn returns_user_from_container() -> Result<(), Box<dyn std::error::Error>> {
 
 - `MocklyImage::with_inline_config(yaml)`
 - Mock packs: `with_pack(ref)` (appended to the config as `packs:`),
+  `with_pack_entry(PackEntry)` (a pack with `port_offset`, `path_prefix` and
+  `allow`), `mockly_testcontainers::pack_id(ref)` (the id the `*_in_pack`
+  helpers take; a host-less ref resolves against `mockly-packs.dever.dk`, since
+  the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`),
   `with_lock_file(path)` (copied to `/config/mockly.lock`; panics if it can't be read,
   `try_with_lock_file(path)?` returns an `Err`),
   `with_frozen_lockfile()`, `with_offline()`, `with_deny_yanked()` (offline with deny-yanked
@@ -406,7 +435,7 @@ fn returns_user_from_container() -> Result<(), Box<dyn std::error::Error>> {
   (container environment), `with_cache_dir(path)` (bind-mounted as
   `MOCKLY_CACHE_DIR`; writable by UID 65532 for downloads and
   `--frozen-lockfile`) and `with_exposed_port(port)` for ports a pack's own
-  servers listen on
+  servers listen on — the pack's port plus its `port_offset`
 - `MocklyContainer::http_base()` / `api_base()`
 - `add_mock`, `delete_mock`, `reset`
 - `activate_scenario`, `deactivate_scenario`

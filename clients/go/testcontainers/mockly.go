@@ -68,13 +68,55 @@ func WithInlineConfig(yaml string) Option {
 // WithPacks declares mock packs ("[host/]namespace/name[:tag]", the ref of
 // a mockly.yaml packs: entry), appended to the config as a top-level
 // packs: block. [Run] fails when a config given to [WithInlineConfig] has
-// a packs: block of its own: list every pack in one place. A pack's own servers listen on the ports the pack
-// declares; expose those with your own Option if the test needs them.
+// a packs: block of its own: list every pack in one place. A pack's own
+// servers listen on the ports the pack declares (plus its port offset, see
+// [WithPackEntries]); expose those with [WithExposedPorts] if the test needs
+// them.
 func WithPacks(refs ...string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
 		src := configSourceOf(req)
-		src.packs = append(src.packs, refs...)
+		for _, ref := range refs {
+			entry := mocklydriver.PackEntry{Ref: ref}
+			if err := entry.Validate(); err != nil {
+				src.fail(err)
+			}
+			src.packs = append(src.packs, entry)
+		}
 	}
+}
+
+// WithPackEntries declares mock packs with remaps or capabilities — a port
+// offset, a path prefix, allow — appended to the packs: block like
+// [WithPacks]. [Run] fails on an entry mockly would refuse
+// ([mocklydriver.PackEntry.Validate]). A pack whose HTTP server listens on
+// 8080 and gets PortOffset 100 serves on 8180 in the container:
+//
+//	testcontainersmockly.Run(ctx,
+//		testcontainersmockly.WithPackEntries(mocklydriver.PackEntry{
+//			Ref: "registry.example.com/acme/hooks:1.0.0", PortOffset: 100,
+//			Allow: []string{mocklydriver.AllowWebhooks},
+//		}),
+//		testcontainersmockly.WithExposedPorts("8180/tcp"))
+func WithPackEntries(entries ...mocklydriver.PackEntry) Option {
+	return func(req *testcontainers.GenericContainerRequest) {
+		src := configSourceOf(req)
+		for _, e := range entries {
+			if err := e.Validate(); err != nil {
+				src.fail(err)
+			}
+		}
+		src.packs = append(src.packs, entries...)
+	}
+}
+
+// PackID returns the "host/namespace/name" id of a pack reference, for
+// [InPack]. A reference without a host resolves against
+// [mocklydriver.DefaultRegistryHost]: the container does not see this
+// process's MOCKLY_DEFAULT_REGISTRY_HOST. If you set that variable in the
+// container, use [mocklydriver.PackIDWithDefaultHost], or write the host in
+// the reference.
+func PackID(ref string) (string, error) {
+	return mocklydriver.PackIDWithDefaultHost(ref, mocklydriver.DefaultRegistryHost)
 }
 
 // WithLockFile copies the project's mockly.lock (a host path) next to the
@@ -184,7 +226,8 @@ func WithCacheDir(hostDir string) Option {
 }
 
 // WithExposedPorts exposes more container ports (e.g. "8080/tcp"), such as
-// those a pack's own servers listen on; read them with MappedPort.
+// those a pack's own servers listen on — the port the pack declares plus
+// the entry's PortOffset; read them with MappedPort.
 func WithExposedPorts(ports ...string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
 		req.ExposedPorts = append(req.ExposedPorts, ports...)
@@ -214,7 +257,7 @@ func withoutFile(files []testcontainers.ContainerFile, path string) []testcontai
 // WithInlineConfig and WithPacks combine in any order.
 type configSource struct {
 	yaml  string
-	packs []string
+	packs []mocklydriver.PackEntry
 	err   error
 	// tokenHosts maps a token's env var to the host [WithRegistryTokens] got it for.
 	tokenHosts map[string]string
@@ -241,8 +284,22 @@ func (c *configSource) render() string {
 		sb.WriteString("\n")
 	}
 	sb.WriteString("packs:\n")
-	for _, ref := range c.packs {
-		sb.WriteString("  - ref: '" + strings.ReplaceAll(ref, "'", "''") + "'\n")
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	for _, p := range c.packs {
+		sb.WriteString("  - ref: " + quote(p.Ref) + "\n")
+		if p.PathPrefix != "" {
+			sb.WriteString("    path_prefix: " + quote(p.PathPrefix) + "\n")
+		}
+		if p.PortOffset != 0 {
+			sb.WriteString(fmt.Sprintf("    port_offset: %d\n", p.PortOffset))
+		}
+		if len(p.Allow) > 0 {
+			quoted := make([]string, len(p.Allow))
+			for i, a := range p.Allow {
+				quoted[i] = quote(a)
+			}
+			sb.WriteString("    allow: [" + strings.Join(quoted, ", ") + "]\n")
+		}
 	}
 	return sb.String()
 }

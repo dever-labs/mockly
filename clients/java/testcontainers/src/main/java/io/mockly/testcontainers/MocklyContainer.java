@@ -16,6 +16,7 @@ import io.mockly.driver.model.MockResponse;
 import io.mockly.driver.model.MockResponsePatch;
 import io.mockly.driver.model.Scenario;
 import io.mockly.driver.model.ScenarioPatch;
+import io.mockly.driver.PackEntry;
 import io.mockly.driver.RegistryTokens;
 import org.testcontainers.containers.BindMode;
 import org.testcontainers.containers.GenericContainer;
@@ -36,7 +37,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -73,7 +73,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
             .build();
 
     private String configuredYaml = DEFAULT_CONFIG;
-    private final List<String> packs = new ArrayList<>();
+    private final List<PackEntry> packs = new ArrayList<>();
     private Path lockFile;
     private boolean frozenLockfile;
     private boolean offline;
@@ -110,14 +110,52 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
      * to the config — the default one or {@link #withInlineConfig(String)}'s — as a top-level
      * {@code packs:} block. Starting fails when the inline config has a {@code packs:} block of
      * its own: list every pack in one place. A pack's mocks are served on the ports the pack
-     * declares: expose them with {@link #addExposedPort(Integer)}.
+     * declares (plus its port offset, see {@link #withPackEntries(PackEntry...)}): expose them
+     * with {@link #addExposedPort(Integer)}.
      *
      * @param refs pack references
      * @return this container
+     * @throws IllegalArgumentException for an empty reference
      */
     public MocklyContainer withPacks(String... refs) {
-        packs.addAll(Arrays.asList(refs));
+        for (String ref : refs) {
+            PackEntry entry = PackEntry.of(ref);
+            entry.validate();
+            packs.add(entry);
+        }
         return this;
+    }
+
+    /**
+     * Declares mock packs with remaps or capabilities, appended like {@link #withPacks(String...)}.
+     * A pack's ports move by its port offset, so expose the moved port: a pack on 8080 with
+     * {@code PackEntry.of(ref).withPortOffset(100)} is served on 8180 in the container
+     * ({@code addExposedPort(8180)}, then {@code getMappedPort(8180)}).
+     *
+     * @param entries pack entries
+     * @return this container
+     * @throws IllegalArgumentException for an entry mockly would refuse (see {@link PackEntry#validate()})
+     */
+    public MocklyContainer withPackEntries(PackEntry... entries) {
+        for (PackEntry entry : entries) {
+            entry.validate();
+            packs.add(entry);
+        }
+        return this;
+    }
+
+    /**
+     * Returns the {@code host/namespace/name} id of a pack reference, for the {@code pack}
+     * argument of the call, scenario and state helpers. A reference without a host resolves
+     * against {@link PackEntry#DEFAULT_REGISTRY_HOST}: the container does not see this
+     * process's {@code MOCKLY_DEFAULT_REGISTRY_HOST} (use
+     * {@link PackEntry#packId(String, String)} if you set it in the container).
+     *
+     * @param ref pack reference
+     * @return the pack id
+     */
+    public static String packId(String ref) {
+        return PackEntry.packId(ref, PackEntry.DEFAULT_REGISTRY_HOST);
     }
 
     /**
@@ -227,10 +265,27 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
             sb.append('\n');
         }
         sb.append("packs:\n");
-        for (String ref : packs) {
-            sb.append("  - ref: '").append(ref.replace("'", "''")).append("'\n");
+        for (PackEntry p : packs) {
+            sb.append("  - ref: ").append(yamlStr(p.getRef())).append('\n');
+            if (p.getPathPrefix() != null && !p.getPathPrefix().isEmpty()) {
+                sb.append("    path_prefix: ").append(yamlStr(p.getPathPrefix())).append('\n');
+            }
+            if (p.getPortOffset() != 0) {
+                sb.append("    port_offset: ").append(p.getPortOffset()).append('\n');
+            }
+            if (!p.getAllow().isEmpty()) {
+                List<String> quoted = new ArrayList<>();
+                for (String a : p.getAllow()) {
+                    quoted.add(yamlStr(a));
+                }
+                sb.append("    allow: [").append(String.join(", ", quoted)).append("]\n");
+            }
         }
         return sb.toString();
+    }
+
+    private static String yamlStr(String s) {
+        return "'" + s.replace("'", "''") + "'";
     }
 
     List<String> getStartCommand() {

@@ -64,12 +64,25 @@ Use `Mockly.Driver` when you prefer running the native Mockly binary directly fr
 | Method | Description |
 |---|---|
 | `WithPacks(params string[] refs)` | Append a top-level `packs:` block to the config (default, inline or from `WithOptions`). |
+| `WithPackEntries(params PackEntry[] entries)` | The same for packs with remaps and capabilities (`new PackEntry(ref) { PortOffset, PathPrefix, Allow }`), checked with mockly's own rules. |
+| `MocklyBuilder.PackId(ref)` | The `host/namespace/name` the `pack` overloads take. A host-less ref resolves against `mockly-packs.dever.dk`: the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST` (pass the host as the second argument if you set it in the container). |
 | `WithLockFile(string path)` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
 | `WithFrozenLockfile()` / `WithOffline()` / `WithDenyYanked()` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `WithRegistryToken(host, token)` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
 | `WithCacheDir(string path)` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 
-A pack's mocks are served on the ports the pack declares; publish them with `WithPortBinding(port, true)`.
+A pack's mocks are served on the ports the pack declares, plus its `PortOffset`; publish them with `WithPortBinding(port, true)`:
+
+```csharp
+const string PackRef = "registry.example.com/acme/hooks:^1.0.0";
+await using var mockly = new MocklyBuilder()
+    .WithPackEntries(new PackEntry(PackRef) { PortOffset = 100, Allow = [PackCapabilities.Webhooks] })
+    .WithPortBinding(8180, true) // the pack's 8080 + 100
+    .Build();
+await mockly.StartAsync();
+var hooksBase = $"http://{mockly.Hostname}:{mockly.GetMappedPublicPort(8180)}";
+var calls = await mockly.GetCallsAsync("hook", MocklyBuilder.PackId(PackRef));
+```
 
 ### Custom YAML config
 

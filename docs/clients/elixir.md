@@ -90,14 +90,16 @@ as `Container` functions:
 
 | Function | Description |
 |---|---|
-| `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`) to the config as a top-level `packs:` block (default or inline config). Building the container raises when the inline config has a `packs:` block of its own: list every pack in one place. |
+| `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`, or entries with `:port_offset`, `:path_prefix` and `:allow`) to the config as a top-level `packs:` block (default or inline config). Building the container raises when the inline config has a `packs:` block of its own: list every pack in one place. |
+| `with_pack/3` | Append one mock pack with its remaps and capabilities: `with_pack(config, ref, port_offset: 100, path_prefix: "/hooks", allow: ["webhooks"])`. Raises `ArgumentError` for an entry mockly would refuse (mockly's own rules). |
+| `pack_id/1`, `pack_id/2` | `{:ok, "host/namespace/name"}` for a reference, the id the client's `pack:` option takes. A host-less ref resolves against `mockly-packs.dever.dk` (the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`; pass the host as the second argument if you set it in the container). `Mockly.Testcontainers.Pack.pack_id!/1` raises instead. |
 | `with_lock_file/2` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. Building the container raises when the file can't be read (e.g. it does not exist). |
 | `with_frozen_lockfile/1`, `with_offline/1`, `with_deny_yanked/1` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. Offline with deny-yanked raises `ArgumentError` when the container is built. |
 | `with_registry_token/3` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment (raises `ArgumentError`, naming the host only, for an invalid host; `inspect/1` of the struct leaves the environment out). `Mockly.Testcontainers.RegistryTokens.env_var_name/1` gives the name. |
 | `with_cache_dir/2` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
-| `with_exposed_port/2` | Expose a port a pack's own server listens on (`Testcontainers.get_port(container, port)`). |
+| `with_exposed_port/2` | Expose a port a pack's own server listens on — the pack's port plus its `:port_offset` (`Testcontainers.get_port(container, port)`). |
 
-A pack's mocks are served on the ports the pack declares:
+A pack's mocks are served on the ports the pack declares, plus its `:port_offset`:
 
 ```elixir
 config =
@@ -110,6 +112,25 @@ config =
 
 {:ok, container} = Testcontainers.start_container(config)
 payments = "http://localhost:#{Testcontainers.get_port(container, 8080)}"
+```
+
+A pack with a port of its own that may fire its webhooks:
+
+```elixir
+ref = "mockly-registry.acme.internal/orders-team/orders-api:^1.4.0"
+
+config =
+  Container.new()
+  |> Container.with_pack(ref,
+    port_offset: 100,          # the pack's HTTP port 8080 becomes 8180
+    path_prefix: "/orders",
+    allow: ["webhooks", "local-network"]
+  )
+  |> Container.with_exposed_port(8180)
+
+{:ok, container} = Testcontainers.start_container(config)
+{:ok, pack} = Container.pack_id(ref)
+{:ok, calls} = Client.get_calls(Container.api_base_url(container), "create-order", pack: pack)
 ```
 
 See [Limitations](index.md#limitations) for what the pack options can't do yet.

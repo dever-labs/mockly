@@ -21,7 +21,7 @@ const DEFAULT_CONFIG: &str =
 pub struct MocklyImage {
     tag: String,
     config_yaml: String,
-    packs: Vec<String>,
+    packs: Vec<mockly_driver::PackEntry>,
     lock: Option<Vec<u8>>,
     flags: Vec<&'static str>,
     env: Vec<(String, String)>,
@@ -99,8 +99,8 @@ impl MocklyImage {
             yaml.push('\n');
         }
         yaml.push_str("packs:\n");
-        for r in &self.packs {
-            yaml.push_str(&format!("  - ref: '{}'\n", r.replace('\'', "''")));
+        for entry in &self.packs {
+            yaml.push_str(&entry.to_yaml());
         }
         yaml
     }
@@ -128,10 +128,37 @@ impl MocklyImage {
     ///
     /// # Panics
     ///
-    /// If the inline config has a top-level `packs:` block of its own: list every pack in one
-    /// place.
-    pub fn with_pack(mut self, reference: impl Into<String>) -> Self {
-        self.packs.push(reference.into());
+    /// If the reference is empty, or the inline config has a top-level `packs:` block of its
+    /// own: list every pack in one place.
+    pub fn with_pack(self, reference: impl Into<String>) -> Self {
+        self.with_pack_entry(mockly_driver::PackEntry::new(reference))
+    }
+
+    /// Declares a mock pack with remaps or capabilities, appended like
+    /// [`with_pack`](Self::with_pack). A pack's ports move by its port offset, so expose the
+    /// moved port: a pack on 8080 with `.port_offset(100)` is served on 8180 in the container.
+    ///
+    /// ```
+    /// use mockly_testcontainers::{MocklyImage, PackEntry, ALLOW_WEBHOOKS};
+    ///
+    /// let image = MocklyImage::default()
+    ///     .with_pack_entry(
+    ///         PackEntry::new("registry.example.com/acme/hooks:^1.0.0")
+    ///             .port_offset(100)
+    ///             .allow([ALLOW_WEBHOOKS]),
+    ///     )
+    ///     .with_exposed_port(8180); // the pack's 8080 + 100
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If mockly would refuse the entry (see [`PackEntry::validate`](mockly_driver::PackEntry::validate)),
+    /// or as [`with_pack`](Self::with_pack).
+    pub fn with_pack_entry(mut self, entry: mockly_driver::PackEntry) -> Self {
+        if let Err(e) = entry.validate() {
+            panic!("{e}");
+        }
+        self.packs.push(entry);
         self.rebuild()
     }
 
@@ -256,8 +283,9 @@ impl MocklyImage {
         self
     }
 
-    /// Exposes another container port, e.g. one a pack's own server listens on; read it with
-    /// `get_host_port_ipv4` on the container.
+    /// Exposes another container port, e.g. one a pack's own server listens on (the port the
+    /// pack declares plus its entry's port offset); read it with `get_host_port_ipv4` on the
+    /// container.
     pub fn with_exposed_port(mut self, port: u16) -> Self {
         self.ports.push(ContainerPort::Tcp(port));
         self
@@ -352,14 +380,58 @@ mod tests {
         for image in [a, b] {
             assert_eq!(
                 image.rendered_config(),
-                "protocols: {}\npacks:\n  - ref: 'a/b:1.0.0'\n"
+                "protocols: {}\npacks:\n  - ref: \"a/b:1.0.0\"\n"
             );
         }
         let image = MocklyImage::default().with_pack("team/o'neil");
         assert!(image
             .rendered_config()
-            .ends_with("packs:\n  - ref: 'team/o''neil'\n"));
+            .ends_with("packs:\n  - ref: \"team/o'neil\"\n"));
         assert_eq!(image.copy_to_sources().into_iter().count(), 1);
+    }
+
+    #[test]
+    fn pack_entries_are_written_with_remaps_and_allow() {
+        let image = MocklyImage::default()
+            .with_inline_config("protocols: {}")
+            .with_pack("a/plain:1.0.0")
+            .with_pack_entry(
+                mockly_driver::PackEntry::new("team/o'neil:1.0.0")
+                    .port_offset(100)
+                    .path_prefix("/hooks")
+                    .allow(["webhooks", "local-network"]),
+            );
+        assert_eq!(
+            image.rendered_config(),
+            "protocols: {}\npacks:\n  - ref: \"a/plain:1.0.0\"\n  - ref: \"team/o'neil:1.0.0\"\n    \
+             path_prefix: \"/hooks\"\n    port_offset: 100\n    allow: [\"webhooks\", \"local-network\"]\n"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "port_offset 65535 is out of range")]
+    fn an_invalid_pack_entry_panics() {
+        let _ = MocklyImage::default()
+            .with_pack_entry(mockly_driver::PackEntry::new("a/b").port_offset(65535));
+    }
+
+    #[test]
+    #[should_panic(expected = "ref must not be empty")]
+    fn an_empty_pack_ref_panics() {
+        let _ = MocklyImage::default().with_pack(" ");
+    }
+
+    #[test]
+    fn pack_id_uses_the_built_in_default_host() {
+        assert_eq!(crate::pack_id("[::1]/ns/n").unwrap(), "[::1]/ns/n");
+        assert_eq!(
+            crate::pack_id("acme/api:^1.0.0").unwrap(),
+            "mockly-packs.dever.dk/acme/api"
+        );
+        assert_eq!(
+            crate::pack_id("registry.example.com/acme/api:1.2.0").unwrap(),
+            "registry.example.com/acme/api"
+        );
     }
 
     #[test]
@@ -414,7 +486,7 @@ mod tests {
             .with_pack("a/b:1.0.0");
         assert!(nested
             .rendered_config()
-            .ends_with("packs:\n  - ref: 'a/b:1.0.0'\n"));
+            .ends_with("packs:\n  - ref: \"a/b:1.0.0\"\n"));
     }
 
     #[test]

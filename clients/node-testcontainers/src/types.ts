@@ -1,3 +1,5 @@
+import type { PackEntry } from './packEntry.js'
+
 /** Request matching criteria for an HTTP mock. */
 export interface MockRequest {
   method: string
@@ -113,12 +115,14 @@ export interface MocklyServerOptions {
   /**
    * Mock packs to merge in at startup: references as in a `packs:` entry's
    * `ref` (`[host/]namespace/name[:tag]`), appended to the config (the
-   * generated one or the inline one) as a top-level `packs:` block. A pack's
-   * mocks are served on the ports the pack declares (see `exposedPorts`). An
+   * generated one or the inline one) as a top-level `packs:` block — or
+   * {@link PackEntry} objects with a `portOffset`, `pathPrefix` or `allow`
+   * list. A pack's mocks are served on the ports the pack declares, plus its
+   * `portOffset` (see `exposedPorts`). An
    * inline config with a `packs:` block of its own can't be combined with
    * this: list every pack in one place.
    */
-  packs?: string[]
+  packs?: Array<string | PackEntry>
   /**
    * Host path of the project's `mockly.lock`, copied to `/config/mockly.lock`,
    * next to the config, so the versions it pins are used. `start()` fails when
@@ -143,6 +147,10 @@ export interface MocklyServerOptions {
    * `--frozen-lockfile`.
    */
   cacheDir?: string
-  /** More container ports to expose, e.g. those a pack's own servers listen on. */
+  /**
+   * More container ports to expose, e.g. those a pack's own servers listen
+   * on: the port the pack declares plus its entry's `portOffset` (a pack on
+   * 8080 with `portOffset: 100` needs 8180).
+   */
   exposedPorts?: number[]
 }

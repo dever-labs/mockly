@@ -10,6 +10,7 @@ from typing import Any
 
 from testcontainers.core.container import DockerContainer
 
+from ._pack import PackLike, pack_yaml, validate_pack_entry
 from ._registry_token import registry_token_env
 from ._types import (
     ActiveScenariosResponse,
@@ -42,6 +43,8 @@ protocols:
 
 
 def _check_pack_flags(opts: MocklyServerOptions) -> None:
+    for pack in opts.packs:
+        validate_pack_entry(pack)
     if opts.offline and opts.deny_yanked:
         raise ValueError(
             "deny_yanked can't be combined with offline: "
@@ -104,6 +107,9 @@ class MocklyContainer(DockerContainer):
             else:  # testcontainers < 4.10
                 self.with_volume_mapping(os.path.abspath(opts.lock_file), CONTAINER_LOCK_PATH, "ro")
             self._lock_copied = True
+        # Rendered first: a config that can't take the packs must not leave
+        # a temporary file behind in the working directory.
+        config_yaml = _with_packs(self._config_yaml, opts.packs)
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -112,7 +118,7 @@ class MocklyContainer(DockerContainer):
             dir=os.getcwd(),
             delete=False,
         ) as config_file:
-            config_file.write(_with_packs(self._config_yaml, opts.packs))
+            config_file.write(config_yaml)
             self._config_host_path = config_file.name
         # The mockly image runs as a non-root user, so the bind-mounted
         # config file must be world-readable (tempfile defaults to 0600,
@@ -337,7 +343,7 @@ class MocklyContainer(DockerContainer):
             ) from exc
 
 
-def _with_packs(config_yaml: str, packs: list[str]) -> str:
+def _with_packs(config_yaml: str, packs: "list[PackLike]") -> str:
     """Append a top-level packs: block for ``packs`` to a config.
 
     Raises ValueError when the config has a top-level ``packs:`` key already:
@@ -351,7 +357,7 @@ def _with_packs(config_yaml: str, packs: list[str]) -> str:
             "list every pack there or in MocklyServerOptions.packs, not both"
         )
     sep = "" if config_yaml == "" or config_yaml.endswith("\n") else "\n"
-    return config_yaml + sep + "packs:\n" + "".join(f"  - ref: {_yaml_str(ref)}\n" for ref in packs)
+    return config_yaml + sep + pack_yaml(packs)
 
 
 def _render_config(http_port: int, api_port: int, scenarios: list[Scenario] | None) -> str:

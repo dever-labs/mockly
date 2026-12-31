@@ -106,6 +106,22 @@ const container = await new MocklyContainerBuilder()
 const paymentsBase = `http://${container.getHost()}:${container.getMappedPort(8080)}`
 ```
 
+An entry of `packs` can also be a `PackEntry` — `{ ref, portOffset?, pathPrefix?, allow? }` — checked with mockly's own rules before a container is created. A pack's ports move by its `portOffset`, so expose the moved port. `packId(ref)` gives the `host/namespace/name` the `{ pack }` option takes; a host-less ref resolves against `mockly-packs.dever.dk` (the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`; pass `{ defaultHost }` if you set it in the container):
+
+```ts
+import { MocklyContainerBuilder, packId } from '@dever-labs/mockly-testcontainers'
+
+const ref = 'registry.example.com/acme/hooks:^1.0.0'
+const container = await new MocklyContainerBuilder()
+  .withOptions({
+    packs: [{ ref, portOffset: 100, allow: ['webhooks'] }],
+    exposedPorts: [8180], // the pack's 8080 + 100
+  })
+  .start()
+const hooksBase = `http://${container.getHost()}:${container.getMappedPort(8180)}`
+await container.waitForCalls('hook', 1, '5s', { pack: packId(ref) })
+```
+
 ## Started container API
 
 | Method | Description |

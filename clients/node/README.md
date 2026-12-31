@@ -186,7 +186,20 @@ const server = await MocklyServer.create({
 })
 ```
 
-A pack's mocks are served on the ports the pack declares.
+An entry of `packs` can also be a `PackEntry` — `{ ref, portOffset?, pathPrefix?, allow? }` — to give the pack a port of its own, confine it to a path prefix, or grant it capabilities (`'webhooks'`, `'snmp-traps'`, `'local-network'`, `'global-faults'`). Entries are checked with mockly's own rules before anything starts. `packId(ref)` turns a reference into the `host/namespace/name` the `{ pack }` option takes (a host-less ref resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`):
+
+```ts
+import { MocklyServer, packId } from '@dever-labs/mockly-driver'
+
+const ref = 'registry.example.com/acme/hooks:^1.0.0'
+const server = await MocklyServer.create({
+  packs: [{ ref, portOffset: 100, pathPrefix: '/hooks', allow: ['webhooks'] }],
+})
+// The pack's port 8080 is served on 8180, its mocks under /hooks.
+const calls = await server.getCalls('hook', { pack: packId(ref) }) // 'registry.example.com/acme/hooks'
+```
+
+A pack's mocks are served on the ports the pack declares, plus its `portOffset`.
 
 ### Fault injection
 

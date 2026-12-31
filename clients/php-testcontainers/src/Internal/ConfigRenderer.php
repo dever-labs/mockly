@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mockly\Testcontainers\Internal;
 
 use Mockly\Testcontainers\Model\Scenario;
+use Mockly\Testcontainers\PackEntry;
 
 /**
  * Renders the Mockly YAML config copied into the container before starting it.
@@ -81,7 +82,7 @@ final class ConfigRenderer
     /**
      * Appends a top-level packs: block for $packs to a config.
      *
-     * @param list<string> $packs
+     * @param list<string|PackEntry> $packs
      * @throws \InvalidArgumentException when $yaml has a top-level packs: key already (YAML forbids
      *     a duplicate key, and Mockly would see only one of the two lists)
      */
@@ -99,8 +100,8 @@ final class ConfigRenderer
             $yaml .= "\n";
         }
         $yaml .= "packs:\n";
-        foreach ($packs as $ref) {
-            $yaml .= '  - ref: ' . self::yamlStr($ref) . "\n";
+        foreach ($packs as $pack) {
+            $yaml .= implode("\n", PackEntry::of($pack)->toYamlLines()) . "\n";
         }
 
         return $yaml;

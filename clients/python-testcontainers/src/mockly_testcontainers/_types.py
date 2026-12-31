@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Union
+
+from ._pack import PackEntry
 
 
 @dataclass
@@ -93,12 +95,13 @@ class FaultConfig:
 @dataclass
 class MocklyServerOptions:
     scenarios: list[Scenario] = field(default_factory=list)
-    # Mock pack references (the ``ref`` of a ``packs:`` entry), appended to
-    # the config (generated or inline) as a top-level ``packs:`` block. A
-    # pack's mocks are served on the ports the pack declares (see
-    # ``exposed_ports``). An inline config with a ``packs:`` block of its own
-    # can't be combined with this: list every pack in one place.
-    packs: list[str] = field(default_factory=list)
+    # Mock pack references (the ``ref`` of a ``packs:`` entry) or PackEntry
+    # objects (with port_offset, path_prefix and allow), appended to the
+    # config (generated or inline) as a top-level ``packs:`` block. A pack's
+    # mocks are served on the ports the pack declares plus its port_offset
+    # (see ``exposed_ports``). An inline config with a ``packs:`` block of
+    # its own can't be combined with this: list every pack in one place.
+    packs: list[Union[str, PackEntry]] = field(default_factory=list)
     # Host path of the project's mockly.lock, copied to /config/mockly.lock
     # (next to the config) so the versions it pins are used. Starting fails
     # when the file does not exist.
@@ -117,5 +120,7 @@ class MocklyServerOptions:
     # container runs as UID 65532, which must be able to write to it for
     # downloads and --frozen-lockfile.
     cache_dir: Optional[str] = None
-    # More container ports to expose, e.g. those a pack's own servers use.
+    # More container ports to expose, e.g. those a pack's own servers use:
+    # the port the pack declares plus its entry's port_offset (a pack on 8080
+    # with port_offset=100 needs 8180).
     exposed_ports: list[int] = field(default_factory=list)

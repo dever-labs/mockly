@@ -45,7 +45,8 @@ vi.mock('testcontainers', () => ({
 
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { join, resolve } from 'path'
+import { inspect } from 'util'
 import {
   API_PORT,
   CONTAINER_CACHE_DIR,
@@ -489,13 +490,12 @@ packs:
         lockFile: lock,
         frozenLockfile: true,
         offline: true,
-        denyYanked: true,
         registryTokens: { 'localhost:5055': 'tok' },
         cacheDir: '/host/cache',
         exposedPorts: [8080],
       }).start()
       expect(genericContainerMocks.chain.withCommand).toHaveBeenCalledWith(
-        ['start', '-c', CONTAINER_CONFIG_PATH, '--frozen-lockfile', '--offline', '--deny-yanked'])
+        ['start', '-c', CONTAINER_CONFIG_PATH, '--frozen-lockfile', '--offline'])
       expect(genericContainerMocks.chain.withExposedPorts).toHaveBeenCalledWith(HTTP_PORT, API_PORT, 8080)
       expect(genericContainerMocks.chain.withCopyFilesToContainer).toHaveBeenCalledWith(
         [{ source: lock, target: CONTAINER_LOCK_PATH, mode: 0o644 }])
@@ -509,6 +509,31 @@ packs:
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('passes --deny-yanked', async () => {
+    await new MocklyContainerBuilder().withOptions({ denyYanked: true }).start()
+    expect(genericContainerMocks.chain.withCommand).toHaveBeenCalledWith(['start', '-c', CONTAINER_CONFIG_PATH, '--deny-yanked'])
+  })
+
+  it('rejects denyYanked with offline before creating a container', async () => {
+    await expect(new MocklyContainerBuilder().withOptions({ offline: true, denyYanked: true }).start())
+      .rejects.toThrow("can't be combined with offline")
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('mounts a relative cache dir by its absolute path', async () => {
+    await new MocklyContainerBuilder().withOptions({ cacheDir: 'cache' }).start()
+    expect(genericContainerMocks.chain.withBindMounts).toHaveBeenCalledWith(
+      [{ source: resolve('cache'), target: CONTAINER_CACHE_DIR, mode: 'rw' }])
+  })
+
+  it('does not show registry tokens when inspected', () => {
+    const builder = new MocklyContainerBuilder().withOptions({ packs: ['a/b:1.0.0'], registryTokens: { 'localhost:5055': 's3cr3t' } })
+    const shown = inspect(builder, { depth: 5 }) + inspect({ builder })
+    expect(shown).toContain('localhost:5055')
+    expect(shown).toContain('a/b:1.0.0')
+    expect(shown).not.toContain('s3cr3t')
   })
 
   it('skips a lock file that does not exist', async () => {

@@ -1,4 +1,6 @@
 import { existsSync } from 'fs'
+import { resolve } from 'path'
+import { inspect } from 'util'
 import { GenericContainer, Wait } from 'testcontainers'
 import { registryTokenEnv } from './registryToken.js'
 import type { StartedTestContainer } from 'testcontainers'
@@ -50,8 +52,27 @@ export class MocklyContainerBuilder {
     return this
   }
 
+  /** What console.log()/util.inspect() show: the registry tokens are redacted. */
+  [inspect.custom](depth: number, options: object, inspectFn: typeof inspect = inspect): string {
+    const tokens = this.options.registryTokens
+    const redacted = tokens
+      ? Object.fromEntries(Object.keys(tokens).map((host) => [host, '[REDACTED]']))
+      : undefined
+    const shown = {
+      image: this.image,
+      inlineConfig: this.inlineConfig,
+      options: { ...this.options, ...(redacted ? { registryTokens: redacted } : {}) },
+    }
+    return `MocklyContainerBuilder ${inspectFn(shown, { ...options, depth })}`
+  }
+
   async start(): Promise<StartedMocklyContainer> {
     const opts = this.options
+    if (opts.offline && opts.denyYanked) {
+      throw new Error(
+        "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry",
+      )
+    }
     const tokens = registryTokenEnv(opts.registryTokens)
     const configYaml = withPacks(this.inlineConfig ?? buildConfigYaml(opts), opts.packs ?? [])
     const cmd = ['start', '-c', CONTAINER_CONFIG_PATH]
@@ -75,7 +96,8 @@ export class MocklyContainerBuilder {
     const env: Record<string, string> = { ...tokens }
     if (opts.cacheDir) {
       env.MOCKLY_CACHE_DIR = CONTAINER_CACHE_DIR
-      container = container.withBindMounts([{ source: opts.cacheDir, target: CONTAINER_CACHE_DIR, mode: 'rw' }])
+      // Absolute, or Docker would take a relative path for a named volume.
+      container = container.withBindMounts([{ source: resolve(opts.cacheDir), target: CONTAINER_CACHE_DIR, mode: 'rw' }])
     }
     if (Object.keys(env).length > 0) container = container.withEnvironment(env)
 

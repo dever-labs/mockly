@@ -222,16 +222,16 @@ func (a *agent) respondV3(req *gosnmp.SnmpPacket, raw []byte, decodeErr error) (
 			// can resynchronize its clock and retry, rather than being
 			// left to time out and guess why.
 			report := &gosnmp.SnmpPacket{
-				Version:            gosnmp.Version3,
-				MsgID:              req.MsgID,
-				MsgMaxSize:         req.MsgMaxSize,
-				SecurityModel:      req.SecurityModel,
-				MsgFlags:           gosnmp.AuthNoPriv,
-				ContextEngineID:    req.ContextEngineID,
-				ContextName:        req.ContextName,
-				PDUType:            gosnmp.Report,
-				RequestID:          req.RequestID,
-				Variables:          []gosnmp.SnmpPDU{notInTimeWindowsVariable()},
+				Version:         gosnmp.Version3,
+				MsgID:           req.MsgID,
+				MsgMaxSize:      req.MsgMaxSize,
+				SecurityModel:   req.SecurityModel,
+				MsgFlags:        gosnmp.AuthNoPriv,
+				ContextEngineID: req.ContextEngineID,
+				ContextName:     req.ContextName,
+				PDUType:         gosnmp.Report,
+				RequestID:       req.RequestID,
+				Variables:       []gosnmp.SnmpPDU{notInTimeWindowsVariable()},
 			}
 			localUser.AuthoritativeEngineTime = a.engineTime()
 			if err := localUser.InitPacket(report); err != nil {
@@ -352,7 +352,6 @@ func verifyAuthDigest(raw []byte, proto gosnmp.SnmpV3AuthProtocol, secretKey []b
 	}
 	return subtle.ConstantTimeCompare(digest[:n], sentDigest) == 1
 }
-
 
 func helloVariable() gosnmp.SnmpPDU {
 	// usmStatsUnknownEngineIDs — http://oidref.com/1.3.6.1.6.3.15.1.1.4.0

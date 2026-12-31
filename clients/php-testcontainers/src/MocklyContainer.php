@@ -92,6 +92,9 @@ final class MocklyContainer
      */
     public function withPacks(string ...$references): self
     {
+        foreach ($references as $reference) {
+            (new PackEntry($reference))->validate();
+        }
         array_push($this->packs, ...$references);
 
         return $this;

@@ -56,6 +56,7 @@ final class MocklyContainerPacksTest extends TestCase
     public function testInvalidPackEntriesAreRejected(): void
     {
         foreach ([new PackEntry('a/b', portOffset: 65535), new PackEntry('a/b', pathPrefix: '/x/'),
+            new PackEntry('a/b', pathPrefix: "/x\n"),
             new PackEntry('a/b', allow: [PackEntry::LOCAL_NETWORK])] as $entry) {
             try {
                 (new MocklyContainer())->withPackEntries($entry);
@@ -64,6 +65,8 @@ final class MocklyContainerPacksTest extends TestCase
                 $this->addToAssertionCount(1);
             }
         }
+        $this->expectException(\InvalidArgumentException::class);
+        (new MocklyContainer())->withPacks(' ');
     }
 
     public function testPackIdUsesTheBuiltInDefaultHost(): void
@@ -74,6 +77,7 @@ final class MocklyContainerPacksTest extends TestCase
             self::assertSame('mockly-packs.dever.dk/acme/api', PackEntry::packId('acme/api:^1.0.0'));
             self::assertSame('registry.example.com/acme/api', PackEntry::packId('registry.example.com/acme/api:1.2.0'));
             self::assertSame('packs.acme.internal/acme/api', PackEntry::packId('acme/api', 'packs.acme.internal'));
+            self::assertSame('[::1]/ns/n', PackEntry::packId('[::1]/ns/n'));
         } finally {
             putenv($old === false ? 'MOCKLY_DEFAULT_REGISTRY_HOST' : "MOCKLY_DEFAULT_REGISTRY_HOST={$old}");
         }

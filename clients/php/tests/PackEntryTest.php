@@ -25,6 +25,9 @@ final class PackEntryTest extends TestCase
             ['a.io/my.ns/my-name_v2', 'a.io/my.ns/my-name_v2'],
             ['[::1]:5000/ns/name:1.0.0', '[::1]:5000/ns/name'],
             ['  acme/api:^1.0.0  ', 'mockly-packs.dever.dk/acme/api'],
+            ['[::1]/ns/n', '[::1]/ns/n'],
+            ['a/b#frag', 'mockly-packs.dever.dk/a/b'],
+            ['A.Example.COM/ns/name:1.0.0', 'A.Example.COM/ns/name'],
         ];
     }
 
@@ -37,7 +40,7 @@ final class PackEntryTest extends TestCase
     public static function packIdErrors(): array
     {
         return array_map(fn (string $r) => [$r], ['', '   ', 'just-a-name', 'a.io/too/many/segments', 'a.io/ns/name:',
-            'a.io/UPPER/name', 'a.io/ns/Name', 'a.io/ns/-bad', 'a.io/ns/bad-']);
+            'a.io/UPPER/name', 'a.io/ns/Name', 'a.io/ns/-bad', 'a.io/ns/bad-', "acme/api\n:1.0.0"]);
     }
 
     #[DataProvider('packIdErrors')]
@@ -89,6 +92,7 @@ final class PackEntryTest extends TestCase
     {
         (new PackEntry('a/b', portOffset: 65534, pathPrefix: '/api/v2.1~x_y-z',
             allow: [PackEntry::SNMP_TRAPS, PackEntry::LOCAL_NETWORK, PackEntry::GLOBAL_FAULTS]))->validate();
+        (new PackEntry('a/b', allow: [PackEntry::WEBHOOKS, PackEntry::WEBHOOKS]))->validate(); // duplicates are fine, as in mockly
         $this->addToAssertionCount(1);
     }
 

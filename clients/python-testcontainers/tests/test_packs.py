@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from mockly_testcontainers import MocklyContainer, MocklyServerOptions, registry_token_env_var
+from mockly_testcontainers import MocklyContainer, MocklyServerOptions, PackEntry, pack_id, registry_token_env_var
 from mockly_testcontainers.container import (
     CONTAINER_CACHE_DIR,
     CONTAINER_CONFIG_PATH,
@@ -34,12 +34,13 @@ def test_packs_are_appended_to_an_inline_config():
         c._cleanup_config_file()
 
 
-def test_packs_with_an_inline_config_that_has_packs_are_rejected():
+def test_packs_with_an_inline_config_that_has_packs_are_rejected(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     c = MocklyContainer().with_options(MocklyServerOptions(packs=["a/b:1.0.0"]))
     c.with_inline_config("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")
     with pytest.raises(ValueError, match="already has a top-level packs: block"):
         c._configure()
-    c._cleanup_config_file()
+    assert list(tmp_path.iterdir()) == []  # no temporary config left behind
 
 
 def test_an_inline_config_with_packs_alone_is_kept():
@@ -118,3 +119,33 @@ def test_registry_token_env_var_matches_mockly():
     assert registry_token_env_var("mockly-registry.acme.internal:5000") == \
         "MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL___5000"
     assert registry_token_env_var("[::1]") == "MOCKLY_REGISTRY_TOKEN__00000000000000000000000000000001"
+
+
+def test_pack_entries_are_written_with_remaps_and_allow():
+    entry = PackEntry("localhost:5000/acme/hooks:1.0.0", port_offset=100, path_prefix="/hooks", allow=("webhooks", "local-network"))
+    c = MocklyContainer().with_options(MocklyServerOptions(packs=["a/plain:1.0.0", entry], exposed_ports=[8180]))
+    try:
+        assert configured(c) == DEFAULT_CONFIG + (
+            'packs:\n  - ref: "a/plain:1.0.0"\n  - ref: "localhost:5000/acme/hooks:1.0.0"\n'
+            '    path_prefix: "/hooks"\n    port_offset: 100\n    allow: ["webhooks", "local-network"]\n'
+        )
+    finally:
+        c._cleanup_config_file()
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [PackEntry("a/b", port_offset=65535), PackEntry("a/b", path_prefix="/x/"), PackEntry("a/b", allow=("local-network",))],
+)
+def test_invalid_pack_entries_are_rejected(entry):
+    with pytest.raises(ValueError):
+        MocklyContainer().with_options(MocklyServerOptions(packs=[entry]))
+
+
+def test_pack_id_ignores_the_hosts_default_registry_env(monkeypatch):
+    monkeypatch.setenv("MOCKLY_DEFAULT_REGISTRY_HOST", "packs.acme.internal")
+    assert pack_id("acme/api:^1.0.0") == "mockly-packs.dever.dk/acme/api"
+    assert pack_id("registry.example.com/acme/api:1.2.0") == "registry.example.com/acme/api"
+    assert pack_id("acme/api", default_host="packs.acme.internal") == "packs.acme.internal/acme/api"
+    with pytest.raises(ValueError):
+        pack_id("a.io/too/many/segments")

@@ -75,7 +75,7 @@ server = MocklyServer.create(
 
 | Keyword | Description |
 |---|---|
-| `packs` | Pack references, written to the generated config's `packs:` list. |
+| `packs` | Pack references, or `PackEntry(ref, port_offset=0, path_prefix=None, allow=())` items with [remaps](../packs/using-packs.md#remaps-path_prefix-and-port_offset) and [capabilities](../packs/using-packs.md#capabilities-allow), written to the generated config's `packs:` list. Entries are checked with mockly's own rules (`port_offset` 0–65534, a `path_prefix` such as `/orders`, known `allow` names) before anything starts. |
 | `lock_file` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `update_lock` is set (the write-back then creates it). |
 | `update_lock` | After a successful start, write the lock Mockly ended up with back to `lock_file` if it changed. Default `False`, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozen_lockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
@@ -84,9 +84,27 @@ server = MocklyServer.create(
 | `startup_timeout_ms` | How long each start attempt waits for the management API (default 10000; must be positive). A mockly still not ready by then fails the start at once (`TimeoutError`); only port conflicts are retried. |
 | `registry_tokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`registry_token_env_var(host)` gives the name). |
 
+A pack that needs a port of its own and may fire its webhooks:
+
+```python
+from mockly_driver import MocklyServer, PackEntry, pack_id
+
+ref = "mockly-registry.acme.internal/orders-team/orders-api:^1.4.0"
+server = MocklyServer.create(
+    packs=[PackEntry(ref, port_offset=100, path_prefix="/orders", allow=["webhooks", "local-network"])],
+)
+# The pack's HTTP port 8080 becomes 8180: http://127.0.0.1:8180/orders/...
+calls = server.get_calls("create-order", pack=pack_id(ref))
+```
+
+`pack_id(ref)` returns the `host/namespace/name` id that `pack=` takes,
+reading the reference as mockly does: a reference without a host resolves
+against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`
+(`pack_id(ref, default_host=...)` names it explicitly).
+
 `ensure()` takes the same keywords. The pack cache is the usual one
 (`MOCKLY_CACHE_DIR`, or the user cache directory), shared with the `mockly`
-CLI. A pack's mocks are served on the ports the pack declares — an HTTP pack on
+CLI. A pack's mocks are served on the ports the pack declares, plus its `port_offset` — an HTTP pack on
 its own port is reachable at `http://127.0.0.1:<that port>`, not at
 `server.http_base`. Address a pack's mocks, scenarios and state with
 `pack="<host/namespace/name>"`.
@@ -374,7 +392,11 @@ with MocklyContainer() as container:
   `/config/mockly.lock`, tokens go into the container environment, `cache_dir`
   is mounted as `MOCKLY_CACHE_DIR` (writable by UID 65532 for downloads and
   `--frozen-lockfile`), and `exposed_ports` exposes the ports a pack's own
-  servers listen on (`get_exposed_port(port)`)
+  servers listen on — the pack's port plus its `port_offset` — (`get_exposed_port(port)`).
+  An item of `packs` can be a `PackEntry(ref, port_offset, path_prefix, allow)`
+- `pack_id(ref)`: the `host/namespace/name` that `pack=` takes; a host-less
+  ref resolves against `mockly-packs.dever.dk`, since the container does not
+  see your `MOCKLY_DEFAULT_REGISTRY_HOST`
 - `get_http_base()` / `get_api_base()`
 - `add_mock`, `delete_mock`, `reset`
 - `activate_scenario`, `deactivate_scenario`

@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from ._install import get_binary_path, install
+from ._pack import PackEntry, PackLike, pack_yaml, validate_pack_entry
 from ._registry_token import registry_token_env
 from ._types import (
     ActiveScenariosResponse,
@@ -36,8 +37,11 @@ def _check_pack_options(
     lock_file: "str | os.PathLike[str] | None",
     update_lock: bool,
     startup_timeout_ms: float,
+    packs: "list[PackLike] | None" = None,
 ) -> None:
     """Reject options mockly refuses together, or that can't work, before starting anything."""
+    for pack in packs or []:
+        validate_pack_entry(pack)
     if offline and deny_yanked:
         raise ValueError(
             "deny_yanked can't be combined with offline: "
@@ -62,7 +66,7 @@ def _write_config(
     http_port: int,
     api_port: int,
     scenarios: list[Scenario] | None,
-    packs: list[str] | None = None,
+    packs: "list[PackLike] | None" = None,
     directory: str | None = None,
 ) -> str:
     """Write mockly.yaml to ``directory`` (a new temp dir if None) and return its path."""
@@ -100,12 +104,7 @@ def _write_config(
                     if patch.disabled is not None:
                         lines.append(f"        disabled: {'true' if patch.disabled else 'false'}")
 
-    if packs:
-        lines.append("packs:")
-        for ref in packs:
-            lines.append(f"  - ref: {_yaml_str(ref)}")
-
-    content = "\n".join(lines) + "\n"
+    content = "\n".join(lines) + "\n" + pack_yaml(packs or [])
 
     if directory is None:
         directory = tempfile.mkdtemp(prefix="mockly-")
@@ -179,7 +178,7 @@ class MocklyServer:
         cls,
         scenarios: list[Scenario] | None = None,
         *,
-        packs: list[str] | None = None,
+        packs: list[str | PackEntry] | None = None,
         lock_file: str | os.PathLike[str] | None = None,
         update_lock: bool = False,
         frozen_lockfile: bool = False,
@@ -191,7 +190,9 @@ class MocklyServer:
         """Start Mockly using an already-installed binary.
 
         ``packs`` are mock pack references (the ``ref`` of a ``packs:``
-        entry) written to the generated config. ``lock_file`` is the
+        entry) or :class:`PackEntry` objects (with ``port_offset``,
+        ``path_prefix`` and ``allow``) written to the generated config, and
+        checked with mockly's own rules first. ``lock_file`` is the
         project's ``mockly.lock``: copied next to that config before start
         when it exists, and written back afterwards — only if it changed —
         when ``update_lock`` is true. ``frozen_lockfile``, ``offline`` and
@@ -210,7 +211,7 @@ class MocklyServer:
         mockly is still not ready after ``startup_timeout_ms``.
         Retries up to 3 times on port conflicts.
         """
-        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms)
+        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms, packs)
         tokens = registry_token_env(registry_tokens)
         binary = get_binary_path()
         if not binary:
@@ -235,7 +236,7 @@ class MocklyServer:
         cls,
         scenarios: list[Scenario] | None = None,
         *,
-        packs: list[str] | None = None,
+        packs: list[str | PackEntry] | None = None,
         lock_file: str | os.PathLike[str] | None = None,
         update_lock: bool = False,
         frozen_lockfile: bool = False,
@@ -246,7 +247,7 @@ class MocklyServer:
         **install_kwargs,
     ) -> "MocklyServer":
         """Install the binary if necessary, then start Mockly (see create())."""
-        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms)
+        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms, packs)
         install(**install_kwargs)
         return cls.create(
             scenarios=scenarios,
@@ -267,7 +268,7 @@ class MocklyServer:
         scenarios: list[Scenario] | None,
         attempts: int = 3,
         *,
-        packs: list[str] | None = None,
+        packs: list[str | PackEntry] | None = None,
         lock_file: str | None = None,
         update_lock: bool = False,
         frozen_lockfile: bool = False,
@@ -276,7 +277,7 @@ class MocklyServer:
         tokens: dict[str, str] | None = None,
         startup_timeout_ms: int = DEFAULT_STARTUP_TIMEOUT_MS,
     ) -> "MocklyServer":
-        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms)
+        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms, packs)
         last_error: Exception | None = None
         env = {**os.environ, **tokens} if tokens else None
         for _ in range(attempts):

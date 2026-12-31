@@ -276,6 +276,37 @@ To move to a version outside the declared range, edit the tag in `mockly.yaml`
 (or use `mockly fetch <ref> --save`); the next `mockly start` or `mockly fetch`
 sees that the tag no longer matches the lock and resolves it again.
 
+## Yanked and deprecated packs
+
+A pack's publisher can [yank](authoring-packs.md#yanking-deprecating-and-removing)
+a version, deprecate the whole pack, and a registry operator can remove a
+version. What that does to you:
+
+| | A range or `latest` | An exact tag | A `mockly.lock` entry |
+|---|---|---|---|
+| **Yanked** | skips it | resolves to it, with a warning | used, with a warning when the pack is downloaded; `mockly update` moves off it |
+| **Removed** | skips it | fails, with the reason | fails when it has to be downloaded (`410` and the reason); a copy in your cache keeps working |
+| **Deprecated pack** | resolves as before, with a warning | same | same, when the pack is downloaded |
+
+```
+warning: localhost:5055/payments-team/payments-api:2.3.0 is pinned in mockly.lock but was yanked: wrong refund status codes; use 2.3.1 — move to another version (`mockly update`, or edit the tag)
+warning: payments-team/payments-api is deprecated: use payments-team/payments-v2
+```
+
+A pack that is pinned in `mockly.lock` and already in the cache needs no
+request at all, so nothing is said about it; the warning appears the next time
+it is downloaded (a cold CI runner, `mockly update`). `--frozen-lockfile` never
+fails on a yanked version. To fail on one — and check on every start, cache or
+not, at the cost of one `index.json` request per pack — use
+
+```sh
+mockly start --deny-yanked
+```
+
+**Older clients** (from before yanking existed) ignore the marks: they still
+resolve ranges and `latest` to yanked versions. Only a removed version is
+refused to them too, when its files are requested.
+
 ## `mockly.lock`
 
 `mockly.lock` is written next to the main `mockly.yaml` the first time packs
@@ -826,8 +857,14 @@ Strict mode, meant for CI. What it **guarantees**:
     Error: pack: mockly.yaml tag for localhost:5055/payments-team/payments-api is "1.0.0" but mockly.lock pins "^1.0.0"
     ```
 
-- **No version is resolved** — the registry's version list is never consulted,
-  so a new release cannot change what runs.
+- **No version is resolved** — the registry's version list is never used to
+  pick a version, so a new release cannot change what runs. (When a pack has
+  to be downloaded anyway, the list is read for
+  [yank and deprecation warnings](#yanked-and-deprecated-packs) only.)
+- **A yanked version does not fail it.** A locked version that was yanked is
+  used, with a warning; add `--deny-yanked` to fail instead. A version that
+  was *removed* from the registry fails a start that has to download it, with
+  the registry's reason.
 - **`mockly.lock` is never written.**
 - **Every pack is verified against the lock, cached ones included.** The
   cached tarball must still have the digest the lock pins, and the files

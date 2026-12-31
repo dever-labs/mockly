@@ -293,6 +293,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/packs/{namespace}/{name}/index.json", s.readable(s.handleIndex))
 	mux.HandleFunc("GET /v1/packs/{namespace}/{name}/{tag}/{file}", s.readable(s.handleVersionFile))
 	mux.HandleFunc("PUT /v1/packs/{namespace}/{name}/{tag}", s.handlePublish)
+	mux.HandleFunc("DELETE /v1/packs/{namespace}/{name}/{tag}", s.handleRemove)
+	mux.HandleFunc("PUT /v1/packs/{namespace}/{name}/{tag}/yank", s.handleYank)
+	mux.HandleFunc("DELETE /v1/packs/{namespace}/{name}/{tag}/yank", s.handleUnyank)
+	mux.HandleFunc("PUT /v1/packs/{namespace}/{name}/_deprecation", s.handleDeprecate)
+	mux.HandleFunc("DELETE /v1/packs/{namespace}/{name}/_deprecation", s.handleUndeprecate)
 	mux.HandleFunc("GET /v1/search", s.readable(s.handleSearch))
 	mux.HandleFunc("GET /v1/auth/whoami", s.handleWhoAmI)
 	return s.instrument(mux)
@@ -630,6 +635,12 @@ func (s *Server) handleVersionFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.versionComplete(ref) {
+		// A removed version's files are gone for good: say so, and why,
+		// rather than "no such version" (or pulling it on a mirror).
+		if reason, removed := s.removedVersion(r, ref); removed {
+			gone(w, ref, reason)
+			return
+		}
 		status := http.StatusNotFound
 		if s.mirror != nil {
 			mirrored, err := s.mirror.consults(ref)

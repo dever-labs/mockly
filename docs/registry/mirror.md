@@ -241,6 +241,27 @@ Raise it to reduce upstream traffic; lower it if teams publish upstream and
 consume through the mirror in quick succession. Versions already mirrored are
 unaffected by it — they are immutable and served from disk.
 
+## Yanks and removals upstream
+
+The upstream is the authority on its own packs. The mirror's `index.json`
+for an upstream pack carries the upstream's `yanked`, `yanked_reason`,
+`removed` and `deprecated`, for mirrored versions too, so they reach clients
+within `index_ttl`. Yanking, deprecating or removing an upstream pack *on the
+mirror* is refused with `409`: do it on the upstream.
+
+When the upstream **removes** a version, the mirror deletes its own pulled
+copy as soon as it sees the removal (the next upstream lookup after
+`index_ttl`), keeps a tombstone of its own, and answers `410` with the reason
+for its files — logged as an `audit` line with `action=remove`. Set
+
+```yaml
+upstream:
+  honor_removals: false
+```
+
+to keep serving a copy pulled before the removal instead; it is then listed as
+yanked, not removed. A version that was never pulled answers `410` either way.
+
 ## Operating a mirror
 
 - **Outbound access.** The mirror needs to reach the upstream; it honours

@@ -22,7 +22,7 @@ func registryCmd() *cobra.Command {
 		Long: `Run your own mock pack registry. Client verbs (publish, fetch, ...) talk to
 any registry; these commands are for operating one.`,
 	}
-	cmd.AddCommand(registryServeCmd(), registryTokenCmd())
+	cmd.AddCommand(registryServeCmd(), registryTokenCmd(), registryRemoveCmd())
 	return cmd
 }
 

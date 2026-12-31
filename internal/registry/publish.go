@@ -147,6 +147,13 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request) string {
 	case errors.Is(err, errUpstreamName):
 		writeError(w, http.StatusConflict, upstreamNameMessage(ref))
 		return publishUpstreamConflict
+	case errors.Is(err, pack.ErrVersionRemoved):
+		msg := fmt.Sprintf("%s:%s was removed from this registry and can never be published again; publish another version", ref.Repository(), ref.Tag)
+		if removed := (*pack.RemovedError)(nil); errors.As(err, &removed) && removed.Reason != "" {
+			msg += " (removed: " + removed.Reason + ")"
+		}
+		writeError(w, http.StatusConflict, msg)
+		return publishConflict
 	case errors.Is(err, pack.ErrVersionExists):
 		writeError(w, http.StatusConflict, fmt.Sprintf("%s:%s is already published with different content; versions are immutable", ref.Repository(), ref.Tag))
 		return publishConflict

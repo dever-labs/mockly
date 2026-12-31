@@ -404,6 +404,9 @@ func (l Layout) storeLocked(dir string, ref Reference, src *tarballSource, manif
 	if err != nil {
 		return err
 	}
+	if v := ix.Find(stored); stored != "" && v != nil && v.Removed {
+		return &RemovedError{Ref: ref.Repository() + ":" + stored, Reason: v.YankedReason}
+	}
 	if stored != "" && stored != ref.Tag {
 		return fmt.Errorf("%w: %s collides with the published tag %q (tags may not differ only in letter case)", ErrVersionExists, ref, stored)
 	}
@@ -783,6 +786,8 @@ type IndexSummary struct {
 	Owner       string    `json:"owner,omitempty"`
 	Tags        []string  `json:"tags,omitempty"`
 	Protocols   []string  `json:"protocols,omitempty"`
+	// Deprecated is the pack's deprecation message, when it is deprecated.
+	Deprecated string `json:"deprecated,omitempty"`
 }
 
 // Summaries lists every pack stored in the layout, sorted by name. Packs
@@ -818,6 +823,7 @@ func summarize(dir string) (IndexSummary, bool) {
 	}
 	ix, err := parseIndex(data)
 	if err != nil || ix.Latest == "" {
+		// (No latest: nothing published, or every version yanked.)
 		return IndexSummary{}, false
 	}
 	latest := ix.Find(ix.Latest)
@@ -826,6 +832,12 @@ func summarize(dir string) (IndexSummary, bool) {
 	}
 	verDir := filepath.Join(dir, ix.Latest)
 	s := IndexSummary{Name: ix.Name, Latest: ix.Latest, PublishedAt: latest.PublishedAt, Versions: len(ix.Versions)}
+	if ix.Deprecated != nil {
+		s.Deprecated = ix.Deprecated.Message
+		if s.Deprecated == "" {
+			s.Deprecated = "deprecated"
+		}
+	}
 	if raw, err := os.ReadFile(filepath.Join(verDir, infoFileName)); err == nil {
 		if info, err := parseInfo(raw); err == nil {
 			s.Description, s.License, s.Owner, s.Tags = info.Description, info.License, info.Owner, info.Tags

@@ -166,7 +166,15 @@ type UpstreamConfig struct {
 	// MaxConcurrentLookups caps the upstream index requests in progress at
 	// once. 0 means the default (8), negative means no limit.
 	MaxConcurrentLookups int `yaml:"max_concurrent_lookups,omitempty"`
+	// HonorRemovals (default true) makes the mirror delete its copy of a
+	// version the upstream removed, once it sees the removal (within
+	// index_ttl), and answer 410 for it as the upstream does. false keeps
+	// serving a copy pulled before the removal (still listed as yanked).
+	HonorRemovals *bool `yaml:"honor_removals,omitempty"`
 }
+
+// honorRemovals is HonorRemovals with its default.
+func (u *UpstreamConfig) honorRemovals() bool { return u.HonorRemovals == nil || *u.HonorRemovals }
 
 // TokenConfig is one accepted bearer token. The token itself is never
 // written in the config: give either its sha256 (hex) or the name of an env

@@ -80,6 +80,7 @@ type metrics struct {
 	uploads      prometheus.Gauge
 	reloads      *prometheus.CounterVec
 	lastReload   prometheus.Gauge
+	packActions  *prometheus.CounterVec
 }
 
 func newMetrics() *metrics {
@@ -131,6 +132,11 @@ func newMetrics() *metrics {
 			Help: "When the tokens were last loaded successfully (at startup or by a reload), as a Unix time.",
 		}),
 	}
+	m.packActions = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "mockly_registry_pack_actions_total",
+		Help: "Yank, unyank, deprecate, undeprecate and remove requests, by action and outcome (changed, unchanged, unauthorized, forbidden, not_found, conflict, invalid, error).",
+	}, []string{"action", "outcome"})
+	m.registry.MustRegister(m.packActions)
 	m.reloads.WithLabelValues(reloadSuccess)
 	m.reloads.WithLabelValues(reloadError)
 	m.registry.MustRegister(m.requests, m.duration, m.publishes, m.pulls, m.lookups, m.aborted, m.throttled, m.connRejected, m.uploads,

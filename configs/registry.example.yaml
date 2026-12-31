@@ -188,6 +188,10 @@ tokens:
 #     # Upstream index requests in progress at once. Default 8; -1 for no
 #     # limit.
 #     max_concurrent_lookups: 8
+#     # When the upstream removes a version (an admin's hard delete), delete
+#     # this mirror's copy too and answer 410 for it (within index_ttl).
+#     # false keeps serving a copy pulled before the removal. Default true.
+#     honor_removals: true
 #     # Environment variable holding a token for the upstream, if it needs
 #     # one. Requires an https (or loopback) url, and either `private: true`
 #     # here or allow_anonymous_proxy below.

@@ -111,6 +111,17 @@ func (r *jsonReader) null() bool {
 	return r.peek() == 'n' && r.literal("null")
 }
 
+// boolean reads true or false.
+func (r *jsonReader) boolean(what string) (bool, error) {
+	switch {
+	case r.peek() == 't' && r.literal("true"):
+		return true, nil
+	case r.peek() == 'f' && r.literal("false"):
+		return false, nil
+	}
+	return false, r.syntax("%s must be true or false", what)
+}
+
 func (r *jsonReader) enter() error {
 	if r.depth++; r.depth > maxJSONDepth {
 		return fmt.Errorf("it is nested more than %d levels deep", maxJSONDepth)

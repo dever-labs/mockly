@@ -41,7 +41,7 @@ final class MocklyContainer
     private ?string $httpBase = null;
     private ?string $apiBase = null;
     private string $configYaml;
-    /** @var list<string> */
+    /** @var list<string|PackEntry> */
     private array $packs = [];
     private ?string $lockFile = null;
     /** @var list<string> */
@@ -93,6 +93,23 @@ final class MocklyContainer
     public function withPacks(string ...$references): self
     {
         array_push($this->packs, ...$references);
+
+        return $this;
+    }
+
+    /**
+     * Declares mock packs with remaps or capabilities (a port offset, path prefix or allow list),
+     * appended like withPacks(). A pack's ports move by its port offset, so expose the moved
+     * port: a pack on 8080 with `portOffset: 100` is served on 8180 (withExposedPort(8180)).
+     *
+     * @throws \InvalidArgumentException for an entry mockly would refuse (see PackEntry::validate())
+     */
+    public function withPackEntries(PackEntry ...$entries): self
+    {
+        foreach ($entries as $entry) {
+            $entry->validate();
+        }
+        array_push($this->packs, ...$entries);
 
         return $this;
     }
@@ -177,7 +194,10 @@ final class MocklyContainer
         return rtrim($cwd, '/\\') . DIRECTORY_SEPARATOR . $path;
     }
 
-    /** Exposes another container port, e.g. one a pack's own server listens on (see getMappedPort()). */
+    /**
+     * Exposes another container port, e.g. one a pack's own server listens on — the port the
+     * pack declares plus its entry's port offset (see getMappedPort()).
+     */
     public function withExposedPort(int $port): self
     {
         $this->container->withExposedPorts($port);

@@ -48,8 +48,9 @@ final class MocklyServer
     /**
      * Starts Mockly using an already-installed binary.
      *
-     * $packs are mock pack references (the `ref` of a `packs:` entry) written to the
-     * generated config. $lockFile is the project's mockly.lock: copied next to that config
+     * $packs are mock pack references (the `ref` of a `packs:` entry) or PackEntry objects
+     * (with a port offset, path prefix or allow list) written to the generated config, and
+     * checked with mockly's own rules first. $lockFile is the project's mockly.lock: copied next to that config
      * before start when it exists, and written back afterwards — only if it changed — when
      * $updateLock is true. $frozenLockfile, $offline and $denyYanked pass --frozen-lockfile /
      * --offline / --deny-yanked.
@@ -62,7 +63,7 @@ final class MocklyServer
      * created by the write-back), and $updateLock needs a $lockFile.
      *
      * @param list<Scenario>|null $scenarios
-     * @param list<string>|null $packs
+     * @param list<string|PackEntry>|null $packs
      * @param array<string, string> $registryTokens
      * @throws RuntimeException if the binary cannot be found
      */
@@ -77,7 +78,7 @@ final class MocklyServer
         bool $denyYanked = false,
         int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
-        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs, $packs ?? []);
         RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         $binary = Installer::getBinaryPath();
         if ($binary === null) {
@@ -97,7 +98,7 @@ final class MocklyServer
      * The pack arguments are those of create().
      *
      * @param list<Scenario>|null $scenarios
-     * @param list<string>|null $packs
+     * @param list<string|PackEntry>|null $packs
      * @param array<string, string> $registryTokens
      */
     public static function ensure(
@@ -114,7 +115,7 @@ final class MocklyServer
         bool $denyYanked = false,
         int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
-        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs, $packs ?? []);
         RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         Installer::install(version: $version, baseUrl: $baseUrl, binDir: $binDir);
 
@@ -127,7 +128,7 @@ final class MocklyServer
      *
      * @internal Use create() or ensure().
      * @param list<Scenario>|null $scenarios
-     * @param list<string> $packs
+     * @param list<string|PackEntry> $packs
      * @param array<string, string> $registryTokens registry host to token
      */
     public static function start(
@@ -143,7 +144,7 @@ final class MocklyServer
         bool $denyYanked = false,
         int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
-        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs, $packs ?? []);
         $tokens = RegistryTokens::toEnv($registryTokens);
         $lastError = null;
         $env = $tokens === [] ? null : array_merge(getenv(), $tokens);
@@ -240,7 +241,11 @@ final class MocklyServer
         ?string $lockFile,
         bool $updateLock,
         int $startupTimeoutMs,
+        array $packs = [],
     ): void {
+        foreach ($packs as $pack) {
+            PackEntry::of($pack)->validate();
+        }
         if ($offline && $denyYanked) {
             throw new \InvalidArgumentException(
                 "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry"

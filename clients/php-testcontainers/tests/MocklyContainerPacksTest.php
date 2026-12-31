@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mockly\Testcontainers\Tests;
 
 use Mockly\Testcontainers\MocklyContainer;
+use Mockly\Testcontainers\PackEntry;
 use Mockly\Testcontainers\RegistryTokens;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
@@ -40,6 +41,42 @@ final class MocklyContainerPacksTest extends TestCase
         $want = "protocols: {}\npacks:\n  - ref: \"a/b:1.0.0\"\n";
         self::assertSame($want, (new MocklyContainer())->withPacks('a/b:1.0.0')->withInlineConfig('protocols: {}')->renderedConfig());
         self::assertSame($want, (new MocklyContainer())->withInlineConfig('protocols: {}')->withPacks('a/b:1.0.0')->renderedConfig());
+    }
+
+    public function testPackEntriesAreWrittenWithRemapsAndAllow(): void
+    {
+        $c = (new MocklyContainer())->withInlineConfig('protocols: {}')->withPacks('a/plain:1.0.0')
+            ->withPackEntries(new PackEntry("team/o'neil:1.0.0", portOffset: 100, pathPrefix: '/hooks',
+                allow: [PackEntry::WEBHOOKS, PackEntry::LOCAL_NETWORK]));
+        self::assertSame("protocols: {}\npacks:\n  - ref: \"a/plain:1.0.0\"\n  - ref: \"team/o'neil:1.0.0\"\n"
+            . "    path_prefix: \"/hooks\"\n    port_offset: 100\n    allow: [\"webhooks\", \"local-network\"]\n",
+            $c->renderedConfig());
+    }
+
+    public function testInvalidPackEntriesAreRejected(): void
+    {
+        foreach ([new PackEntry('a/b', portOffset: 65535), new PackEntry('a/b', pathPrefix: '/x/'),
+            new PackEntry('a/b', allow: [PackEntry::LOCAL_NETWORK])] as $entry) {
+            try {
+                (new MocklyContainer())->withPackEntries($entry);
+                self::fail('accepted an invalid pack entry');
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testPackIdUsesTheBuiltInDefaultHost(): void
+    {
+        $old = getenv('MOCKLY_DEFAULT_REGISTRY_HOST');
+        putenv('MOCKLY_DEFAULT_REGISTRY_HOST=packs.acme.internal');
+        try {
+            self::assertSame('mockly-packs.dever.dk/acme/api', PackEntry::packId('acme/api:^1.0.0'));
+            self::assertSame('registry.example.com/acme/api', PackEntry::packId('registry.example.com/acme/api:1.2.0'));
+            self::assertSame('packs.acme.internal/acme/api', PackEntry::packId('acme/api', 'packs.acme.internal'));
+        } finally {
+            putenv($old === false ? 'MOCKLY_DEFAULT_REGISTRY_HOST' : "MOCKLY_DEFAULT_REGISTRY_HOST={$old}");
+        }
     }
 
     public function testPacksWithAnInlineConfigThatHasPacksAreRejected(): void

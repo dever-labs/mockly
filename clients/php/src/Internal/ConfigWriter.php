@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mockly\Driver\Internal;
 
 use Mockly\Driver\Model\Scenario;
+use Mockly\Driver\PackEntry;
 
 /**
  * Renders the Mockly YAML config written to a temp file before starting a process.
@@ -20,7 +21,7 @@ final class ConfigWriter
 
     /**
      * @param list<Scenario>|null $scenarios
-     * @param list<string>|null $packs mock pack references for a top-level packs: block
+     * @param list<string|PackEntry>|null $packs mock packs for a top-level packs: block
      */
     public static function render(int $httpPort, int $apiPort, ?array $scenarios, ?array $packs = null): string
     {
@@ -71,8 +72,8 @@ final class ConfigWriter
 
         if (!empty($packs)) {
             $lines[] = 'packs:';
-            foreach ($packs as $ref) {
-                $lines[] = '  - ref: ' . self::yamlStr($ref);
+            foreach ($packs as $pack) {
+                array_push($lines, ...PackEntry::of($pack)->toYamlLines());
             }
         }
 
@@ -84,7 +85,7 @@ final class ConfigWriter
      * reads and writes mockly.lock next to the config) and returns its path.
      *
      * @param list<Scenario>|null $scenarios
-     * @param list<string>|null $packs
+     * @param list<string|PackEntry>|null $packs
      */
     public static function writeToTempDir(int $httpPort, int $apiPort, ?array $scenarios, ?array $packs = null): string
     {

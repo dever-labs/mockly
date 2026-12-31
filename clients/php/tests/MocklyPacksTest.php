@@ -6,6 +6,7 @@ namespace Mockly\Driver\Tests;
 
 use Mockly\Driver\Internal\ConfigWriter;
 use Mockly\Driver\MocklyServer;
+use Mockly\Driver\PackEntry;
 use Mockly\Driver\RegistryTokens;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -68,6 +69,25 @@ final class MocklyPacksTest extends TestCase
         self::assertNotContains('--frozen-lockfile', $rec['args']);
         self::assertNotContains('--offline', $rec['args']);
         self::assertNotContains('--deny-yanked', $rec['args']);
+    }
+
+    public function testPackEntriesAreWrittenToTheConfig(): void
+    {
+        $this->start(['a/plain:1.0.0', new PackEntry('localhost:5000/acme/hooks:1.0.0', portOffset: 100,
+            pathPrefix: '/hooks', allow: [PackEntry::WEBHOOKS])]);
+        self::assertStringContainsString("packs:\n  - ref: \"a/plain:1.0.0\"\n  - ref: \"localhost:5000/acme/hooks:1.0.0\"\n"
+            . "    path_prefix: \"/hooks\"\n    port_offset: 100\n    allow: [\"webhooks\"]\n", $this->record()['config']);
+    }
+
+    public function testInvalidPackEntryIsRejectedBeforeStarting(): void
+    {
+        try {
+            MocklyServer::create(packs: [new PackEntry('a/b', portOffset: 70000)]);
+            self::fail('created with an invalid pack entry');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('port_offset 70000', $e->getMessage());
+        }
+        self::assertFileDoesNotExist($this->dir . '/record.json');
     }
 
     public function testNoPacksNoPacksBlock(): void

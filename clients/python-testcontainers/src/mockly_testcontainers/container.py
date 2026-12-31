@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import time
 import urllib.error
@@ -77,6 +78,8 @@ class MocklyContainer(DockerContainer):
         self._cleanup_config_file()
         opts = self._options
         _check_pack_flags(opts)
+        if opts.lock_file and not os.path.isfile(opts.lock_file):
+            raise ValueError(f"lock_file {opts.lock_file} does not exist")
         command = f"start -c {CONTAINER_CONFIG_PATH}"
         if opts.frozen_lockfile:
             command += " --frozen-lockfile"
@@ -91,7 +94,7 @@ class MocklyContainer(DockerContainer):
             self.with_volume_mapping(os.path.abspath(opts.cache_dir), CONTAINER_CACHE_DIR, "rw")
         if opts.exposed_ports:
             self.with_exposed_ports(*opts.exposed_ports)
-        if opts.lock_file and os.path.exists(opts.lock_file) and not self._lock_copied:
+        if opts.lock_file and not self._lock_copied:
             # Copied rather than bind-mounted where testcontainers can: mockly
             # rewrites a stale lock by renaming a new file over it, which a
             # bind-mounted file does not allow.
@@ -335,9 +338,18 @@ class MocklyContainer(DockerContainer):
 
 
 def _with_packs(config_yaml: str, packs: list[str]) -> str:
-    """Append a top-level packs: block for ``packs`` to a config."""
+    """Append a top-level packs: block for ``packs`` to a config.
+
+    Raises ValueError when the config has a top-level ``packs:`` key already:
+    YAML forbids the duplicate key, and mockly would see only one list.
+    """
     if not packs:
         return config_yaml
+    if re.search(r"^packs[ \t]*:", config_yaml, re.MULTILINE):
+        raise ValueError(
+            "the inline config already has a top-level packs: block; "
+            "list every pack there or in MocklyServerOptions.packs, not both"
+        )
     sep = "" if config_yaml == "" or config_yaml.endswith("\n") else "\n"
     return config_yaml + sep + "packs:\n" + "".join(f"  - ref: {_yaml_str(ref)}\n" for ref in packs)
 

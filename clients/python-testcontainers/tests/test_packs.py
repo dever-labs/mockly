@@ -34,6 +34,31 @@ def test_packs_are_appended_to_an_inline_config():
         c._cleanup_config_file()
 
 
+def test_packs_with_an_inline_config_that_has_packs_are_rejected():
+    c = MocklyContainer().with_options(MocklyServerOptions(packs=["a/b:1.0.0"]))
+    c.with_inline_config("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")
+    with pytest.raises(ValueError, match="already has a top-level packs: block"):
+        c._configure()
+    c._cleanup_config_file()
+
+
+def test_an_inline_config_with_packs_alone_is_kept():
+    yaml = "packs:\n  - ref: x/y:1.0.0\n"
+    c = MocklyContainer().with_inline_config(yaml)
+    try:
+        assert configured(c) == yaml
+    finally:
+        c._cleanup_config_file()
+
+
+def test_missing_lock_file_fails_at_start(tmp_path):
+    lock = tmp_path / "missing.lock"
+    c = MocklyContainer().with_options(MocklyServerOptions(packs=["a/b:1.0.0"], lock_file=str(lock)))
+    with pytest.raises(ValueError, match=f"lock_file {lock} does not exist"):
+        c._configure()
+    assert c._config_host_path is None
+
+
 def test_flags_lock_tokens_cache_and_ports(tmp_path):
     lock = tmp_path / "mockly.lock"
     lock.write_text("version: 1\nend: true\n")
@@ -81,15 +106,6 @@ def test_deny_yanked_with_offline_is_rejected():
 def test_options_repr_hides_registry_tokens():
     text = repr(MocklyServerOptions(packs=["a/b:1.0.0"], registry_tokens={"localhost:5055": "s3cr3t"}))
     assert "a/b:1.0.0" in text and "s3cr3t" not in text and "registry_tokens" not in text
-
-
-def test_missing_lock_file_is_skipped(tmp_path):
-    c = MocklyContainer().with_options(MocklyServerOptions(packs=["a/b:1.0.0"], lock_file=str(tmp_path / "nope.lock")))
-    try:
-        configured(c)
-        assert c._transferable_specs == []
-    finally:
-        c._cleanup_config_file()
 
 
 def test_invalid_registry_host_names_host_not_token():

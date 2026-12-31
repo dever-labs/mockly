@@ -44,8 +44,46 @@ public sealed class MocklyBuilderPacksTests
             File.Delete(lockFile);
         }
 
-        Assert.DoesNotContain(GetConfiguration(new MocklyBuilder().WithLockFile(lockFile)).ResourceMappings,
-            m => m.Target == MocklyBuilder.ContainerLockPath);
+        var ex = Assert.Throws<FileNotFoundException>(() => new MocklyBuilder().WithLockFile(lockFile));
+        Assert.Equal($"lockFile {lockFile} does not exist", ex.Message);
+        Assert.Throws<FileNotFoundException>(() => new MocklyBuilder().WithOptions(new MocklyServerOptions { LockFile = lockFile }));
+    }
+
+    [Fact]
+    public void WithPacks_AndAnInlineConfigWithPacks_FailBuild()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            new MocklyBuilder().WithInlineConfig("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n").WithPacks("a/b:1.0.0").Build());
+        Assert.Contains("already has a top-level packs: block", ex.Message);
+        Assert.Throws<ArgumentException>(() =>
+            new MocklyBuilder().WithPacks("a/b:1.0.0").WithInlineConfig("packs: [{ref: x/y:1.0.0}]").Build());
+        new MocklyBuilder().WithInlineConfig("packs:\n  - ref: x/y:1.0.0\n").Build(); // alone: fine
+    }
+
+    [Fact]
+    public void WithOptions_RejectsUpdateLock()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            new MocklyBuilder().WithOptions(new MocklyServerOptions { Packs = ["a/b:1.0.0"], UpdateLock = true }));
+        Assert.Contains("UpdateLock isn't supported", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void WithOptions_RejectsANonPositiveStartupTimeout(int ms)
+        => Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new MocklyBuilder().WithOptions(new MocklyServerOptions { StartupTimeout = TimeSpan.FromMilliseconds(ms) }));
+
+    [Fact]
+    public void WithOptions_StartupTimeoutBoundsTheWait()
+    {
+        var configuration = new MocklyBuilder()
+            .WithOptions(new MocklyServerOptions { StartupTimeout = TimeSpan.FromSeconds(7) })
+            .BuildConfiguration();
+        var waits = configuration.WaitStrategies.Cast<DotNet.Testcontainers.Configurations.WaitStrategy>().ToList();
+        Assert.Equal(TimeSpan.FromSeconds(7), waits[^1].Timeout); // the API wait, added last
+        Assert.Equal(new MocklyBuilder().BuildConfiguration().WaitStrategies.Count(), waits.Count); // replaced, not added
     }
 
     [Fact]

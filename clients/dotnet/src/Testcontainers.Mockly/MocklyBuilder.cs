@@ -3,7 +3,7 @@ namespace Testcontainers.Mockly;
 using System.Text.Json;
 
 /// <summary>Fluent builder for <see cref="MocklyContainer"/>.</summary>
-public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContainer, MocklyConfiguration>
+public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContainer, MocklyConfiguration>
 {
     /// <summary>The default Docker image used when no custom image is specified.</summary>
     public const string DefaultImage = "ghcr.io/dever-labs/mockly:latest";
@@ -61,11 +61,24 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
     }
 
     /// <summary>
-    /// Generates Mockly YAML from structured options and applies it as the container configuration.
+    /// Generates Mockly YAML from structured options and applies it as the container configuration,
+    /// with the pack options. <see cref="MocklyServerOptions.StartupTimeout"/> bounds the wait for the
+    /// management API. <see cref="MocklyServerOptions.UpdateLock"/> is not supported: the lock Mockly
+    /// writes stays inside the container, so run <c>mockly fetch</c> to update the project's lock.
     /// </summary>
+    /// <exception cref="ArgumentException">
+    /// <see cref="MocklyServerOptions.UpdateLock"/> is set, or <see cref="MocklyServerOptions.StartupTimeout"/> isn't positive.
+    /// </exception>
     public MocklyBuilder WithOptions(MocklyServerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.UpdateLock)
+            throw new ArgumentException(
+                "UpdateLock isn't supported by the Testcontainers module: the lock mockly writes stays in the container; "
+                + "run `mockly fetch` to update the project's lock",
+                nameof(options));
+        if (options.StartupTimeout is { } timeout && timeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "StartupTimeout must be positive");
 
         var yaml = BuildOptionsYaml(options);
         var builder = Merge(DockerResourceConfiguration, new MocklyConfiguration(yaml, options))
@@ -83,21 +96,22 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
     /// <summary>
     /// Declares mock packs (references as in a <c>packs:</c> entry's <c>ref</c>), appended to the
     /// config — the default one, <see cref="WithInlineConfig"/>'s or <see cref="WithOptions"/>'s —
-    /// as a top-level <c>packs:</c> block. A pack's mocks are served on the ports the pack declares:
-    /// publish them with <c>WithPortBinding(port, true)</c>.
+    /// as a top-level <c>packs:</c> block. <see cref="Build"/> fails when <see cref="WithInlineConfig"/>'s
+    /// YAML has a <c>packs:</c> block of its own: list every pack in one place. A pack's mocks are
+    /// served on the ports the pack declares: publish them with <c>WithPortBinding(port, true)</c>.
     /// </summary>
     public MocklyBuilder WithPacks(params string[] references)
         => Merge(DockerResourceConfiguration, new MocklyConfiguration(packs: references));
 
     /// <summary>
     /// Copies the project's <c>mockly.lock</c> (a host path) to <see cref="ContainerLockPath"/>, so the
-    /// versions it pins are used. A file that does not exist is skipped (with
-    /// <see cref="WithFrozenLockfile"/> Mockly then fails).
+    /// versions it pins are used.
     /// </summary>
+    /// <exception cref="FileNotFoundException">The file does not exist.</exception>
     public MocklyBuilder WithLockFile(string hostPath)
         => File.Exists(hostPath)
             ? WithResourceMapping(File.ReadAllBytes(hostPath), ContainerLockPath)
-            : this;
+            : throw new FileNotFoundException($"lockFile {hostPath} does not exist", hostPath);
 
     /// <summary>Passes <c>--frozen-lockfile</c> to <c>mockly start</c>.</summary>
     public MocklyBuilder WithFrozenLockfile() => WithCommand("--frozen-lockfile");
@@ -129,16 +143,25 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
             .WithBindMount(Path.GetFullPath(hostDir), ContainerCacheDir, AccessMode.ReadWrite);
 
     /// <inheritdoc />
-    public override MocklyContainer Build()
+    public override MocklyContainer Build() => new(BuildConfiguration());
+
+    /// <summary>The validated configuration <see cref="Build"/> starts the container with.</summary>
+    internal MocklyConfiguration BuildConfiguration()
     {
         Validate();
-        var configuration = DockerResourceConfiguration;
-        if (configuration.Packs is { Count: > 0 } packs)
+        var timeout = DockerResourceConfiguration.Options?.StartupTimeout;
+        var builder = WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(
+            request => request.ForPort(ApiPort).ForPath("/api/protocols"),
+            wait =>
+            {
+                if (timeout is { } t) wait.WithTimeout(t);
+            }));
+        if (DockerResourceConfiguration.Packs is { Count: > 0 } packs)
         {
-            var yaml = AppendPacks(configuration.InlineConfig ?? DefaultConfigYaml, packs);
-            configuration = WithResourceMapping(Encoding.UTF8.GetBytes(yaml), ContainerConfigPath).DockerResourceConfiguration;
+            var yaml = AppendPacks(DockerResourceConfiguration.InlineConfig ?? DefaultConfigYaml, packs);
+            builder = builder.WithResourceMapping(Encoding.UTF8.GetBytes(yaml), ContainerConfigPath);
         }
-        return new MocklyContainer(configuration);
+        return builder.DockerResourceConfiguration;
     }
 
     /// <inheritdoc />
@@ -148,8 +171,15 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
         if (command.Contains("--offline") && command.Contains("--deny-yanked"))
             throw new ArgumentException(
                 "WithDenyYanked can't be combined with WithOffline: --deny-yanked reads each pack's yank state from the registry");
+        if (DockerResourceConfiguration.Packs is { Count: > 0 } && DockerResourceConfiguration.InlineConfig is { } yaml
+            && TopLevelPacks().IsMatch(yaml))
+            throw new ArgumentException(
+                "the inline config already has a top-level packs: block; list every pack there or with WithPacks, not both");
         base.Validate();
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^packs[ \t]*:", System.Text.RegularExpressions.RegexOptions.Multiline)]
+    private static partial System.Text.RegularExpressions.Regex TopLevelPacks();
 
     internal static string AppendPacks(string yaml, IReadOnlyList<string> packs)
     {
@@ -167,8 +197,8 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
             .WithPortBinding(HttpPort, true)
             .WithPortBinding(ApiPort, true)
             .WithCommand("start", "-c", ContainerConfigPath)
-            .WithResourceMapping(Encoding.UTF8.GetBytes(DefaultConfigYaml), ContainerConfigPath)
-            .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(request => request.ForPort(ApiPort).ForPath("/api/protocols")));
+            .WithResourceMapping(Encoding.UTF8.GetBytes(DefaultConfigYaml), ContainerConfigPath);
+        // The wait strategy is added by Build(), with the options' StartupTimeout.
     }
 
     /// <inheritdoc />

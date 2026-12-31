@@ -60,9 +60,9 @@ Use `MocklyImage` to configure how the Docker image is started.
 | `MocklyImage::default()` | Use `ghcr.io/dever-labs/mockly:latest` with the default config. |
 | `with_tag(tag)` | Override the image tag. |
 | `with_inline_config(yaml)` | Replace `/config/mockly.yaml` with inline YAML. |
-| `with_pack(ref)` | Append a mock pack to the config's top-level `packs:` block (default or inline config). |
-| `with_lock_file(path)` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
-| `with_frozen_lockfile()` / `with_offline()` / `with_deny_yanked()` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
+| `with_pack(ref)` | Append a mock pack to the config as a top-level `packs:` block (default or inline config). Panics if the inline config has a `packs:` block of its own: list every pack in one place. |
+| `with_lock_file(path)` / `try_with_lock_file(path)?` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. A file that can't be read (e.g. does not exist) panics, or is an `Err` with the `try_` form. |
+| `with_frozen_lockfile()` / `with_offline()` / `with_deny_yanked()` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. Offline with deny-yanked panics; `try_with_offline()?` / `try_with_deny_yanked()?` return an `Err` instead. |
 | `with_registry_token(host, token)?` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
 | `with_cache_dir(path)` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 | `with_exposed_port(port)` | Expose a port a pack's own server listens on (`inner().get_host_port_ipv4(port)`). |

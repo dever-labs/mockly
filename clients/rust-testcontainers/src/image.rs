@@ -78,10 +78,22 @@ impl MocklyImage {
     }
 
     /// The config copied to the container: the configured YAML plus the packs: block.
+    ///
+    /// Panics when the configured YAML has a top-level `packs:` key already: YAML forbids the
+    /// duplicate key, and mockly would see only one of the two lists.
     fn rendered_config(&self) -> String {
         if self.packs.is_empty() {
             return self.config_yaml.clone();
         }
+        let has_packs = self.config_yaml.lines().any(|l| {
+            l.strip_prefix("packs")
+                .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
+        });
+        assert!(
+            !has_packs,
+            "the inline config already has a top-level packs: block; list every pack there or \
+             with with_pack(), not both"
+        );
         let mut yaml = self.config_yaml.clone();
         if !yaml.is_empty() && !yaml.ends_with('\n') {
             yaml.push('\n');
@@ -98,6 +110,12 @@ impl MocklyImage {
         self
     }
 
+    /// Replaces the config copied to the container.
+    ///
+    /// # Panics
+    ///
+    /// If `yaml` has a top-level `packs:` block and [`with_pack`](Self::with_pack) was called:
+    /// list every pack in one place.
     pub fn with_inline_config(mut self, yaml: impl Into<String>) -> Self {
         self.config_yaml = yaml.into();
         self.rebuild()
@@ -107,26 +125,52 @@ impl MocklyImage {
     /// config — the default one or [`with_inline_config`](Self::with_inline_config)'s — as a
     /// top-level `packs:` block. A pack's mocks are served on the ports the pack declares:
     /// expose them with [`with_exposed_port`](Self::with_exposed_port).
+    ///
+    /// # Panics
+    ///
+    /// If the inline config has a top-level `packs:` block of its own: list every pack in one
+    /// place.
     pub fn with_pack(mut self, reference: impl Into<String>) -> Self {
         self.packs.push(reference.into());
         self.rebuild()
     }
 
     /// Copies the project's `mockly.lock` (a host path) to [`CONTAINER_LOCK_PATH`], so the
-    /// versions it pins are used. A file that can't be read is skipped (with
-    /// [`with_frozen_lockfile`](Self::with_frozen_lockfile) Mockly then fails).
-    pub fn with_lock_file(mut self, path: impl AsRef<std::path::Path>) -> Self {
-        self.lock = std::fs::read(path).ok();
-        self.rebuild()
+    /// versions it pins are used.
+    ///
+    /// # Panics
+    ///
+    /// If the file can't be read, e.g. because it does not exist; see
+    /// [`try_with_lock_file`](Self::try_with_lock_file) for a `Result`.
+    pub fn with_lock_file(self, path: impl AsRef<std::path::Path>) -> Self {
+        self.try_with_lock_file(path)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`with_lock_file`](Self::with_lock_file), with an error (naming the path) when the
+    /// file can't be read.
+    pub fn try_with_lock_file(mut self, path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        self.lock = Some(std::fs::read(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("lockFile {} does not exist", path.display())
+            } else {
+                format!("lockFile {}: {e}", path.display())
+            }
+        })?);
+        Ok(self.rebuild())
     }
 
     /// Fails fast on `--offline` with `--deny-yanked`, rather than when the container exits.
-    fn check_not_both(&self, other: &str) {
-        assert!(
-            !self.flags.contains(&other),
-            "with_deny_yanked() can't be combined with with_offline(): --deny-yanked reads each \
-             pack's yank state from the registry"
-        );
+    fn check_not_both(&self, other: &str) -> Result<(), String> {
+        if self.flags.contains(&other) {
+            return Err(
+                "with_deny_yanked() can't be combined with with_offline(): --deny-yanked \
+                        reads each pack's yank state from the registry"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 
     /// Passes `--frozen-lockfile` to `mockly start`.
@@ -142,13 +186,20 @@ impl MocklyImage {
     /// # Panics
     ///
     /// If [`with_deny_yanked`](Self::with_deny_yanked) was called, which mockly refuses
-    /// together with `--offline`.
-    pub fn with_offline(mut self) -> Self {
-        self.check_not_both("--deny-yanked");
+    /// together with `--offline`; see [`try_with_offline`](Self::try_with_offline) for a
+    /// `Result`.
+    pub fn with_offline(self) -> Self {
+        self.try_with_offline().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`with_offline`](Self::with_offline), with an error instead of a panic when
+    /// [`with_deny_yanked`](Self::with_deny_yanked) was called.
+    pub fn try_with_offline(mut self) -> Result<Self, String> {
+        self.check_not_both("--deny-yanked")?;
         if !self.flags.contains(&"--offline") {
             self.flags.push("--offline");
         }
-        self
+        Ok(self)
     }
 
     /// Passes `--deny-yanked` to `mockly start`: fail instead of warning when a pack version
@@ -157,13 +208,21 @@ impl MocklyImage {
     /// # Panics
     ///
     /// If [`with_offline`](Self::with_offline) was called: `--deny-yanked` reads each pack's
-    /// yank state from the registry, so mockly refuses it together with `--offline`.
-    pub fn with_deny_yanked(mut self) -> Self {
-        self.check_not_both("--offline");
+    /// yank state from the registry, so mockly refuses it together with `--offline`. See
+    /// [`try_with_deny_yanked`](Self::try_with_deny_yanked) for a `Result`.
+    pub fn with_deny_yanked(self) -> Self {
+        self.try_with_deny_yanked()
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`with_deny_yanked`](Self::with_deny_yanked), with an error instead of a panic when
+    /// [`with_offline`](Self::with_offline) was called.
+    pub fn try_with_deny_yanked(mut self) -> Result<Self, String> {
+        self.check_not_both("--offline")?;
         if !self.flags.contains(&"--deny-yanked") {
             self.flags.push("--deny-yanked");
         }
-        self
+        Ok(self)
     }
 
     /// Sets a registry's bearer token as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's
@@ -190,8 +249,10 @@ impl MocklyImage {
             CONTAINER_CACHE_DIR,
         ));
         self.env.retain(|(k, _)| k != "MOCKLY_CACHE_DIR");
-        self.env
-            .push(("MOCKLY_CACHE_DIR".to_string(), CONTAINER_CACHE_DIR.to_string()));
+        self.env.push((
+            "MOCKLY_CACHE_DIR".to_string(),
+            CONTAINER_CACHE_DIR.to_string(),
+        ));
         self
     }
 
@@ -310,9 +371,50 @@ mod tests {
         let image = MocklyImage::default().with_lock_file(&lock);
         assert_eq!(image.lock.as_deref(), Some(&b"version: 1\nend: true\n"[..]));
         assert_eq!(image.copy_to_sources().into_iter().count(), 2);
-        let missing = MocklyImage::default().with_lock_file(dir.join("nope.lock"));
-        assert_eq!(missing.copy_to_sources().into_iter().count(), 1);
+        let missing = dir.join("nope.lock");
+        let err = MocklyImage::default()
+            .try_with_lock_file(&missing)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!("lockFile {} does not exist", missing.display())
+        );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "does not exist")]
+    fn missing_lock_file_panics() {
+        let _ = MocklyImage::default().with_lock_file("/nonexistent/mockly.lock");
+    }
+
+    #[test]
+    #[should_panic(expected = "already has a top-level packs: block")]
+    fn pack_with_an_inline_config_that_has_packs_panics() {
+        let _ = MocklyImage::default()
+            .with_inline_config("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")
+            .with_pack("a/b:1.0.0");
+    }
+
+    #[test]
+    #[should_panic(expected = "already has a top-level packs: block")]
+    fn inline_config_with_packs_after_a_pack_panics() {
+        let _ = MocklyImage::default()
+            .with_pack("a/b:1.0.0")
+            .with_inline_config("packs :\n  - ref: x/y:1.0.0\n");
+    }
+
+    #[test]
+    fn inline_config_with_packs_alone_is_kept() {
+        let yaml = "packs:\n  - ref: x/y:1.0.0\n";
+        let image = MocklyImage::default().with_inline_config(yaml);
+        assert_eq!(image.rendered_config(), yaml);
+        let nested = MocklyImage::default()
+            .with_inline_config("x:\n  packs: []\n")
+            .with_pack("a/b:1.0.0");
+        assert!(nested
+            .rendered_config()
+            .ends_with("packs:\n  - ref: 'a/b:1.0.0'\n"));
     }
 
     #[test]
@@ -327,7 +429,13 @@ mod tests {
             .with_exposed_port(8080);
         assert_eq!(
             cmd_of(&image),
-            vec!["start", "-c", CONTAINER_CONFIG_PATH, "--frozen-lockfile", "--offline"]
+            vec![
+                "start",
+                "-c",
+                CONTAINER_CONFIG_PATH,
+                "--frozen-lockfile",
+                "--offline"
+            ]
         );
         let env: Vec<(String, String)> = image
             .env_vars()
@@ -341,13 +449,19 @@ mod tests {
         assert!(env.contains(&("MOCKLY_CACHE_DIR".into(), CONTAINER_CACHE_DIR.into())));
         assert_eq!(image.mounts().into_iter().count(), 1);
         assert!(image.expose_ports().contains(&ContainerPort::Tcp(8080)));
-        assert!(!format!("{:?}", image).contains("tok\""), "Debug prints a token");
+        assert!(
+            !format!("{:?}", image).contains("tok\""),
+            "Debug prints a token"
+        );
     }
 
     #[test]
     fn deny_yanked_adds_the_flag_once() {
         let image = MocklyImage::default().with_deny_yanked().with_deny_yanked();
-        assert_eq!(cmd_of(&image), vec!["start", "-c", CONTAINER_CONFIG_PATH, "--deny-yanked"]);
+        assert_eq!(
+            cmd_of(&image),
+            vec!["start", "-c", CONTAINER_CONFIG_PATH, "--deny-yanked"]
+        );
     }
 
     #[test]
@@ -360,6 +474,33 @@ mod tests {
     #[should_panic(expected = "can't be combined with with_offline()")]
     fn offline_after_deny_yanked_panics() {
         let _ = MocklyImage::default().with_deny_yanked().with_offline();
+    }
+
+    #[test]
+    fn try_offline_and_deny_yanked_return_errors() {
+        let err = MocklyImage::default()
+            .try_with_offline()
+            .unwrap()
+            .try_with_deny_yanked()
+            .unwrap_err();
+        assert!(
+            err.contains("can't be combined with with_offline()"),
+            "{err}"
+        );
+        let err = MocklyImage::default()
+            .try_with_deny_yanked()
+            .unwrap()
+            .try_with_offline()
+            .unwrap_err();
+        assert!(
+            err.contains("can't be combined with with_offline()"),
+            "{err}"
+        );
+        let image = MocklyImage::default().try_with_deny_yanked().unwrap();
+        assert_eq!(
+            cmd_of(&image),
+            vec!["start", "-c", CONTAINER_CONFIG_PATH, "--deny-yanked"]
+        );
     }
 
     #[test]

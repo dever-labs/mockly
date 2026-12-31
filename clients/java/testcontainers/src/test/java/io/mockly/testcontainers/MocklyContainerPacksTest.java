@@ -33,9 +33,25 @@ class MocklyContainerPacksTest {
 
     @Test
     void flagsAreAdded() {
-        MocklyContainer c = new MocklyContainer().withFrozenLockfile().withOffline().withDenyYanked();
-        assertEquals(List.of("start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline", "--deny-yanked"),
+        MocklyContainer c = new MocklyContainer().withFrozenLockfile().withOffline();
+        assertEquals(List.of("start", "-c", "/config/mockly.yaml", "--frozen-lockfile", "--offline"),
                 c.getStartCommand());
+        assertEquals(List.of("start", "-c", "/config/mockly.yaml", "--deny-yanked"),
+                new MocklyContainer().withDenyYanked().getStartCommand());
+    }
+
+    @Test
+    void denyYankedWithOfflineFailsBeforeStarting() {
+        MocklyContainer c = new MocklyContainer().withOffline().withDenyYanked();
+        IllegalStateException e = assertThrows(IllegalStateException.class, c::getStartCommand);
+        assertTrue(e.getMessage().contains("can't be combined with withOffline()"), e.getMessage());
+    }
+
+    @Test
+    void toStringLeavesOutTheTokens() {
+        String s = new MocklyContainer().withPacks("a/b:1.0.0").withRegistryToken("localhost:5055", "s3cr3t").toString();
+        assertTrue(s.contains("MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055") && s.contains("a/b:1.0.0"), s);
+        assertFalse(s.contains("s3cr3t"), s);
     }
 
     @Test

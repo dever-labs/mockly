@@ -75,6 +75,8 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     private boolean frozenLockfile;
     private boolean offline;
     private boolean denyYanked;
+    /** For toString(): getDockerImageName() resolves the image through Docker. */
+    private final DockerImageName imageName;
 
     public MocklyContainer() {
         this(DEFAULT_IMAGE);
@@ -86,6 +88,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
 
     public MocklyContainer(DockerImageName imageName) {
         super(imageName);
+        this.imageName = imageName;
         withExposedPorts(HTTP_PORT, API_PORT);
         waitingFor(Wait.forHttp("/api/protocols")
                 .forPort(API_PORT)
@@ -138,7 +141,11 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         return this;
     }
 
-    /** Passes {@code --deny-yanked} to {@code mockly start}. @return this container */
+    /**
+     * Passes {@code --deny-yanked} to {@code mockly start}. It needs the network, so starting
+     * fails when it is combined with {@link #withOffline()}.
+     * @return this container
+     */
     public MocklyContainer withDenyYanked() {
         this.denyYanked = true;
         return this;
@@ -197,11 +204,24 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     List<String> getStartCommand() {
+        if (offline && denyYanked) {
+            throw new IllegalStateException("withDenyYanked() can't be combined with withOffline(): "
+                    + "--deny-yanked reads each pack's yank state from the registry");
+        }
         List<String> cmd = new ArrayList<>(List.of("start", "-c", DEFAULT_CONFIG_PATH));
         if (frozenLockfile) cmd.add("--frozen-lockfile");
         if (offline) cmd.add("--offline");
         if (denyYanked) cmd.add("--deny-yanked");
         return cmd;
+    }
+
+    /** Leaves out the environment's values, which hold the registry tokens. */
+    @Override
+    public String toString() {
+        return "MocklyContainer{image=" + imageName.asCanonicalNameString()
+                + ", packs=" + packs
+                + ", env=" + new java.util.TreeSet<>(getEnvMap().keySet())
+                + "}";
     }
 
     public String getHttpBase() {

@@ -105,7 +105,10 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
     /// <summary>Passes <c>--offline</c> to <c>mockly start</c>: packs come from the lock and the pack cache only.</summary>
     public MocklyBuilder WithOffline() => WithCommand("--offline");
 
-    /// <summary>Passes <c>--deny-yanked</c> to <c>mockly start</c>: fail instead of warning when a pack version in use was yanked.</summary>
+    /// <summary>
+    /// Passes <c>--deny-yanked</c> to <c>mockly start</c>: fail instead of warning when a pack version in use was yanked.
+    /// It needs the network, so <see cref="Build"/> fails when it is combined with <see cref="WithOffline"/>.
+    /// </summary>
     public MocklyBuilder WithDenyYanked() => WithCommand("--deny-yanked");
 
     /// <summary>
@@ -136,6 +139,16 @@ public sealed class MocklyBuilder : ContainerBuilder<MocklyBuilder, MocklyContai
             configuration = WithResourceMapping(Encoding.UTF8.GetBytes(yaml), ContainerConfigPath).DockerResourceConfiguration;
         }
         return new MocklyContainer(configuration);
+    }
+
+    /// <inheritdoc />
+    protected override void Validate()
+    {
+        var command = DockerResourceConfiguration.Command?.ToArray() ?? [];
+        if (command.Contains("--offline") && command.Contains("--deny-yanked"))
+            throw new ArgumentException(
+                "WithDenyYanked can't be combined with WithOffline: --deny-yanked reads each pack's yank state from the registry");
+        base.Validate();
     }
 
     internal static string AppendPacks(string yaml, IReadOnlyList<string> packs)

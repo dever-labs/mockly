@@ -73,6 +73,9 @@ export class MocklyContainerBuilder {
         "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry",
       )
     }
+    if (opts.lockFile && !existsSync(opts.lockFile)) {
+      throw new Error(`lockFile ${opts.lockFile} does not exist`)
+    }
     const tokens = registryTokenEnv(opts.registryTokens)
     const configYaml = withPacks(this.inlineConfig ?? buildConfigYaml(opts), opts.packs ?? [])
     const cmd = ['start', '-c', CONTAINER_CONFIG_PATH]
@@ -90,7 +93,7 @@ export class MocklyContainerBuilder {
           mode: 0o644,
         },
       ])
-    if (opts.lockFile && existsSync(opts.lockFile)) {
+    if (opts.lockFile) {
       container = container.withCopyFilesToContainer([{ source: opts.lockFile, target: CONTAINER_LOCK_PATH, mode: 0o644 }])
     }
     const env: Record<string, string> = { ...tokens }
@@ -111,9 +114,18 @@ export class MocklyContainerBuilder {
   }
 }
 
-/** Appends a top-level packs: block for refs to a config. */
+/**
+ * Appends a top-level packs: block for refs to a config. Throws when the config
+ * has a top-level packs: key already: YAML forbids the duplicate key, and
+ * mockly would see only one of the two lists.
+ */
 function withPacks(configYaml: string, refs: string[]): string {
   if (refs.length === 0) return configYaml
+  if (/^packs[ \t]*:/m.test(configYaml)) {
+    throw new Error(
+      'the inline config already has a top-level packs: block; list every pack there or in options.packs, not both',
+    )
+  }
   const sep = configYaml === '' || configYaml.endsWith('\n') ? '' : '\n'
   return configYaml + sep + 'packs:\n' + refs.map((ref) => `  - ref: ${yamlString(ref)}\n`).join('')
 }

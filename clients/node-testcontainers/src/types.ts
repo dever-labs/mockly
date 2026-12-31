@@ -114,12 +114,15 @@ export interface MocklyServerOptions {
    * Mock packs to merge in at startup: references as in a `packs:` entry's
    * `ref` (`[host/]namespace/name[:tag]`), appended to the config (the
    * generated one or the inline one) as a top-level `packs:` block. A pack's
-   * mocks are served on the ports the pack declares (see `exposedPorts`).
+   * mocks are served on the ports the pack declares (see `exposedPorts`). An
+   * inline config with a `packs:` block of its own can't be combined with
+   * this: list every pack in one place.
    */
   packs?: string[]
   /**
-   * Host path of the project's `mockly.lock`. When it exists it is copied to
-   * `/config/mockly.lock`, next to the config, so the versions it pins are used.
+   * Host path of the project's `mockly.lock`, copied to `/config/mockly.lock`,
+   * next to the config, so the versions it pins are used. `start()` fails when
+   * the file does not exist.
    */
   lockFile?: string
   /** Pass `--frozen-lockfile`: fail unless the lock pins exactly the declared packs. */

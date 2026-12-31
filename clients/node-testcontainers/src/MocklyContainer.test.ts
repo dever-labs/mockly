@@ -536,9 +536,23 @@ packs:
     expect(shown).not.toContain('s3cr3t')
   })
 
-  it('skips a lock file that does not exist', async () => {
-    await new MocklyContainerBuilder().withOptions({ packs: ['a/b:1.0.0'], lockFile: '/does/not/exist.lock' }).start()
-    expect(genericContainerMocks.chain.withCopyFilesToContainer).not.toHaveBeenCalled()
+  it('rejects a lock file that does not exist before creating a container', async () => {
+    await expect(new MocklyContainerBuilder().withOptions({ packs: ['a/b:1.0.0'], lockFile: '/does/not/exist.lock' }).start())
+      .rejects.toThrow('lockFile /does/not/exist.lock does not exist')
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('rejects packs with an inline config that has its own packs: block', async () => {
+    await expect(new MocklyContainerBuilder()
+      .withInlineConfig('protocols: {}\npacks:\n  - ref: x/y:1.0.0\n')
+      .withOptions({ packs: ['a/b:1.0.0'] })
+      .start()).rejects.toThrow('already has a top-level packs: block')
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('keeps an inline config with a packs: block when no packs are given', async () => {
+    await new MocklyContainerBuilder().withInlineConfig('packs:\n  - ref: x/y:1.0.0\n').start()
+    expect(copiedConfig()).toBe('packs:\n  - ref: x/y:1.0.0\n')
   })
 
   it('rejects an invalid registry host without the token in the error', async () => {

@@ -399,8 +399,10 @@ fn returns_user_from_container() -> Result<(), Box<dyn std::error::Error>> {
 
 - `MocklyImage::with_inline_config(yaml)`
 - Mock packs: `with_pack(ref)` (appended to the config as `packs:`),
-  `with_lock_file(path)` (copied to `/config/mockly.lock`),
-  `with_frozen_lockfile()`, `with_offline()`, `with_deny_yanked()`, `with_registry_token(host, token)?`
+  `with_lock_file(path)` (copied to `/config/mockly.lock`; panics if it can't be read,
+  `try_with_lock_file(path)?` returns an `Err`),
+  `with_frozen_lockfile()`, `with_offline()`, `with_deny_yanked()` (offline with deny-yanked
+  panics; `try_with_offline()?` / `try_with_deny_yanked()?` return an `Err`), `with_registry_token(host, token)?`
   (container environment), `with_cache_dir(path)` (bind-mounted as
   `MOCKLY_CACHE_DIR`; writable by UID 65532 for downloads and
   `--frozen-lockfile`) and `with_exposed_port(port)` for ports a pack's own

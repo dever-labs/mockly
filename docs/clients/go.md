@@ -103,7 +103,7 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 | `Offline bool` | `mockly start --offline`: take packs from the lock and the local cache only. |
 | `DenyYanked bool` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
 | `StartupTimeout time.Duration` | How long each start attempt waits for the management API (zero, the zero value: 15s; negative is an error). |
-| `RegistryTokens RegistryTokens` | Registry host (`host[:port]`) → token (a `map[string]string`), set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`mocklydriver.RegistryTokenEnvVar(host)` gives the name). Printing it with `fmt` shows the hosts, not the tokens. |
+| `RegistryTokens RegistryTokens` | Registry host (`host[:port]`) → token (a `map[string]string`), set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`mocklydriver.RegistryTokenEnvVar(host)` gives the name). Printing it with `fmt`, `encoding/json` or `log/slog` shows the hosts, not the tokens. Two hosts that are the same registry are an error (`RegistryTokenEnvVars` does the mapping and the check). |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
 directory), shared with the `mockly` CLI. A pack's mocks are served on the

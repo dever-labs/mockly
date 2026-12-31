@@ -62,6 +62,11 @@ registry:
   # `publish` lists the namespaces the token may publish to, as glob patterns
   # ("payments-team", "acme-*", "*"). Without it the token can only read, which
   # matters when `private` is true.
+  # Optional:
+  #   read:    with `private` true, the only namespaces (besides its publish
+  #            ones) the token may read; others answer 404. Omitted: all.
+  #   expires: RFC 3339 time ("2027-06-30T00:00:00Z") after which it is refused.
+  #   admin:   true for the registry's administrative operations.
   tokens: []
   #  - name: ci
   #    sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
@@ -69,6 +74,16 @@ registry:
   #  - name: release-bot
   #    env: MOCKLY_REGISTRY_TOKEN_RELEASE_BOT
   #    publish: ["*"]
+
+  # true: the tokens go into a ConfigMap of their own (<release>-tokens),
+  # mounted as a directory and read through `tokens_file`, instead of into
+  # registry.yaml. The server reloads that file when it changes, so changing
+  # `tokens` (adding, removing, re-scoping or expiring one) no longer restarts
+  # the pod; the kubelet takes about 60-90s to deliver the change, and the
+  # server up to 30s more to notice it. `env` tokens' secrets still need a
+  # restart: rotate with sha256 tokens.
+  tokensFile:
+    enabled: false
 
   # Mirror mode: on a miss, fetch the pack from another registry and keep it.
   # Off while `url` is empty.
@@ -92,6 +107,10 @@ registry:
     # Upstream index requests in progress at once (`max_concurrent_lookups`).
     # A negative number: no limit.
     maxConcurrentLookups: 8
+    # When the upstream removes a version, delete the mirror's copy and answer
+    # 410 for it (`honor_removals`; the server's default is true). Uncomment
+    # and set false to keep serving copies pulled before a removal.
+    # honorRemovals: true
 
   # text or json. Use json where logs are collected (one object per line).
   logFormat: text

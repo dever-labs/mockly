@@ -856,6 +856,20 @@ Content-Length: {}
                 format!("GET /api/logs?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs?matched_id=m1 HTTP/1.1".into()),
             ("get_logs_count", r#"{"count":0}"#, Box::new(|s, p| { s.get_logs_count_in_pack(p, Some("m1")).unwrap(); }),
                 format!("GET /api/logs/count?matched_id=m1&{PACK_Q} HTTP/1.1"), "GET /api/logs/count?matched_id=m1 HTTP/1.1".into()),
+            ("get_scenario", r#"{"id":"s1","name":"S1","patches":[]}"#, Box::new(|s, p| { s.get_scenario_in_pack(p, "s1").unwrap(); }),
+                format!("GET /api/scenarios/s1?{PACK_Q} HTTP/1.1"), "GET /api/scenarios/s1 HTTP/1.1".into()),
+            ("activate_scenario", "{}", Box::new(|s, p| { s.activate_scenario_in_pack(p, "s1").unwrap(); }),
+                format!("POST /api/scenarios/s1/activate?{PACK_Q} HTTP/1.1"), "POST /api/scenarios/s1/activate HTTP/1.1".into()),
+            ("deactivate_scenario", "{}", Box::new(|s, p| { s.deactivate_scenario_in_pack(p, "s1").unwrap(); }),
+                format!("POST /api/scenarios/s1/deactivate?{PACK_Q} HTTP/1.1"), "POST /api/scenarios/s1/deactivate HTTP/1.1".into()),
+            ("get_state", "{}", Box::new(|s, p| { s.get_state_in_pack(p).unwrap(); }),
+                format!("GET /api/state?{PACK_Q} HTTP/1.1"), "GET /api/state HTTP/1.1".into()),
+            ("set_state", r#"{"k":"v"}"#, Box::new(|s, p| {
+                s.set_state_in_pack(p, &std::collections::HashMap::from([("k".to_string(), "v".to_string())])).unwrap();
+            }),
+                format!("POST /api/state?{PACK_Q} HTTP/1.1"), "POST /api/state HTTP/1.1".into()),
+            ("delete_state", "{}", Box::new(|s, p| { s.delete_state_in_pack(p, "k").unwrap(); }),
+                format!("DELETE /api/state/k?{PACK_Q} HTTP/1.1"), "DELETE /api/state/k HTTP/1.1".into()),
         ];
         for (name, body, call, with_pack, bare) in cases {
             assert_eq!(request_line(body, |s| call(s, Some(PACK))), with_pack, "{name} with pack");
@@ -864,6 +878,22 @@ Content-Length: {}
         }
         // The pre-pack methods address the local mock, as before.
         assert_eq!(request_line(SUMMARY, |s| { s.get_calls("m1").unwrap(); }), "GET /api/calls/http/m1 HTTP/1.1");
+    }
+
+    #[test]
+    fn ids_are_encoded_like_encode_uri_component() {
+        assert_eq!(
+            request_line("{}", |s| { s.activate_scenario("a/b?c%d").unwrap(); }),
+            "POST /api/scenarios/a%2Fb%3Fc%25d/activate HTTP/1.1"
+        );
+        assert_eq!(
+            request_line("{}", |s| { s.delete_mock("a/b?c%d").unwrap(); }),
+            "DELETE /api/mocks/http/a%2Fb%3Fc%25d HTTP/1.1"
+        );
+        assert_eq!(
+            request_line(SUMMARY, |s| { s.get_calls_in_pack(Some(PACK), "a/b").unwrap(); }),
+            format!("GET /api/calls/http/a%2Fb?{PACK_Q} HTTP/1.1")
+        );
     }
 
     #[test]

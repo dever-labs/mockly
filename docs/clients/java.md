@@ -196,6 +196,17 @@ List<CallEntry> logs = server.getLogs("get-orders", pack); // logs.get(0).getMat
 
 The overloads taking a pack exist on `getCalls`, `clearCalls`, `waitForCalls`, `getLogs` and `getLogsCount`, in the driver and in `MocklyContainer`; a `null` pack means the local mock.
 
+#### Scenarios and state from a pack
+
+`getScenario`, `activateScenario` and `deactivateScenario` have the same overloads taking a pack — a pack's scenario is read-only, but it can be activated and deactivated — and so do `getState`, `setState` and `deleteState`, which then address that pack's own state namespace (it shares nothing with the local state or another pack's), in the driver and in `MocklyContainer`:
+
+```java
+server.activateScenario("payments-down", pack);
+server.setState(Map.of("balance", "0"), pack);
+Map<String, String> state = server.getState(pack);
+server.deactivateScenario("payments-down", pack);
+```
+
 ### Logs
 
 ```java

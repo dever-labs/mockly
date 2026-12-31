@@ -99,6 +99,31 @@ refuses "no limit is written \"-1\" instead of -1s" --set-string registry.limits
 refuses "upstream.indexTTL is negative" --set registry.upstream.url=https://up.example --set-string registry.upstream.indexTTL=-1s
 refuses "shutdownGraceSeconds is 0 (the server would take its 30s default)" --set registry.shutdownGraceSeconds=0
 refuses "a storage cap is negative" --set registry.limits.maxStorageBytes=-1
+refuses "a token's expires is not an RFC 3339 time" \
+  --set 'registry.tokens[0].name=t' --set-string 'registry.tokens[0].sha256=2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae' \
+  --set-string 'registry.tokens[0].expires=next week' 
+
+echo "── tokens file"
+# With registry.tokensFile.enabled the tokens are in their own ConfigMap,
+# mounted as a directory, and not in registry.yaml: changing them must not
+# change checksum/config (which would restart the pod the server reloads).
+tf=(--set-string image.tag=9.9.9 --set registry.tokensFile.enabled=true
+  --set 'registry.tokens[0].name=a' --set-string 'registry.tokens[0].sha256=2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae')
+one=$(helm template mockly "${CHART}" "${tf[@]}")
+two=$(helm template mockly "${CHART}" "${tf[@]}" --set 'registry.tokens[0].publish[0]=x' --set-string 'registry.tokens[0].expires=2030-01-01T00:00:00Z')
+sum() { grep -E '^[[:space:]]*checksum/config:' <<<"$1"; }
+[ -n "$(sum "${one}")" ] || fail "no checksum/config annotation"
+[ "$(sum "${one}")" = "$(sum "${two}")" ] || fail "with registry.tokensFile.enabled a token change still changes checksum/config"
+grep -q 'tokens_file: /etc/mockly-registry-tokens/access.yaml' <<<"${one}" || fail "registry.yaml does not name the tokens_file"
+grep -q 'name: mockly-tokens$' <<<"${one}" || fail "no tokens ConfigMap"
+grep -qE '^[[:space:]]*subPath:' <<<"${one}" && fail "the tokens ConfigMap is mounted with subPath, which the kubelet never updates"
+grep -q 'expires: "2030-01-01T00:00:00Z"' <<<"${two}" || fail "a token's expires is not rendered as a string"
+# Without it a token change still rolls the pod (the server only reloads
+# what it is given; registry.yaml has the tokens inline).
+inl=(--set-string image.tag=9.9.9 --set 'registry.tokens[0].name=a' --set-string 'registry.tokens[0].sha256=2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae')
+[ "$(sum "$(helm template mockly "${CHART}" "${inl[@]}")")" != "$(sum "$(helm template mockly "${CHART}" "${inl[@]}" --set 'registry.tokens[0].publish[0]=x')")" ] \
+  || fail "with inline tokens a token change does not change checksum/config"
+echo "tokens file: OK"
 
 echo "── chart contract"
 name=$(sed -nE 's/^name:[[:space:]]*//p' "${CHART}/Chart.yaml" | tr -d "\"' ")

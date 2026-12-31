@@ -785,7 +785,7 @@ func TestRouteErrorsUseTheJSONErrorShape(t *testing.T) {
 		{http.MethodGet, "/", http.StatusNotFound},
 		{http.MethodGet, "/v1/packs/team", http.StatusNotFound},
 		{http.MethodPost, "/v1/search", http.StatusMethodNotAllowed},
-		{http.MethodDelete, "/v1/packs/team/api/1.0.0", http.StatusMethodNotAllowed},
+		{http.MethodPatch, "/v1/packs/team/api/1.0.0", http.StatusMethodNotAllowed},
 		{http.MethodPut, "/healthz", http.StatusMethodNotAllowed},
 	} {
 		resp, body := s.do(tc.method, tc.path, nil, nil)

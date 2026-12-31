@@ -83,10 +83,19 @@ dependency.
 ### `Mockly.Testcontainers.Client`
 
 Mocks: `add_mock/2`, `list_mocks/1`, `update_mock/3`, `patch_mock/3`, `delete_mock/2`
-State: `get_state/1`, `set_state/2`, `delete_state/2`, `reset/1`
-Scenarios: `list_scenarios/1`, `create_scenario/2`, `get_scenario/2`, `activate_scenario/2`, `deactivate_scenario/2`, `list_active_scenarios/1`
+State: `get_state/2`, `set_state/3`, `delete_state/3`, `reset/1`
+Scenarios: `list_scenarios/1`, `create_scenario/2`, `get_scenario/3`, `update_scenario/3`, `delete_scenario/2`, `activate_scenario/3`, `deactivate_scenario/3`, `list_active_scenarios/1`
 Faults: `set_fault/2`, `clear_fault/1`
-Logs & calls: `get_logs/3`, `get_logs_count/3`, `clear_logs/1`, `get_calls/2`, `clear_calls/2`, `wait_for_calls/3`
+Logs & calls: `get_logs/3`, `get_logs_count/3`, `clear_logs/1`, `get_calls/3`, `clear_calls/3`, `clear_all_calls/1`, `wait_for_calls/3`
+
+Ids are percent-encoded as one path segment (as JavaScript's `encodeURIComponent` does), so an id holding `/`, `?` or `%` is sent intact.
+
+`get_calls`, `clear_calls`, `wait_for_calls`, `get_logs`, `get_logs_count`, `get_scenario`, `activate_scenario`, `deactivate_scenario`, `get_state`, `set_state` and `delete_state` take an optional `pack: "host/namespace/name"` keyword: a [mock pack](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md), sent as `?pack=`, to address that pack's mock or scenario — or, for the state functions, that pack's own state namespace. Left out (or `nil`), the local config's:
+
+```elixir
+:ok = Client.activate_scenario(api, "payments-down", pack: "registry.example.com/acme/payments")
+{:ok, _} = Client.set_state(api, %{"balance" => "0"}, pack: "registry.example.com/acme/payments")
+```
 
 ## Testing this package
 

@@ -183,6 +183,17 @@ logs = server.get_logs("get-orders", pack=pack)  # logs[0].matched_source == pac
 
 `pack=` is keyword-only, on `get_calls`, `clear_calls`, `wait_for_calls`, `get_logs` and `get_logs_count`, in both `mockly-driver` and `mockly-testcontainers`.
 
+#### Scenarios and state from a pack
+
+`get_scenario`, `activate_scenario` and `deactivate_scenario` take the same `pack=` — a pack's scenario is read-only, but it can be activated and deactivated — and so do `get_state`, `set_state` and `delete_state`, which then address that pack's own state namespace (it shares nothing with the local state or another pack's), in both packages:
+
+```python
+server.activate_scenario("payments-down", pack=pack)
+server.set_state({"balance": "0"}, pack=pack)
+state = server.get_state(pack=pack)
+server.deactivate_scenario("payments-down", pack=pack)
+```
+
 ### Logs
 
 ```python

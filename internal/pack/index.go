@@ -1,6 +1,7 @@
 package pack
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,11 +14,25 @@ const IndexFileName = "index.json"
 // Index lists every published version of one pack. Like every other served
 // artifact it is host-agnostic (no absolute URLs or registry hostnames), so a
 // mirror can re-serve it byte-for-byte under a different host.
+//
+// The yank, removal and deprecation fields were added without a new
+// schema_version: they are all omitted when unset (an index without them is
+// byte-for-byte what it always was), and clients that predate them ignore
+// unknown keys — so such a client still resolves a yanked version (see
+// docs/packs/using-packs.md).
 type Index struct {
-	SchemaVersion int            `json:"schema_version"`
-	Name          string         `json:"name"`             // "namespace/name"
-	Latest        string         `json:"latest,omitempty"` // highest stable version, else highest prerelease
-	Versions      []IndexVersion `json:"versions"`
+	SchemaVersion int    `json:"schema_version"`
+	Name          string `json:"name"`             // "namespace/name"
+	Latest        string `json:"latest,omitempty"` // highest stable version that isn't yanked, else highest such prerelease
+	// Deprecated, when set, says the whole pack should no longer be used.
+	Deprecated *Deprecation   `json:"deprecated,omitempty"`
+	Versions   []IndexVersion `json:"versions"`
+}
+
+// Deprecation is a pack's deprecation notice.
+type Deprecation struct {
+	Message string    `json:"message"`
+	At      time.Time `json:"at"`
 }
 
 // IndexVersion is one published, immutable version of a pack.
@@ -27,6 +42,26 @@ type IndexVersion struct {
 	// SHA256 is the pack.tar.gz digest (hex), letting a reader cross-check a
 	// version's manifest without a second round-trip.
 	SHA256 string `json:"sha256"`
+	// Yanked versions are skipped by "latest" and by ranges; an exact pin
+	// (or a lock entry) still gets one, with a warning.
+	Yanked       bool   `json:"yanked,omitempty"`
+	YankedReason string `json:"yanked_reason,omitempty"`
+	// Removed versions (always yanked too) had their files deleted by the
+	// registry operator. The entry stays, as a tombstone: the tag can never
+	// be published again, and its files answer 410.
+	Removed bool `json:"removed,omitempty"`
+}
+
+// Available returns the tags ranges and "latest" may resolve to: every
+// version that isn't yanked (or removed), in index order.
+func (ix *Index) Available() []string {
+	out := make([]string, 0, len(ix.Versions))
+	for _, v := range ix.Versions {
+		if !v.Yanked && !v.Removed {
+			out = append(out, v.Tag)
+		}
+	}
+	return out
 }
 
 // Tags returns the published tags, in index order.
@@ -69,7 +104,12 @@ func (ix *Index) normalize() error {
 		ix.Latest = ""
 		return nil
 	}
-	latest, err := ResolveTag(Reference{Tag: LatestTag}, ix.Tags())
+	available := ix.Available()
+	if !slices.ContainsFunc(available, isSemver) {
+		ix.Latest = "" // every version is yanked
+		return nil
+	}
+	latest, err := ResolveTag(Reference{Tag: LatestTag}, available)
 	if err != nil {
 		return err
 	}
@@ -103,6 +143,18 @@ func MergeIndex(local, upstream *Index) (merged *Index, dropped int, err error) 
 	out := &Index{SchemaVersion: SchemaVersion}
 	var own, theirs []IndexVersion
 	seen := make(map[string]struct{})
+	// The upstream is the authority on its own pack's yanks, removals and
+	// deprecation: a version mirrored here carries the upstream's flags.
+	var flags map[string]IndexVersion
+	if upstream != nil {
+		out.Deprecated = upstream.Deprecated
+		flags = make(map[string]IndexVersion, len(upstream.Versions))
+		for _, v := range upstream.Versions {
+			flags[v.Tag] = v
+		}
+	} else if local != nil {
+		out.Deprecated = local.Deprecated
+	}
 	for side, ix := range []*Index{local, upstream} {
 		if ix == nil {
 			continue
@@ -115,6 +167,9 @@ func MergeIndex(local, upstream *Index) (merged *Index, dropped int, err error) 
 				continue
 			}
 			seen[v.Tag] = struct{}{}
+			if up, ok := flags[v.Tag]; ok && side == 0 {
+				v.Yanked, v.YankedReason, v.Removed = up.Yanked, up.YankedReason, up.Removed
+			}
 			if side == 0 {
 				own = append(own, v)
 			} else {

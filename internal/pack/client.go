@@ -585,6 +585,15 @@ func (e *publishConflictError) Is(target error) bool { return target == ErrVersi
 type Identity struct {
 	Name    string   `json:"name"`
 	Publish []string `json:"publish,omitempty"`
+	// Read is, on a private registry, the namespaces the token may read
+	// besides those it may publish to; nil means every namespace and an
+	// empty list only those it may publish to.
+	Read []string `json:"read,omitzero"`
+	// Expires is when the token stops being accepted; nil means never.
+	Expires *time.Time `json:"expires,omitempty"`
+	// Admin reports that the token may use the registry's administrative
+	// operations.
+	Admin bool `json:"admin,omitempty"`
 }
 
 // ErrNoWhoAmI means the registry has no /v1/auth/whoami endpoint (e.g. a
@@ -820,6 +829,8 @@ func (e *StatusError) Error() string {
 		return fmt.Sprintf("pack: %s: %d %s — %s can't store this (out of space or over a quota); its operator has to make room", e.URL, e.Status, e.Detail, e.Host)
 	case http.StatusServiceUnavailable:
 		return fmt.Sprintf("pack: %s: %d %s — %s can't take this right now", e.URL, e.Status, e.Detail, e.Host)
+	case http.StatusGone:
+		return fmt.Sprintf("pack: %s: %d — removed from %s: %s", e.URL, e.Status, e.Host, e.Detail)
 	case http.StatusBadRequest, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge:
 		return fmt.Sprintf("pack: %s: %s refused the request (%d): %s", e.URL, e.Host, e.Status, e.Detail)
 	default:
@@ -837,6 +848,11 @@ func errorDetail(status int, body []byte) string {
 		return e.Error
 	}
 	return http.StatusText(status)
+}
+
+// Is lets errors.Is match a 410 as ErrVersionRemoved.
+func (e *StatusError) Is(target error) bool {
+	return target == ErrVersionRemoved && e.Status == http.StatusGone
 }
 
 func statusError(url, host string, status int, body []byte) error {

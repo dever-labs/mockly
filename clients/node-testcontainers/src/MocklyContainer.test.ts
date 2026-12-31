@@ -361,6 +361,48 @@ describe('StartedMocklyContainer pack option', () => {
       'http://localhost:19091/api/calls/http/users/wait?pack=reg.example.com%2Facme%2Fpay',
     ])
   })
+
+  it('sends ?pack= on the scenario and state helpers, and only when given', async () => {
+    const pack = 'reg.example.com/acme/pay'
+    const enc = 'pack=reg.example.com%2Facme%2Fpay'
+    const fetchMock = vi.fn(async () => jsonResponse({}))
+    vi.stubGlobal('fetch', fetchMock)
+    const container = new StartedMocklyContainer(fakeStartedContainer())
+
+    await container.getScenario('sc1', { pack })
+    await container.activateScenario('sc1', { pack })
+    await container.deactivateScenario('sc1', { pack })
+    await container.getState({ pack })
+    await container.setState({ k: 'v' }, { pack })
+    await container.deleteState('k', { pack })
+    await container.activateScenario('sc1')
+    await container.getState({})
+
+    const urls = fetchMock.mock.calls.map((c) => (c as unknown[])[0])
+    expect(urls).toEqual([
+      `http://localhost:19091/api/scenarios/sc1?${enc}`,
+      `http://localhost:19091/api/scenarios/sc1/activate?${enc}`,
+      `http://localhost:19091/api/scenarios/sc1/deactivate?${enc}`,
+      `http://localhost:19091/api/state?${enc}`,
+      `http://localhost:19091/api/state?${enc}`,
+      `http://localhost:19091/api/state/k?${enc}`,
+      'http://localhost:19091/api/scenarios/sc1/activate',
+      'http://localhost:19091/api/state',
+    ])
+  })
+
+  it('escapes ids like encodeURIComponent', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({}))
+    vi.stubGlobal('fetch', fetchMock)
+    const container = new StartedMocklyContainer(fakeStartedContainer())
+    await container.activateScenario('a/b?c%d')
+    await container.deleteMock('a/b?c%d')
+    const urls = fetchMock.mock.calls.map((c) => (c as unknown[])[0])
+    expect(urls).toEqual([
+      'http://localhost:19091/api/scenarios/a%2Fb%3Fc%25d/activate',
+      'http://localhost:19091/api/mocks/http/a%2Fb%3Fc%25d',
+    ])
+  })
 })
 
 describe('StartedMocklyContainer responses with fields this client does not model', () => {

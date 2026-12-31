@@ -11,11 +11,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,6 +114,13 @@ type Config struct {
 	// Tokens are the bearer tokens accepted for publishing (and for reading,
 	// when Private is set).
 	Tokens []TokenConfig `yaml:"tokens"`
+	// TokensFile optionally names a YAML file holding more tokens, as
+	// "tokens: [...]" in the same schema as Tokens. Its tokens are merged with
+	// the inline ones (a name or a token may appear only once across both).
+	// Unlike the rest of the configuration it is watched: tokens — inline or
+	// in this file — are reloaded on SIGHUP and when either file's content
+	// changes. A relative path is resolved against the working directory.
+	TokensFile string `yaml:"tokens_file,omitempty"`
 }
 
 // TLSConfig points at a PEM certificate and key.
@@ -157,7 +166,15 @@ type UpstreamConfig struct {
 	// MaxConcurrentLookups caps the upstream index requests in progress at
 	// once. 0 means the default (8), negative means no limit.
 	MaxConcurrentLookups int `yaml:"max_concurrent_lookups,omitempty"`
+	// HonorRemovals (default true) makes the mirror delete its copy of a
+	// version the upstream removed, once it sees the removal (within
+	// index_ttl), and answer 410 for it as the upstream does. false keeps
+	// serving a copy pulled before the removal (still listed as yanked).
+	HonorRemovals *bool `yaml:"honor_removals,omitempty"`
 }
+
+// honorRemovals is HonorRemovals with its default.
+func (u *UpstreamConfig) honorRemovals() bool { return u.HonorRemovals == nil || *u.HonorRemovals }
 
 // TokenConfig is one accepted bearer token. The token itself is never
 // written in the config: give either its sha256 (hex) or the name of an env
@@ -173,6 +190,23 @@ type TokenConfig struct {
 	// Publish lists the namespaces this token may publish to, as path.Match
 	// patterns ("payments-team", "acme-*", "*"). Empty means read-only.
 	Publish []string `yaml:"publish,omitempty"`
+	// Read, on a private registry, limits the namespaces this token may read
+	// (and find in search) to these patterns plus the ones it may publish to.
+	// Omitted means every namespace; an empty list means only the publish
+	// namespaces. On a public registry anyone reads everything, so it has no
+	// effect there.
+	Read []string `yaml:"read,omitempty"`
+	// Expires, an RFC 3339 time, is when the token stops being accepted
+	// (401 "token expired"). Omitted means never.
+	Expires string `yaml:"expires,omitempty"`
+	// Admin allows the registry's administrative operations, which no
+	// publish scope grants.
+	Admin bool `yaml:"admin,omitempty"`
+}
+
+// tokensFile is the shape of Config.TokensFile.
+type tokensFile struct {
+	Tokens []TokenConfig `yaml:"tokens"`
 }
 
 // Defaults for the optional Config fields.
@@ -315,6 +349,10 @@ type token struct {
 	name    string
 	digest  [sha256.Size]byte
 	publish []string
+	// read is nil when the token may read every namespace.
+	read    []string
+	expires time.Time // zero: never
+	admin   bool
 }
 
 // validate checks the config and resolves token digests.
@@ -355,10 +393,24 @@ func (c *Config) validate() ([]token, error) {
 		return nil, err
 	}
 
+	return c.resolveTokens()
+}
+
+// resolveTokens validates the inline tokens and those of TokensFile, and
+// resolves their digests. It is all a reload re-runs.
+func (c *Config) resolveTokens() ([]token, error) {
+	all := c.Tokens
+	if c.TokensFile != "" {
+		more, err := loadTokensFile(c.TokensFile)
+		if err != nil {
+			return nil, err
+		}
+		all = append(slices.Clip(all), more...)
+	}
 	names := map[string]bool{}
 	digests := map[[sha256.Size]byte]string{}
-	var out []token
-	for i, tc := range c.Tokens {
+	out := make([]token, 0, len(all))
+	for i, tc := range all {
 		if tc.Name == "" {
 			return nil, fmt.Errorf("registry: tokens[%d] has no name", i)
 		}
@@ -367,7 +419,7 @@ func (c *Config) validate() ([]token, error) {
 		}
 		names[tc.Name] = true
 
-		t := token{name: tc.Name, publish: tc.Publish}
+		t := token{name: tc.Name, publish: tc.Publish, read: tc.Read, admin: tc.Admin}
 		switch {
 		case tc.SHA256 != "" && tc.Env != "":
 			return nil, fmt.Errorf("registry: token %q sets both sha256 and env; use one", tc.Name)
@@ -395,9 +447,34 @@ func (c *Config) validate() ([]token, error) {
 		if err := validPatterns(tc.Publish); err != nil {
 			return nil, fmt.Errorf("registry: token %q: bad publish pattern %w", tc.Name, err)
 		}
+		if err := validPatterns(tc.Read); err != nil {
+			return nil, fmt.Errorf("registry: token %q: bad read pattern %w", tc.Name, err)
+		}
+		if tc.Expires != "" {
+			at, err := time.Parse(time.RFC3339, tc.Expires)
+			if err != nil {
+				return nil, fmt.Errorf("registry: token %q: expires %q is not an RFC 3339 time (e.g. 2027-01-31T00:00:00Z)", tc.Name, tc.Expires)
+			}
+			t.expires = at
+		}
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// loadTokensFile reads a tokens_file, rejecting unknown keys.
+func loadTokensFile(file string) ([]TokenConfig, error) {
+	data, err := os.ReadFile(file) //nolint:gosec // the operator's tokens file
+	if err != nil {
+		return nil, fmt.Errorf("registry: tokens_file: %w", err)
+	}
+	var tf tokensFile
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&tf); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("registry: parsing tokens_file %s: %w", file, err)
+	}
+	return tf.Tokens, nil
 }
 
 // validate checks the upstream block; private is Config.Private.
@@ -493,4 +570,16 @@ func isLoopback(host string) bool {
 // mayPublish reports whether t may publish into namespace.
 func (t *token) mayPublish(namespace string) bool {
 	return matchAny(t.publish, namespace)
+}
+
+// mayRead reports whether t may read namespace on a private registry: every
+// namespace when it has no read list, otherwise those it may publish to and
+// those its read list names.
+func (t *token) mayRead(namespace string) bool {
+	return t.read == nil || matchAny(t.publish, namespace) || matchAny(t.read, namespace)
+}
+
+// expired reports whether t is no longer accepted at now.
+func (t *token) expired(now time.Time) bool {
+	return !t.expires.IsZero() && !now.Before(t.expires)
 }

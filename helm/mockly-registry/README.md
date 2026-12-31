@@ -311,10 +311,12 @@ lock when it starts.
 | `registry.port` | `5000` | API port (`listen`); container port `http`. |
 | `registry.metricsPort` | `9090` | Metrics port (`metrics_listen`); container port `metrics`, not on the Service. |
 | `registry.private` | `false` | `true`: reads and search need a token too. |
-| `registry.tokens` | `[]` | Accepted tokens: `name`, one of `sha256` / `env`, optional `publish` (namespace globs). |
+| `registry.tokens` | `[]` | Accepted tokens: `name`, one of `sha256` / `env`, optional `publish` (namespace globs), `read` (namespace globs a token may read on a private registry; omitted: all), `expires` (RFC 3339) and `admin`. |
+| `registry.tokensFile.enabled` | `false` | Render the tokens into their own ConfigMap (`<release>-tokens`), mounted as a directory and read through `tokens_file`. It is not part of `checksum/config`: changing tokens doesn't restart the pod, the server reloads them (allow ~60-90s for the kubelet to update the mount, plus up to 30s). `env` tokens' secrets still need a restart. |
 | `registry.upstream.url` | `""` | Upstream registry to mirror. Empty: not a mirror. |
 | `registry.upstream.tokenEnv` | `""` | Environment variable with a token for the upstream. |
 | `registry.upstream.namespaces` | `[]` | Namespaces fetched from the upstream. Empty: all. |
+| `registry.upstream.honorRemovals` | unset (server default `true`) | `honor_removals`: when the upstream removes a version, delete the mirror's copy and answer 410. `false` keeps serving copies pulled before the removal. |
 | `registry.upstream.allowAnonymousProxy` | `false` | Acknowledge that, with `tokenEnv` set and `private` false, anyone who can reach the registry reads everything the upstream token can (`allow_anonymous_proxy`). Without it the server refuses that combination at startup. No effect otherwise. |
 | `registry.upstream.indexTTL` | `1m` | How long an upstream index answer is reused (`index_ttl`). |
 | `registry.upstream.maxLookupsPerSecond` | `20` | Lookups of unknown names per second (`max_lookups_per_second`); over it, `429`. Negative: no limit. |

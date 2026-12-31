@@ -474,8 +474,22 @@ _PACK_Q = "pack=reg.example.com%2Facme%2Fpay"
          "GET", f"/api/logs?matched_id=m1&{_PACK_Q}", "/api/logs?matched_id=m1"),
         (lambda c, **kw: c.get_logs_count("m1", **kw), b'{"count":0}',
          "GET", f"/api/logs/count?matched_id=m1&{_PACK_Q}", "/api/logs/count?matched_id=m1"),
+        (lambda c, **kw: c.get_scenario("sc1", **kw), b'{"id":"sc1","name":"sc1","patches":[]}',
+         "GET", f"/api/scenarios/sc1?{_PACK_Q}", "/api/scenarios/sc1"),
+        (lambda c, **kw: c.activate_scenario("sc1", **kw), b"",
+         "POST", f"/api/scenarios/sc1/activate?{_PACK_Q}", "/api/scenarios/sc1/activate"),
+        (lambda c, **kw: c.deactivate_scenario("sc1", **kw), b"",
+         "POST", f"/api/scenarios/sc1/deactivate?{_PACK_Q}", "/api/scenarios/sc1/deactivate"),
+        (lambda c, **kw: c.get_state(**kw), b"{}",
+         "GET", f"/api/state?{_PACK_Q}", "/api/state"),
+        (lambda c, **kw: c.set_state({"k": "v"}, **kw), b'{"k":"v"}',
+         "POST", f"/api/state?{_PACK_Q}", "/api/state"),
+        (lambda c, **kw: c.delete_state("k", **kw), b"",
+         "DELETE", f"/api/state/k?{_PACK_Q}", "/api/state/k"),
     ],
-    ids=["get_calls", "clear_calls", "wait_for_calls", "get_logs", "get_logs_count"],
+    ids=["get_calls", "clear_calls", "wait_for_calls", "get_logs", "get_logs_count",
+         "get_scenario", "activate_scenario", "deactivate_scenario",
+         "get_state", "set_state", "delete_state"],
 )
 def test_pack_is_sent_only_when_given(call, body, method, with_pack, bare):
     container = MocklyContainer()

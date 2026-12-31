@@ -90,8 +90,17 @@ func (r *jsonReader) stringList(what string, maxEntries, maxBytes int, total *in
 	return out, err
 }
 
-var indexKeys = []string{"schema_version", "name", "latest", "versions"}
-var indexVersionKeys = []string{"tag", "published_at", "sha256"}
+var indexKeys = []string{"schema_version", "name", "latest", "deprecated", "versions"}
+var indexVersionKeys = []string{"tag", "published_at", "sha256", "yanked", "yanked_reason", "removed"}
+var deprecationKeys = []string{"message", "at"}
+
+// Limits on the yank and deprecation texts an index may carry. A registry
+// refuses longer ones, so an index of maxIndexVersions entries all yanked
+// with the longest reason stays within what clients read.
+const (
+	MaxYankReasonBytes         = 200
+	MaxDeprecationMessageBytes = 1024
+)
 
 // parseIndex reads an index.json: at most maxIndexVersions versions, decoded
 // strictly (see strictjson.go). Entries are not otherwise validated here —
@@ -121,6 +130,28 @@ func decodeIndex(data []byte) (*Index, error) {
 			ix.Name, err = r.str("name", maxNameBytes)
 		case "latest":
 			ix.Latest, err = r.str("latest", maxVersionBytes)
+		case "deprecated":
+			d := &Deprecation{}
+			err = r.object("deprecated", deprecationKeys, func(key string) (err error) {
+				if r.null() {
+					return nil
+				}
+				switch key {
+				case "message":
+					d.Message, err = r.str("deprecated.message", MaxDeprecationMessageBytes)
+				case "at":
+					var s string
+					if s, err = r.str("deprecated.at", 64); err == nil {
+						if d.At, err = time.Parse(time.RFC3339Nano, s); err != nil {
+							err = fmt.Errorf("deprecated.at %q is not an RFC 3339 time", s)
+						}
+					}
+				default:
+					err = r.skip()
+				}
+				return err
+			})
+			ix.Deprecated = d
 		case "versions":
 			ix.Versions = []IndexVersion{}
 			err = r.array("versions", maxIndexVersions, func() error {
@@ -141,6 +172,12 @@ func decodeIndex(data []byte) (*Index, error) {
 						}
 					case "sha256":
 						v.SHA256, err = r.str("sha256", maxDigestBytes)
+					case "yanked":
+						v.Yanked, err = r.boolean("yanked")
+					case "yanked_reason":
+						v.YankedReason, err = r.str("yanked_reason", MaxYankReasonBytes)
+					case "removed":
+						v.Removed, err = r.boolean("removed")
 					default:
 						err = r.skip()
 					}

@@ -195,9 +195,10 @@ func (c *MocklyContainer) DeleteMock(ctx context.Context, id string) error {
 	return c.expectStatus(ctx, http.MethodDelete, "/api/mocks/http/"+url.PathEscape(id), nil, http.StatusOK, "DeleteMock")
 }
 
-// GetState returns the full server state map.
-func (c *MocklyContainer) GetState(ctx context.Context) (map[string]string, error) {
-	resp, err := c.get(ctx, "/api/state")
+// GetState returns the full server state map: the local config's, or with
+// [InPack] that pack's own state namespace.
+func (c *MocklyContainer) GetState(ctx context.Context, opts ...mocklydriver.CallOption) (map[string]string, error) {
+	resp, err := c.get(ctx, withQuery("/api/state", callQuery(opts)))
 	if err != nil {
 		return nil, err
 	}
@@ -216,9 +217,10 @@ func (c *MocklyContainer) GetState(ctx context.Context) (map[string]string, erro
 	return state, nil
 }
 
-// SetState updates server state and returns the resulting map.
-func (c *MocklyContainer) SetState(ctx context.Context, state map[string]string) (map[string]string, error) {
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/state", state)
+// SetState updates server state and returns the resulting map: the local
+// config's state, or with [InPack] that pack's own state namespace.
+func (c *MocklyContainer) SetState(ctx context.Context, state map[string]string, opts ...mocklydriver.CallOption) (map[string]string, error) {
+	resp, err := c.doRequest(ctx, http.MethodPost, withQuery("/api/state", callQuery(opts)), state)
 	if err != nil {
 		return nil, err
 	}
@@ -237,9 +239,10 @@ func (c *MocklyContainer) SetState(ctx context.Context, state map[string]string)
 	return updated, nil
 }
 
-// DeleteState removes a single state key.
-func (c *MocklyContainer) DeleteState(ctx context.Context, key string) error {
-	return c.expectStatus(ctx, http.MethodDelete, "/api/state/"+url.PathEscape(key), nil, http.StatusOK, "DeleteState")
+// DeleteState removes a single state key: from the local config's state, or
+// with [InPack] from that pack's own state namespace.
+func (c *MocklyContainer) DeleteState(ctx context.Context, key string, opts ...mocklydriver.CallOption) error {
+	return c.expectStatus(ctx, http.MethodDelete, withQuery("/api/state/"+url.PathEscape(key), callQuery(opts)), nil, http.StatusOK, "DeleteState")
 }
 
 // Reset removes all dynamic mocks, deactivates scenarios, and clears faults.
@@ -247,14 +250,16 @@ func (c *MocklyContainer) Reset(ctx context.Context) error {
 	return c.expectStatus(ctx, http.MethodPost, "/api/reset", nil, http.StatusOK, "Reset")
 }
 
-// ActivateScenario activates the scenario with the given ID.
-func (c *MocklyContainer) ActivateScenario(ctx context.Context, id string) error {
-	return c.expectStatus(ctx, http.MethodPost, "/api/scenarios/"+url.PathEscape(id)+"/activate", nil, http.StatusOK, "ActivateScenario")
+// ActivateScenario activates the scenario with the given ID: the local one,
+// or with [InPack] that pack's.
+func (c *MocklyContainer) ActivateScenario(ctx context.Context, id string, opts ...mocklydriver.CallOption) error {
+	return c.expectStatus(ctx, http.MethodPost, withQuery("/api/scenarios/"+url.PathEscape(id)+"/activate", callQuery(opts)), nil, http.StatusOK, "ActivateScenario")
 }
 
-// DeactivateScenario deactivates the scenario with the given ID.
-func (c *MocklyContainer) DeactivateScenario(ctx context.Context, id string) error {
-	return c.expectStatus(ctx, http.MethodPost, "/api/scenarios/"+url.PathEscape(id)+"/deactivate", nil, http.StatusOK, "DeactivateScenario")
+// DeactivateScenario deactivates the scenario with the given ID: the local
+// one, or with [InPack] that pack's.
+func (c *MocklyContainer) DeactivateScenario(ctx context.Context, id string, opts ...mocklydriver.CallOption) error {
+	return c.expectStatus(ctx, http.MethodPost, withQuery("/api/scenarios/"+url.PathEscape(id)+"/deactivate", callQuery(opts)), nil, http.StatusOK, "DeactivateScenario")
 }
 
 // ListScenarios returns all configured scenarios.
@@ -299,9 +304,10 @@ func (c *MocklyContainer) CreateScenario(ctx context.Context, scenario mocklydri
 	return &created, nil
 }
 
-// GetScenario returns a scenario by ID.
-func (c *MocklyContainer) GetScenario(ctx context.Context, id string) (*mocklydriver.Scenario, error) {
-	resp, err := c.get(ctx, "/api/scenarios/"+url.PathEscape(id))
+// GetScenario returns a scenario by ID: the local one, or with [InPack]
+// that pack's (read-only) scenario.
+func (c *MocklyContainer) GetScenario(ctx context.Context, id string, opts ...mocklydriver.CallOption) (*mocklydriver.Scenario, error) {
+	resp, err := c.get(ctx, withQuery("/api/scenarios/"+url.PathEscape(id), callQuery(opts)))
 	if err != nil {
 		return nil, err
 	}

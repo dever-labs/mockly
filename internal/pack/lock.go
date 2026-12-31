@@ -361,10 +361,27 @@ func (l *LockFile) Upsert(e LockEntry) {
 	l.Packs[idx] = e
 }
 
+// Extras returns the entries of packs that declared does not name: packs
+// removed from packs:, or untracked extras an earlier `mockly fetch <ref>`
+// recorded. Nothing uses them; `mockly fetch` and `mockly update` drop them
+// (see InstallOptions.Prune), and --frozen-lockfile warns about them.
+func (l *LockFile) Extras(declared []Reference) []LockEntry {
+	if l == nil {
+		return nil
+	}
+	var out []LockEntry
+	for _, e := range l.Packs {
+		if !slices.ContainsFunc(declared, func(r Reference) bool { return r.RepositoryRef() == e.Ref }) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // CheckDrift implements the one-directional --frozen-lockfile check: every pack
 // declared in mockly.yaml's packs: must have a lock entry whose as-written tag
-// matches. Extra lock entries that packs: does not mention (e.g. from an ad-hoc
-// `mockly fetch <ref>`) are harmless and ignored.
+// matches. Extra lock entries that packs: does not mention (see Extras) are
+// not an error: Install warns about them.
 func (l *LockFile) CheckDrift(declared []Reference) error {
 	if l == nil {
 		return fmt.Errorf("pack: %s is missing (run `mockly start` once to create it, then commit it)", LockFileName)

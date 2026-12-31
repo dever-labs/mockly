@@ -1,0 +1,22 @@
+# Tokens in a ConfigMap of their own (registry.tokensFile), reloaded by the
+# server without a restart, on a private registry with read scopes, an
+# expiring token and an admin token. The hashes are of made-up tokens.
+image:
+  tag: 0.18.0
+
+registry:
+  private: true
+  tokensFile:
+    enabled: true
+  tokens:
+    - name: ci
+      sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+      publish: ["acme-*"]
+      read: ["shared"]
+    - name: contractor
+      sha256: fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9
+      read: []
+      expires: "2027-06-30T00:00:00Z"
+    - name: operator
+      sha256: baa5a0964d3320fbc0c6a922140453c8513ea24ab8fd0577034804a967248096
+      admin: true

@@ -960,6 +960,76 @@ public class MocklyDriverTests
     }
 
     [Fact]
+    public async Task ScenarioAndStatePackOverloads_SendPackQuery_AndOnlyWhenGiven()
+    {
+        var handler = new FakeHttpHandler { ResponseBody = "{\"id\":\"sc1\",\"name\":\"sc1\",\"patches\":[]}" };
+        await using var server = CreateTestServer(handler);
+
+        await server.GetScenarioAsync("sc1", Pack);
+        await server.GetScenarioAsync("sc1");
+        await server.ActivateScenarioAsync("sc1", Pack);
+        await server.ActivateScenarioAsync("sc1");
+        await server.DeactivateScenarioAsync("sc1", Pack);
+        await server.DeactivateScenarioAsync("sc1", pack: null);
+
+        handler.ResponseBody = "{\"k\":\"v\"}";
+        Assert.Equal("v", (await server.GetStateAsync(Pack))["k"]);
+        await server.GetStateAsync();
+        await server.SetStateAsync(new Dictionary<string, string> { ["k"] = "v" }, Pack);
+        await server.SetStateAsync(new Dictionary<string, string> { ["k"] = "v" });
+        await server.DeleteStateAsync("k", Pack);
+        await server.DeleteStateAsync("k");
+
+        Assert.Equal(new[]
+        {
+            ("GET", $"/api/scenarios/sc1?{PackQuery}"),
+            ("GET", "/api/scenarios/sc1"),
+            ("POST", $"/api/scenarios/sc1/activate?{PackQuery}"),
+            ("POST", "/api/scenarios/sc1/activate"),
+            ("POST", $"/api/scenarios/sc1/deactivate?{PackQuery}"),
+            ("POST", "/api/scenarios/sc1/deactivate"),
+            ("GET", $"/api/state?{PackQuery}"),
+            ("GET", "/api/state"),
+            ("POST", $"/api/state?{PackQuery}"),
+            ("POST", "/api/state"),
+            ("DELETE", $"/api/state/k?{PackQuery}"),
+            ("DELETE", "/api/state/k"),
+        }, handler.Requests.Select(r => (r.Method, r.PathAndQuery)).ToArray());
+    }
+
+    [Fact]
+    public async Task ScenarioPackOverloads_ThroughTheInterface_SendPackQuery()
+    {
+        var handler = new FakeHttpHandler { ResponseBody = "{}" };
+        await using var server = CreateTestServer(handler);
+        IMocklyServer api = server;
+
+        await api.ActivateScenarioAsync("sc1", Pack);
+        await api.GetStateAsync(Pack);
+
+        Assert.Equal(new[] { $"/api/scenarios/sc1/activate?{PackQuery}", $"/api/state?{PackQuery}" },
+            handler.Requests.Select(r => r.PathAndQuery).ToArray());
+    }
+
+    [Fact]
+    public async Task Ids_AreEscapedLikeEncodeURIComponent()
+    {
+        var handler = new FakeHttpHandler { ResponseBody = CallSummaryJson() };
+        await using var server = CreateTestServer(handler);
+
+        await server.ActivateScenarioAsync("a/b?c%d");
+        await server.DeleteMockAsync("a/b?c%d");
+        await server.GetCallsAsync("a/b?c%d");
+
+        Assert.Equal(new[]
+        {
+            "/api/scenarios/a%2Fb%3Fc%25d/activate",
+            "/api/mocks/http/a%2Fb%3Fc%25d",
+            "/api/calls/http/a%2Fb%3Fc%25d",
+        }, handler.Requests.Select(r => r.PathAndQuery).ToArray());
+    }
+
+    [Fact]
     public async Task PackOverloads_ThroughTheInterface_SendPackQuery()
     {
         var handler = new FakeHttpHandler { ResponseBody = CallSummaryJson() };
@@ -991,6 +1061,12 @@ public class MocklyDriverTests
         Assert.Equal("/api/calls/http/a%2Fb?pack=h%2Fn%2Fp", MocklyPaths.Calls("a/b", "h/n/p"));
         Assert.Equal("/api/calls/http/a/wait", MocklyPaths.Wait("a", ""));
         Assert.Equal("/api/logs", MocklyPaths.Logs("/api/logs", null, null));
+        Assert.Equal("/api/scenarios/a%2Fb?pack=h%2Fn%2Fp", MocklyPaths.Scenario("a/b", "h/n/p"));
+        Assert.Equal("/api/scenarios/a/activate", MocklyPaths.ActivateScenario("a"));
+        Assert.Equal("/api/scenarios/a/deactivate?pack=h%2Fn%2Fp", MocklyPaths.DeactivateScenario("a", "h/n/p"));
+        Assert.Equal("/api/state?pack=h%2Fn%2Fp", MocklyPaths.State("h/n/p"));
+        Assert.Equal("/api/state", MocklyPaths.State());
+        Assert.Equal("/api/state/a%3Fb?pack=h%2Fn%2Fp", MocklyPaths.StateKey("a?b", "h/n/p"));
     }
 
     // A newer server adds fields (effective_path and source on a mock,

@@ -47,7 +47,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 func (s *Server) publish(w http.ResponseWriter, r *http.Request) string {
 	t := s.requestToken(r)
 	if t == nil {
-		unauthorized(w, "publishing requires a token")
+		s.unauthorizedRequest(w, r, "publishing requires a token")
 		return publishUnauthorized
 	}
 	ref, err := pathRef(r, true)
@@ -147,6 +147,13 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request) string {
 	case errors.Is(err, errUpstreamName):
 		writeError(w, http.StatusConflict, upstreamNameMessage(ref))
 		return publishUpstreamConflict
+	case errors.Is(err, pack.ErrVersionRemoved):
+		msg := fmt.Sprintf("%s:%s was removed from this registry and can never be published again; publish another version", ref.Repository(), ref.Tag)
+		if removed := (*pack.RemovedError)(nil); errors.As(err, &removed) && removed.Reason != "" {
+			msg += " (removed: " + removed.Reason + ")"
+		}
+		writeError(w, http.StatusConflict, msg)
+		return publishConflict
 	case errors.Is(err, pack.ErrVersionExists):
 		writeError(w, http.StatusConflict, fmt.Sprintf("%s:%s is already published with different content; versions are immutable", ref.Repository(), ref.Tag))
 		return publishConflict
@@ -253,11 +260,9 @@ func (s *Server) refuseForStorage(w http.ResponseWriter, ref pack.Reference, nee
 	}
 	// A look, not a reservation: the exact check is made when the version
 	// is stored, by which time its real size is known.
-	if done, err := s.usage.reserve(ref.Namespace, max(need, 0)); err != nil {
+	if err := s.usage.fits(ref.Namespace, max(need, 0)); err != nil {
 		writeError(w, http.StatusInsufficientStorage, err.Error())
 		return publishQuota
-	} else {
-		done(false)
 	}
 	return ""
 }

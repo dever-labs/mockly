@@ -142,6 +142,7 @@ Examples:
 				if len(id.Publish) > 0 {
 					_, _ = fmt.Fprintf(out, "  may publish to: %s\n", strings.Join(id.Publish, ", "))
 				}
+				printIdentityScopes(out, id, time.Now())
 			} else {
 				_, _ = fmt.Fprintf(out, "Stored credential for %s\n", host)
 			}
@@ -185,6 +186,39 @@ func authLogoutCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// printIdentityScopes prints what whoami says a token may do beyond
+// publishing: what it may read, whether it is an admin token, and when it
+// expires.
+func printIdentityScopes(out io.Writer, id *pack.Identity, now time.Time) {
+	if id.Read != nil {
+		read := append(append([]string{}, id.Publish...), id.Read...)
+		if len(read) == 0 {
+			_, _ = fmt.Fprintln(out, "  may read: no namespace")
+		} else {
+			_, _ = fmt.Fprintf(out, "  may read: %s\n", strings.Join(read, ", "))
+		}
+	}
+	if id.Admin {
+		_, _ = fmt.Fprintln(out, "  admin: yes")
+	}
+	if id.Expires != nil {
+		_, _ = fmt.Fprintf(out, "  %s\n", expiryText(*id.Expires, now))
+	}
+}
+
+// expiryText says when a token expires, and how soon.
+func expiryText(at, now time.Time) string {
+	when := at.UTC().Format(time.RFC3339)
+	left := at.Sub(now)
+	switch {
+	case left <= 0:
+		return "expired " + when
+	case left < 48*time.Hour:
+		return fmt.Sprintf("expires %s (in %s)", when, left.Round(time.Minute))
+	}
+	return fmt.Sprintf("expires %s (in %d days)", when, int(left.Hours()/24))
 }
 
 // sessionStoreError adds, to a failure to use the session store, what the
@@ -338,6 +372,9 @@ Exit status:
 					_, _ = fmt.Fprintf(out, "  ? %s could not be checked: %v\n", checked, err)
 				default:
 					_, _ = fmt.Fprintf(out, "  ✓ %s is valid, as %s\n", checked, id.Name)
+					if id.Expires != nil {
+						_, _ = fmt.Fprintf(out, "  %s\n", expiryText(*id.Expires, time.Now()))
+					}
 				}
 			}
 			switch {

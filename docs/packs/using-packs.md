@@ -121,6 +121,60 @@ aborted, and so is one that averages less than 16 KiB/s over a two-minute
 window. `MOCKLY_REGISTRY_MIN_RATE` sets that minimum in bytes per second (`0`
 turns the rule off) for a link that really is that slow.
 
+## Find packs: `mockly search` and `mockly info`
+
+```sh
+mockly search payments                                   # the default registry
+mockly search --registry mockly-registry.acme.internal payments http
+```
+
+```
+PACK                                                      LATEST  PUBLISHED          DESCRIPTION
+mockly-registry.acme.internal/payments-team/payments-api  1.1.0   2026-12-25 01:33Z  Mock of the payments API
+```
+
+`mockly search` queries the registry's [`GET /v1/search`](../registry/index.md#search):
+every word must appear in a pack's name, description, owner, tags or
+protocols; with no words, every pack is listed. One line per pack, describing
+its latest version. `--limit` (default 50, at most 200) and `--offset` page
+through the results. A registry that serves only static files has no search
+endpoint, and the command says so.
+
+```sh
+mockly info mockly-registry.acme.internal/payments-team/payments-api:^1.0.0
+```
+
+```
+mockly-registry.acme.internal/payments-team/payments-api
+  Mock of the payments API
+
+  latest:              1.1.0
+  ^1.0.0 resolves to:  1.1.0
+  described:           1.1.0
+  license:             MIT
+  mocks:               4 http
+
+versions (3):
+  1.1.0  2026-12-25 01:33Z  sha256-73080a2a…  ← ^1.0.0
+  1.0.1  2026-12-20 09:12Z  sha256-1d8e0f6c…
+  1.0.0  2026-12-18 14:02Z  sha256-97311d9c…
+```
+
+`mockly info` reads the pack's `index.json` and the `info.json` of one
+version: every published version (newest first) with its publish time and
+tarball digest — the `integrity` `mockly.lock` would pin — and the
+description, license, owner, tags and mocks of the version the reference
+resolves to. With a tag or range it shows which version that is today, which
+is what `mockly fetch` would pin for it; with none, the latest version is
+described. If nothing matches the range, the versions are still listed and
+the command exits non-zero. Nothing is downloaded or cached, and
+`mockly.lock` is not read.
+
+Both take `--json` for a machine-readable result, and both send the
+registry's token like any other request, so a `private` registry can be
+searched with a [token](#tokens-mockly_registry_token_host). Text from the
+registry is printed with control characters replaced.
+
 ## `mockly fetch`
 
 `mockly start` downloads whatever is missing on its own, so fetching is never a
@@ -143,6 +197,14 @@ With no packs declared it prints `No packs declared in mockly.yaml.` and exits 0
 When an existing `mockly.lock` changes, each change is printed to stderr, for
 example `note: mockly.lock: pinned localhost:5055/acme-test/hooks at 1.0.0`.
 
+Lock entries of packs that `packs:` no longer declares — a pack you removed
+from `mockly.yaml`, or an entry an earlier Mockly recorded for an ad-hoc
+`mockly fetch <ref>` — are dropped, so `mockly.lock` pins exactly what is
+declared: `note: mockly.lock: dropped localhost:5055/acme-test/old (1.0.0),
+which mockly.yaml does not declare`. `mockly update` and `mockly fetch <ref>
+--save` do the same; `mockly start` leaves such entries alone (it never
+writes the lock just to tidy it).
+
 Like every command, it reads `./mockly.yaml` unless `-c/--config` says
 otherwise.
 
@@ -152,17 +214,26 @@ otherwise.
 mockly fetch mockly-registry.acme.internal/payments-team/payments-api:2.3.0
 ```
 
-Downloads and verifies that pack and records it in `mockly.lock`, **without**
-touching `mockly.yaml` — a way to look at a pack before depending on it. Such
-packs are not merged into your config, so they are not conflict-checked.
-
-If the reference names a pack that `mockly.yaml` already declares, it is only
-cached; the project stays pinned to what it declares:
+Downloads and verifies that pack into the cache **without** touching
+`mockly.yaml` or `mockly.lock` — a way to look at a pack before depending on
+it. Such packs are not merged into your config, so they are not
+conflict-checked. To pin it, add it to the project with [`--save`](#add-a-pack-to-the-project-save).
 
 ```
   localhost:5055/payments-team/payments-api 1.0.0 → 1.0.0  sha256-97311d9c10304614de86338af127bee056e48662afe5c6d1c7382e3cd0ae2718
+  localhost:5055/payments-team/payments-api is not declared in mockly.yaml: cached only, not pinned in mockly.lock (pass --save to add it)
+```
+
+If the reference names a pack that `mockly.yaml` already declares, the project
+stays pinned to what it declares:
+
+```
   localhost:5055/payments-team/payments-api is declared in mockly.yaml: cached only, mockly.lock is unchanged (pass --save to switch to this ref)
 ```
+
+Earlier versions recorded an undeclared pack in `mockly.lock` as an
+"untracked extra". Nothing ever read those entries; the next `mockly fetch`
+or `mockly update` drops them.
 
 ### Add a pack to the project: `--save`
 
@@ -205,6 +276,37 @@ To move to a version outside the declared range, edit the tag in `mockly.yaml`
 (or use `mockly fetch <ref> --save`); the next `mockly start` or `mockly fetch`
 sees that the tag no longer matches the lock and resolves it again.
 
+## Yanked and deprecated packs
+
+A pack's publisher can [yank](authoring-packs.md#yanking-deprecating-and-removing)
+a version, deprecate the whole pack, and a registry operator can remove a
+version. What that does to you:
+
+| | A range or `latest` | An exact tag | A `mockly.lock` entry |
+|---|---|---|---|
+| **Yanked** | skips it | resolves to it, with a warning | used, with a warning when the pack is downloaded; `mockly update` moves off it |
+| **Removed** | skips it | fails, with the reason | fails when it has to be downloaded (`410` and the reason); a copy in your cache keeps working |
+| **Deprecated pack** | resolves as before, with a warning | same | same, when the pack is downloaded |
+
+```
+warning: localhost:5055/payments-team/payments-api:2.3.0 is pinned in mockly.lock but was yanked: wrong refund status codes; use 2.3.1 — move to another version (`mockly update`, or edit the tag)
+warning: payments-team/payments-api is deprecated: use payments-team/payments-v2
+```
+
+A pack that is pinned in `mockly.lock` and already in the cache needs no
+request at all, so nothing is said about it; the warning appears the next time
+it is downloaded (a cold CI runner, `mockly update`). `--frozen-lockfile` never
+fails on a yanked version. To fail on one — and check on every start, cache or
+not, at the cost of one `index.json` request per pack — use
+
+```sh
+mockly start --deny-yanked
+```
+
+**Older clients** (from before yanking existed) ignore the marks: they still
+resolve ranges and `latest` to yanked versions. Only a removed version is
+refused to them too, when its files are requested.
+
 ## `mockly.lock`
 
 `mockly.lock` is written next to the main `mockly.yaml` the first time packs
@@ -243,8 +345,10 @@ How the lock is used:
   resolved and its entry (re)written.
 - Everything downloaded is verified against the lock: the manifest against
   `manifest_integrity`, the tarball against `integrity`.
-- Entries for packs that `mockly.yaml` does not declare (left by an ad-hoc
-  `mockly fetch <ref>`) are ignored.
+- Entries for packs that `mockly.yaml` does not declare (a pack removed from
+  `packs:`, or an ad-hoc `mockly fetch <ref>` by an earlier Mockly) are
+  ignored by `mockly start`, reported by `--frozen-lockfile`, and dropped by
+  `mockly fetch` and `mockly update`.
 - The file is only rewritten when something changed, so `mockly start` works
   from a read-only directory once the lock is up to date. It is written
   atomically, so a crash leaves the previous lock.
@@ -329,7 +433,50 @@ model as Go's module cache); [`--frozen-lockfile`](#-frozen-lockfile) re-checks
 it. Treat the directory as read-only. Packs are downloaded straight to disk,
 never held in memory.
 
-`mockly cache` has one subcommand:
+### `mockly cache list`
+
+```sh
+mockly cache list
+```
+
+```
+PACK                        VERSION  DIGEST                                                                   SIZE
+payments-team/payments-api  1.1.0    sha256-73080a2a70fd1fb49c2efc2d9a7f7a66fa8cfd41e7f84969cd74bb31f63902c0  14.2 KiB
+payments-team/payments-api  1.0.0    sha256-97311d9c10304614de86338af127bee056e48662afe5c6d1c7382e3cd0ae2718  13.9 KiB
+
+2 pack(s), 28.1 KiB
+```
+
+One line per downloaded pack: name and version (from the pack's bundled
+manifest), the tarball digest it is stored under — the `integrity`
+`mockly.lock` pins — and its size on disk, tarball and extracted files
+together. Packs are listed by `namespace/name`, without a host: the cache is
+keyed by digest and shared by every registry. An entry that can't be used
+(damaged, or written by an earlier Mockly) is listed as `(unusable entry)`;
+it is downloaded again when needed. `--json` prints the list as JSON.
+
+### `mockly cache verify`
+
+```sh
+mockly cache verify
+mockly cache verify --remove
+```
+
+Checks every cached pack the way [`--frozen-lockfile`](#-frozen-lockfile)
+checks the packs it uses: the kept tarball must still have its digest, and
+the extracted files must be exactly its content. Corrupt entries are listed
+and the command exits non-zero:
+
+```
+corrupt  payments-team/payments-api:1.0.0 (sha256-97311d9c…): cached files: "fixtures/payment.json" does not match the tarball
+Error: 1 of 2 cached pack(s) are corrupt; run `mockly cache verify --remove` to remove them
+```
+
+With `--remove` they are deleted instead and the command succeeds; each is
+downloaded again, and verified against `mockly.lock`, the next time it is
+needed.
+
+### `mockly cache clean`
 
 ```sh
 mockly cache clean
@@ -344,8 +491,25 @@ Removed /home/dev/.cache/mockly/locks
 It removes downloaded packs, locally built tarballs and the cache's lock
 files. It leaves `snapshots/` alone: those copies belong to running
 `mockly start --frozen-lockfile` processes and go when they exit. Don't run it
-while another `mockly` is fetching packs. There is no command to list, verify
-or selectively prune the cache.
+while another `mockly` is fetching packs.
+
+With references, only those packs are removed:
+
+```sh
+mockly cache clean payments-team/payments-api                 # every cached version
+mockly cache clean payments-team/payments-api:^1.0.0          # the versions in the range
+```
+
+```
+Removed payments-team/payments-api 1.0.0 (sha256-97311d9c…, 13.9 KiB)
+Removed build localhost:5055/payments-team/payments-api:1.0.0 (/home/dev/.cache/mockly/builds/localhost:5055/payments-team/payments-api/1.0.0/pack.tar.gz)
+Removed 2 item(s); they are downloaded (or built) again when needed.
+```
+
+A reference without a tag matches every version, an exact tag that version,
+and a `^`/`~` range the versions in it. Downloaded packs are matched by
+`namespace/name` (the cache doesn't record the registry), and tarballs in the
+local build store by the full reference, host included.
 
 ## How packs merge into `mockly start`
 
@@ -693,8 +857,14 @@ Strict mode, meant for CI. What it **guarantees**:
     Error: pack: mockly.yaml tag for localhost:5055/payments-team/payments-api is "1.0.0" but mockly.lock pins "^1.0.0"
     ```
 
-- **No version is resolved** — the registry's version list is never consulted,
-  so a new release cannot change what runs.
+- **No version is resolved** — the registry's version list is never used to
+  pick a version, so a new release cannot change what runs. (When a pack has
+  to be downloaded anyway, the list is read for
+  [yank and deprecation warnings](#yanked-and-deprecated-packs) only.)
+- **A yanked version does not fail it.** A locked version that was yanked is
+  used, with a warning; add `--deny-yanked` to fail instead. A version that
+  was *removed* from the registry fails a start that has to download it, with
+  the registry's reason.
 - **`mockly.lock` is never written.**
 - **Every pack is verified against the lock, cached ones included.** The
   cached tarball must still have the digest the lock pins, and the files
@@ -722,17 +892,58 @@ validation fails and says to run `mockly fetch`.
 
 What it does **not** do:
 
-- **It is not an offline mode.** A locked pack that is missing from the cache
-  is still downloaded (and verified against the lock's `manifest_integrity`
-  and `integrity`). A cold CI runner needs network access and, for a private
-  registry, a token. Pre-warm the cache (`mockly fetch`, or a restored CI
-  cache) if the run must not touch the network.
-- **It does not notice extra lock entries.** Entries for packs that are no
-  longer declared are ignored, not reported.
+- **It is not an offline mode on its own.** A locked pack that is missing
+  from the cache is still downloaded (and verified against the lock's
+  `manifest_integrity` and `integrity`). A cold CI runner needs network access
+  and, for a private registry, a token. Add [`--offline`](#-offline) for a
+  run that must not touch the network.
+- **It does not fail on extra lock entries.** An entry for a pack that
+  `packs:` does not declare is reported as a warning and otherwise ignored:
+
+    ```
+    note: warning: mockly.lock pins localhost:5055/acme-test/old, which mockly.yaml does not declare; it is ignored — run `mockly fetch` to drop it from mockly.lock
+    ```
+
+  It is not an error because earlier versions of `mockly fetch <ref>` wrote
+  such entries, and a lock committed with one must keep passing. Run
+  `mockly fetch` once and commit the result to clear the warning.
 - **It does not look at `allow:`**, which the lock does not record.
 - It does nothing at all for a config with no `packs:`.
 
 With `--watch`, every reload is held to the lock the same way.
+
+## `--offline`
+
+```sh
+mockly fetch --offline
+mockly start --offline
+mockly start --frozen-lockfile --offline
+```
+
+With `--offline`, packs are taken from `mockly.lock` and the local cache only;
+nothing is resolved, downloaded or sent to a registry, and `mockly.lock` is
+not written. A pack that is not pinned in the lock, or pinned but not in the
+cache, fails the command and is named:
+
+```
+Error: pack: localhost:5055/payments-team/payments-api:1.0.0 is not in the local cache: --offline never uses the network, so run `mockly fetch` without --offline first (or restore the cache)
+Error: pack: localhost:5055/payments-team/payments-api:^1.0.0 is not pinned in mockly.lock: --offline never uses the network, so run `mockly fetch` without --offline first (or restore the cache)
+```
+
+- `mockly fetch --offline` checks, without starting anything, that a later
+  offline start will find every declared pack. With `<ref>` arguments it
+  checks those packs (which must be declared, since only those are pinned).
+  It can't be combined with `--save`.
+- `mockly start --offline --frozen-lockfile` is the guaranteed no-network CI
+  run: the lock must match `packs:` exactly, every pack must be cached, and
+  each is verified against the lock's digests. Restore the cache from a
+  previous job, or fill it with `mockly fetch` in a step that has network
+  access.
+- A running `mockly start --watch` is always offline when it reloads, with or
+  without the flag, and `mockly config validate` never uses the network
+  either.
+
+There is no environment variable for it; pass the flag.
 
 ## Using packs in CI
 
@@ -754,6 +965,9 @@ A typical job:
   lock.
 - Set `MOCKLY_CACHE_DIR` to a directory your CI caches between runs if you
   want to avoid the downloads; key the CI cache on `mockly.lock`.
+- If the job must not reach the registry at all, run
+  `mockly start --frozen-lockfile --offline` against a restored cache (see
+  [`--offline`](#-offline)).
 
 ### Tokens: `MOCKLY_REGISTRY_TOKEN_<HOST>`
 

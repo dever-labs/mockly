@@ -44,12 +44,32 @@ func TestCallHelpersSendPack(t *testing.T) {
 			"GET /api/logs?matched_id=m1&" + enc, "GET /api/logs?matched_id=m1"},
 		{"GetLogsCount", func(s *Server, o ...CallOption) error { _, err := s.GetLogsCount("m1", o...); return err },
 			"GET /api/logs/count?matched_id=m1&" + enc, "GET /api/logs/count?matched_id=m1"},
+		{"GetScenario", func(s *Server, o ...CallOption) error { _, err := s.GetScenario("sc1", o...); return err },
+			"GET /api/scenarios/sc1?" + enc, "GET /api/scenarios/sc1?"},
+		{"ActivateScenario", func(s *Server, o ...CallOption) error { return s.ActivateScenario("sc1", o...) },
+			"POST /api/scenarios/sc1/activate?" + enc, "POST /api/scenarios/sc1/activate?"},
+		{"DeactivateScenario", func(s *Server, o ...CallOption) error { return s.DeactivateScenario("sc1", o...) },
+			"POST /api/scenarios/sc1/deactivate?" + enc, "POST /api/scenarios/sc1/deactivate?"},
+		{"GetState", func(s *Server, o ...CallOption) error { _, err := s.GetState(o...); return err },
+			"GET /api/state?" + enc, "GET /api/state?"},
+		{"SetState", func(s *Server, o ...CallOption) error {
+			_, err := s.SetState(map[string]string{"k": "v"}, o...)
+			return err
+		},
+			"POST /api/state?" + enc, "POST /api/state?"},
+		{"DeleteState", func(s *Server, o ...CallOption) error { return s.DeleteState("k", o...) },
+			"DELETE /api/state/k?" + enc, "DELETE /api/state/k?"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"mock_id":"m1","count":1,"calls":[]}`
-			if tc.name == "GetLogs" {
+			switch tc.name {
+			case "GetLogs":
 				body = `[]`
+			case "GetScenario":
+				body = `{"id":"sc1","name":"sc1","patches":[]}`
+			case "GetState", "SetState", "DeleteState":
+				body = `{}`
 			}
 			ts, got := recordingServer(t, body)
 			s := newTestServer(t, ts.URL)
@@ -72,6 +92,43 @@ func TestCallHelpersSendPack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestIDsArePathEscaped checks that an id holding "/", "?" or "%" stays one
+// path segment, as encodeURIComponent would leave it.
+func TestIDsArePathEscaped(t *testing.T) {
+	var got []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.EscapedPath())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mock_id":"x","count":0,"calls":[]}`))
+	}))
+	t.Cleanup(ts.Close)
+	s := newTestServer(t, ts.URL)
+	const id = "a/b?c%d"
+	const esc = "a%2Fb%3Fc%25d"
+	_ = s.DeleteMock(id)
+	_ = s.ActivateScenario(id)
+	_ = s.DeactivateScenario(id)
+	_, _ = s.GetCalls(id)
+	_ = s.ClearCalls(id)
+	_, _ = s.WaitForCalls(id, 1, time.Second)
+	want := []string{
+		"DELETE /api/mocks/http/" + esc,
+		"POST /api/scenarios/" + esc + "/activate",
+		"POST /api/scenarios/" + esc + "/deactivate",
+		"GET /api/calls/http/" + esc,
+		"DELETE /api/calls/http/" + esc,
+		"POST /api/calls/http/" + esc + "/wait",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("requests = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("request %d = %q, want %q", i, got[i], want[i])
+		}
 	}
 }
 

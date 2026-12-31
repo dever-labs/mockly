@@ -265,7 +265,8 @@ The values that matter most:
 
 | Value | Default | Why you would set it |
 |---|---|---|
-| `registry.tokens` | `[]` | Who may publish. Each entry has `name`, one of `sha256` / `env`, and `publish`. |
+| `registry.tokens` | `[]` | Who may publish (and read, when private). Each entry has `name`, one of `sha256` / `env`, `publish`, and optionally `read`, `expires` and `admin` ([tokens](configuration.md#tokens)). |
+| `registry.tokensFile.enabled` | `false` | Keep the tokens in a ConfigMap of their own, reloaded without a restart — [below](#rotating-tokens-without-a-restart). |
 | `envFromSecret` | `""` | An existing Secret whose keys become environment variables — where `env` tokens come from. The chart never creates Secrets. |
 | `registry.private` | `false` | Require a token for reads too. |
 | `registry.upstream.url` | `""` | Run as a [mirror](mirror.md). |
@@ -297,6 +298,45 @@ the Service and passes on a `200`. The chart runs with the "restricted" Pod
 Security settings (uid/gid/fsGroup `65532`, read-only root filesystem, all
 capabilities dropped), and creates no Namespace, Secret, Gateway, Certificate
 or NetworkPolicy — those belong to whoever runs the cluster.
+
+### Rotating tokens without a restart
+
+By default the tokens are part of `registry.yaml`, whose hash is the pod's
+`checksum/config` annotation, so changing `registry.tokens` rolls the pod —
+and with `strategy: Recreate` (one pod owns the volume) that is a short outage
+of reads too. With
+
+```yaml
+registry:
+  tokensFile:
+    enabled: true
+```
+
+the chart renders the tokens into a second ConfigMap, `<release>-tokens`, and
+`registry.yaml` only names it (`tokens_file:
+/etc/mockly-registry-tokens/access.yaml`). That ConfigMap is **not** part of
+`checksum/config`, and it is mounted as a directory — no `subPath`, which the
+kubelet would never update — so after a `helm upgrade` that only changes
+tokens the pod keeps running and the server
+[reloads](index.md#rotating-and-revoking) the new set by itself.
+
+Expect a delay: the kubelet refreshes a mounted ConfigMap on its sync period
+plus its cache TTL, typically **60–90 seconds**, and the server checks the file
+every 30 seconds — so allow up to about two minutes between the upgrade and a
+removed token being refused. Watch
+`mockly_registry_config_last_reload_success_timestamp_seconds` (or the
+`reloaded tokens` log line) to see it happen;
+`mockly_registry_config_reloads_total{outcome="error"}` counts a set that
+could not be used (the old one stays in force).
+
+(The key is `access.yaml` rather than `tokens.yaml`: config scanners such as
+Trivy, KSV-0109, report a ConfigMap key containing "token" as a stored secret.
+It holds only hashes and variable names.) The tokens ConfigMap carries
+`reloader.stakater.com/ignore: "true"`, so a
+Stakater Reloader watching the Deployment (`deploymentAnnotations:
+reloader.stakater.com/auto: "true"`) doesn't restart the pod for it. `env`
+tokens still read their secret from `envFromSecret` at startup: rotating one of
+those takes a restart, so prefer `sha256` tokens here.
 
 ### The single-replica constraint
 

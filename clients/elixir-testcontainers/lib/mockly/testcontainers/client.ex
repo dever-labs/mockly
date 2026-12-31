@@ -27,27 +27,41 @@ defmodule Mockly.Testcontainers.Client do
 
   @spec update_mock(base_url(), String.t(), map()) :: {:ok, map()} | {:error, term()}
   def update_mock(base_url, mock_id, mock),
-    do: put(base_url, "/api/mocks/http/#{URI.encode(mock_id)}", mock)
+    do: put(base_url, "/api/mocks/http/#{segment(mock_id)}", mock)
 
   @spec patch_mock(base_url(), String.t(), map()) :: {:ok, map()} | {:error, term()}
   def patch_mock(base_url, mock_id, patch),
-    do: patch(base_url, "/api/mocks/http/#{URI.encode(mock_id)}", patch)
+    do: patch(base_url, "/api/mocks/http/#{segment(mock_id)}", patch)
 
   @spec delete_mock(base_url(), String.t()) :: :ok | {:error, term()}
   def delete_mock(base_url, mock_id),
-    do: delete(base_url, "/api/mocks/http/#{URI.encode(mock_id)}") |> as_ok()
+    do: delete(base_url, "/api/mocks/http/#{segment(mock_id)}") |> as_ok()
 
   # --- State -------------------------------------------------------------
 
-  @spec get_state(base_url()) :: {:ok, map()} | {:error, term()}
-  def get_state(base_url), do: get(base_url, "/api/state")
+  @typedoc """
+  Options for a function that addresses a mock, a scenario or the state.
+  `:pack` names the mock pack (`"host/namespace/name"`, without a version)
+  whose mock or scenario the id is — or, for the state functions, whose own
+  state namespace is meant — sent as the management API's `?pack=`; left
+  out (or `nil`), the local config's.
+  """
+  @type pack_opts :: [pack: String.t() | nil]
 
-  @spec set_state(base_url(), map()) :: {:ok, map()} | {:error, term()}
-  def set_state(base_url, kv_map), do: post(base_url, "/api/state", kv_map)
+  @doc "Returns the local state, or with `pack:` that mock pack's own state namespace."
+  @spec get_state(base_url(), pack_opts()) :: {:ok, map()} | {:error, term()}
+  def get_state(base_url, opts \\ []),
+    do: get(base_url, with_query("/api/state", pack: opts[:pack]))
 
-  @spec delete_state(base_url(), String.t()) :: :ok | {:error, term()}
-  def delete_state(base_url, key),
-    do: delete(base_url, "/api/state/#{URI.encode(key)}") |> as_ok()
+  @doc "Writes keys to the local state, or with `pack:` to that mock pack's namespace."
+  @spec set_state(base_url(), map(), pack_opts()) :: {:ok, map()} | {:error, term()}
+  def set_state(base_url, kv_map, opts \\ []),
+    do: post(base_url, with_query("/api/state", pack: opts[:pack]), kv_map)
+
+  @doc "Deletes a key from the local state, or with `pack:` from that mock pack's namespace."
+  @spec delete_state(base_url(), String.t(), pack_opts()) :: :ok | {:error, term()}
+  def delete_state(base_url, key, opts \\ []),
+    do: delete(base_url, with_query("/api/state/#{segment(key)}", pack: opts[:pack])) |> as_ok()
 
   @spec reset(base_url()) :: :ok | {:error, term()}
   def reset(base_url), do: post(base_url, "/api/reset", nil) |> as_ok()
@@ -60,17 +74,40 @@ defmodule Mockly.Testcontainers.Client do
   @spec create_scenario(base_url(), map()) :: {:ok, map()} | {:error, term()}
   def create_scenario(base_url, scenario), do: post(base_url, "/api/scenarios", scenario)
 
-  @spec get_scenario(base_url(), String.t()) :: {:ok, map()} | {:error, term()}
-  def get_scenario(base_url, scenario_id),
-    do: get(base_url, "/api/scenarios/#{URI.encode(scenario_id)}")
+  @doc "Returns the local scenario `scenario_id`, or with `pack:` that mock pack's."
+  @spec get_scenario(base_url(), String.t(), pack_opts()) :: {:ok, map()} | {:error, term()}
+  def get_scenario(base_url, scenario_id, opts \\ []),
+    do: get(base_url, with_query("/api/scenarios/#{segment(scenario_id)}", pack: opts[:pack]))
 
-  @spec activate_scenario(base_url(), String.t()) :: :ok | {:error, term()}
-  def activate_scenario(base_url, scenario_id),
-    do: post(base_url, "/api/scenarios/#{URI.encode(scenario_id)}/activate", nil) |> as_ok()
+  @spec update_scenario(base_url(), String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def update_scenario(base_url, scenario_id, scenario),
+    do: put(base_url, "/api/scenarios/#{segment(scenario_id)}", scenario)
 
-  @spec deactivate_scenario(base_url(), String.t()) :: :ok | {:error, term()}
-  def deactivate_scenario(base_url, scenario_id),
-    do: post(base_url, "/api/scenarios/#{URI.encode(scenario_id)}/deactivate", nil) |> as_ok()
+  @spec delete_scenario(base_url(), String.t()) :: :ok | {:error, term()}
+  def delete_scenario(base_url, scenario_id),
+    do: delete(base_url, "/api/scenarios/#{segment(scenario_id)}") |> as_ok()
+
+  @doc "Activates the local scenario `scenario_id`, or with `pack:` that mock pack's."
+  @spec activate_scenario(base_url(), String.t(), pack_opts()) :: :ok | {:error, term()}
+  def activate_scenario(base_url, scenario_id, opts \\ []),
+    do:
+      post(
+        base_url,
+        with_query("/api/scenarios/#{segment(scenario_id)}/activate", pack: opts[:pack]),
+        nil
+      )
+      |> as_ok()
+
+  @doc "Deactivates the local scenario `scenario_id`, or with `pack:` that mock pack's."
+  @spec deactivate_scenario(base_url(), String.t(), pack_opts()) :: :ok | {:error, term()}
+  def deactivate_scenario(base_url, scenario_id, opts \\ []),
+    do:
+      post(
+        base_url,
+        with_query("/api/scenarios/#{segment(scenario_id)}/deactivate", pack: opts[:pack]),
+        nil
+      )
+      |> as_ok()
 
   @spec list_active_scenarios(base_url()) :: {:ok, map()} | {:error, term()}
   def list_active_scenarios(base_url), do: get(base_url, "/api/scenarios/active")
@@ -84,14 +121,6 @@ defmodule Mockly.Testcontainers.Client do
   def clear_fault(base_url), do: delete(base_url, "/api/fault") |> as_ok()
 
   # --- Logs & calls --------------------------------------------------------
-
-  @typedoc """
-  Options for a function that addresses a mock by id. `:pack` names the mock
-  pack (`"host/namespace/name"`, without a version) whose mock the id is,
-  sent as the management API's `?pack=`; left out (or `nil`), the local
-  config's mock.
-  """
-  @type pack_opts :: [pack: String.t() | nil]
 
   @doc """
   Returns the request log, optionally only the entries that matched the mock
@@ -137,14 +166,18 @@ defmodule Mockly.Testcontainers.Client do
   @doc "Returns the recorded calls of the mock `mock_id` (with `pack:`, that mock pack's mock)."
   @spec get_calls(base_url(), String.t(), pack_opts()) :: {:ok, map()} | {:error, term()}
   def get_calls(base_url, mock_id, opts \\ []),
-    do: get(base_url, with_query("/api/calls/http/#{URI.encode(mock_id)}", pack: opts[:pack]))
+    do: get(base_url, with_query("/api/calls/http/#{segment(mock_id)}", pack: opts[:pack]))
 
   @doc "Clears the recorded calls of the mock `mock_id` (with `pack:`, that mock pack's mock)."
   @spec clear_calls(base_url(), String.t(), pack_opts()) :: :ok | {:error, term()}
   def clear_calls(base_url, mock_id, opts \\ []),
     do:
-      delete(base_url, with_query("/api/calls/http/#{URI.encode(mock_id)}", pack: opts[:pack]))
+      delete(base_url, with_query("/api/calls/http/#{segment(mock_id)}", pack: opts[:pack]))
       |> as_ok()
+
+  @doc "Clears the recorded calls of every mock."
+  @spec clear_all_calls(base_url()) :: :ok | {:error, term()}
+  def clear_all_calls(base_url), do: delete(base_url, "/api/calls/http") |> as_ok()
 
   @doc """
   Waits until the mock `mock_id` (with `pack:`, that mock pack's mock) has
@@ -164,7 +197,7 @@ defmodule Mockly.Testcontainers.Client do
 
     post(
       base_url,
-      with_query("/api/calls/http/#{URI.encode(mock_id)}/wait", pack: opts[:pack]),
+      with_query("/api/calls/http/#{segment(mock_id)}/wait", pack: opts[:pack]),
       body
     )
   end
@@ -221,6 +254,10 @@ defmodule Mockly.Testcontainers.Client do
 
   defp as_ok({:ok, _body}), do: :ok
   defp as_ok({:error, _} = error), do: error
+
+  # Percent-encodes one path segment as JavaScript's encodeURIComponent does
+  # (URI.encode/1 leaves "/" and "?" alone), so that an id stays one segment.
+  defp segment(value), do: URI.encode(value, &URI.char_unreserved?/1)
 
   # Appends the set (non-nil, non-empty) params to path, URL-encoded.
   defp with_query(path, params) do

@@ -175,8 +175,48 @@ every key the chart writes is written here and nowhere else.
 {{- with $l.maxUploadDuration -}}
   {{- $_ := set $cfg "max_upload_duration" (toString .) -}}
 {{- end -}}
+{{- if $r.tokensFile.enabled -}}
+  {{- /* The tokens live in a ConfigMap of their own, which the server reloads
+         when it changes; this file (and so checksum/config) doesn't hold them. */ -}}
+  {{- $_ := set $cfg "tokens" list -}}
+  {{- $_ := set $cfg "tokens_file" (include "mockly-registry.tokensFile" .) -}}
+{{- else -}}
+  {{- $_ := set $cfg "tokens" (include "mockly-registry.tokens" . | fromYaml).tokens -}}
+{{- end -}}
+{{- with $r.upstream -}}
+  {{- if .url -}}
+    {{- $up := dict "url" .url "allow_anonymous_proxy" .allowAnonymousProxy -}}
+    {{- if .tokenEnv -}}
+      {{- $_ := set $up "token_env" .tokenEnv -}}
+    {{- end -}}
+    {{- if .namespaces -}}
+      {{- $_ := set $up "namespaces" .namespaces -}}
+    {{- end -}}
+    {{- with .indexTTL -}}
+      {{- $_ := set $up "index_ttl" (toString .) -}}
+    {{- end -}}
+    {{- if hasKey . "maxLookupsPerSecond" -}}
+      {{- $_ := set $up "max_lookups_per_second" (float64 .maxLookupsPerSecond) -}}
+    {{- end -}}
+    {{- if hasKey . "honorRemovals" -}}
+      {{- $_ := set $up "honor_removals" .honorRemovals -}}
+    {{- end -}}
+    {{- if hasKey . "maxConcurrentLookups" -}}
+      {{- $_ := set $up "max_concurrent_lookups" (int64 .maxConcurrentLookups) -}}
+    {{- end -}}
+    {{- $_ := set $cfg "upstream" $up -}}
+  {{- end -}}
+{{- end -}}
+{{- toYaml (mergeOverwrite $cfg (deepCopy ($r.extraConfig | default dict))) -}}
+{{- end -}}
+
+{{/*
+The tokens, as the YAML document "tokens: [...]": what registry.yaml holds
+inline, or, with registry.tokensFile.enabled, the tokens ConfigMap.
+*/}}
+{{- define "mockly-registry.tokens" -}}
 {{- $tokens := list -}}
-{{- range $i, $t := $r.tokens -}}
+{{- range $i, $t := .Values.registry.tokens -}}
   {{- if not $t.name -}}
     {{- fail (printf "registry.tokens[%d]: name is required" $i) -}}
   {{- end -}}
@@ -195,32 +235,25 @@ every key the chart writes is written here and nowhere else.
   {{- if $t.publish -}}
     {{- $_ := set $token "publish" $t.publish -}}
   {{- end -}}
+  {{- /* An empty read list means something (only the publish namespaces). */ -}}
+  {{- if hasKey $t "read" -}}
+    {{- $_ := set $token "read" ($t.read | default list) -}}
+  {{- end -}}
+  {{- with $t.expires -}}
+    {{- $_ := set $token "expires" (toString .) -}}
+  {{- end -}}
+  {{- if $t.admin -}}
+    {{- $_ := set $token "admin" true -}}
+  {{- end -}}
   {{- $tokens = append $tokens $token -}}
 {{- end -}}
-{{- $_ := set $cfg "tokens" $tokens -}}
-{{- with $r.upstream -}}
-  {{- if .url -}}
-    {{- $up := dict "url" .url "allow_anonymous_proxy" .allowAnonymousProxy -}}
-    {{- if .tokenEnv -}}
-      {{- $_ := set $up "token_env" .tokenEnv -}}
-    {{- end -}}
-    {{- if .namespaces -}}
-      {{- $_ := set $up "namespaces" .namespaces -}}
-    {{- end -}}
-    {{- with .indexTTL -}}
-      {{- $_ := set $up "index_ttl" (toString .) -}}
-    {{- end -}}
-    {{- if hasKey . "maxLookupsPerSecond" -}}
-      {{- $_ := set $up "max_lookups_per_second" (float64 .maxLookupsPerSecond) -}}
-    {{- end -}}
-    {{- if hasKey . "maxConcurrentLookups" -}}
-      {{- $_ := set $up "max_concurrent_lookups" (int64 .maxConcurrentLookups) -}}
-    {{- end -}}
-    {{- $_ := set $cfg "upstream" $up -}}
-  {{- end -}}
+{{- toYaml (dict "tokens" $tokens) -}}
 {{- end -}}
-{{- toYaml (mergeOverwrite $cfg (deepCopy ($r.extraConfig | default dict))) -}}
-{{- end -}}
+
+{{/* Where the tokens ConfigMap is mounted (a directory: no subPath, so the
+     kubelet's updates reach the pod), and the file the server reads. */}}
+{{- define "mockly-registry.tokensDir" -}}/etc/mockly-registry-tokens{{- end -}}
+{{- define "mockly-registry.tokensFile" -}}{{ include "mockly-registry.tokensDir" . }}/access.yaml{{- end -}}
 
 {{/* True when the rendered config reads a token from the environment. */}}
 {{- define "mockly-registry.needsEnvSecret" -}}

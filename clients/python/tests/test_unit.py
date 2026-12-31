@@ -740,8 +740,22 @@ _PACK_Q = "pack=reg.example.com%2Facme%2Fpay"
          "GET", f"/api/logs?matched_id=m1&{_PACK_Q}", "/api/logs?matched_id=m1"),
         (lambda s, **kw: s.get_logs_count("m1", **kw), '{"count":0}',
          "GET", f"/api/logs/count?matched_id=m1&{_PACK_Q}", "/api/logs/count?matched_id=m1"),
+        (lambda s, **kw: s.get_scenario("sc1", **kw), '{"id":"sc1","name":"sc1","patches":[]}',
+         "GET", f"/api/scenarios/sc1?{_PACK_Q}", "/api/scenarios/sc1"),
+        (lambda s, **kw: s.activate_scenario("sc1", **kw), "{}",
+         "POST", f"/api/scenarios/sc1/activate?{_PACK_Q}", "/api/scenarios/sc1/activate"),
+        (lambda s, **kw: s.deactivate_scenario("sc1", **kw), "{}",
+         "POST", f"/api/scenarios/sc1/deactivate?{_PACK_Q}", "/api/scenarios/sc1/deactivate"),
+        (lambda s, **kw: s.get_state(**kw), "{}",
+         "GET", f"/api/state?{_PACK_Q}", "/api/state"),
+        (lambda s, **kw: s.set_state({"k": "v"}, **kw), '{"k":"v"}',
+         "POST", f"/api/state?{_PACK_Q}", "/api/state"),
+        (lambda s, **kw: s.delete_state("k", **kw), "{}",
+         "DELETE", f"/api/state/k?{_PACK_Q}", "/api/state/k"),
     ],
-    ids=["get_calls", "clear_calls", "wait_for_calls", "get_logs", "get_logs_count"],
+    ids=["get_calls", "clear_calls", "wait_for_calls", "get_logs", "get_logs_count",
+         "get_scenario", "activate_scenario", "deactivate_scenario",
+         "get_state", "set_state", "delete_state"],
 )
 def test_pack_is_sent_only_when_given(rich_fake_server, call, body, method, with_pack, bare):
     rich_fake_server.set_response(200, body)
@@ -753,6 +767,19 @@ def test_pack_is_sent_only_when_given(rich_fake_server, call, body, method, with
         (method, with_pack),
         (method, bare),
         (method, bare),
+    ]
+
+
+def test_ids_are_escaped_like_encode_uri_component(rich_fake_server):
+    rich_fake_server.set_response(200, '{"mock_id":"x","count":0,"calls":[]}')
+    srv = _make_mockly_server(rich_fake_server.base_url)
+    srv.activate_scenario("a/b?c%d")
+    srv.deactivate_scenario("a/b?c%d")
+    srv.delete_mock("a/b?c%d")
+    assert [(m, full) for m, _, full, _ in rich_fake_server.requests] == [
+        ("POST", "/api/scenarios/a%2Fb%3Fc%25d/activate"),
+        ("POST", "/api/scenarios/a%2Fb%3Fc%25d/deactivate"),
+        ("DELETE", "/api/mocks/http/a%2Fb%3Fc%25d"),
     ]
 
 

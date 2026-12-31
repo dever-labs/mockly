@@ -121,3 +121,11 @@ func SetDiskSpace(fn func(dir string) (free, total uint64, ok bool)) (restore fu
 	diskSpaceFn = fn
 	return func() { diskSpaceFn = old }
 }
+
+// PollConfig is one look at the watched config files: a reload if their
+// content changed.
+func (s *Server) PollConfig() { s.pollConfig() }
+
+// SetReloadInterval changes how often Serve looks at the watched config
+// files. Call it before Serve.
+func (s *Server) SetReloadInterval(d time.Duration) { s.reloadEvery = d }

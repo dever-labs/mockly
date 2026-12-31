@@ -81,10 +81,22 @@ func TestWithFrozenLockfileAndOffline_AddFlagsOnce(t *testing.T) {
 	WithFrozenLockfile()(&req)
 	WithOffline()(&req)
 	WithOffline()(&req)
-	WithDenyYanked()(&req)
-	want := []string{"start", "-c", ContainerConfigPath, "--frozen-lockfile", "--offline", "--deny-yanked"}
+	want := []string{"start", "-c", ContainerConfigPath, "--frozen-lockfile", "--offline"}
 	if !reflect.DeepEqual(req.Cmd, want) {
 		t.Errorf("Cmd = %v, want %v", req.Cmd, want)
+	}
+	req = defaultContainerRequest()
+	WithDenyYanked()(&req)
+	WithDenyYanked()(&req)
+	if want := []string{"start", "-c", ContainerConfigPath, "--deny-yanked"}; !reflect.DeepEqual(req.Cmd, want) {
+		t.Errorf("Cmd = %v, want %v", req.Cmd, want)
+	}
+}
+
+func TestWithDenyYankedAndOffline_FailRun(t *testing.T) {
+	_, err := Run(context.Background(), WithOffline(), WithDenyYanked())
+	if err == nil || !strings.Contains(err.Error(), "can't be combined with WithOffline") {
+		t.Errorf("Run error = %v", err)
 	}
 }
 
@@ -118,6 +130,20 @@ func TestWithCacheDir_MountsAndSetsEnv(t *testing.T) {
 	req.HostConfigModifier(hc)
 	if !prevCalled || !reflect.DeepEqual(hc.Binds, []string{"/host/cache:" + ContainerCacheDir}) {
 		t.Errorf("prev called %v, binds %v", prevCalled, hc.Binds)
+	}
+}
+
+func TestWithCacheDir_ResolvesARelativeDir(t *testing.T) {
+	req := defaultContainerRequest()
+	WithCacheDir("cache")(&req)
+	hc := &container.HostConfig{}
+	req.HostConfigModifier(hc)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(wd, "cache") + ":" + ContainerCacheDir}; !reflect.DeepEqual(hc.Binds, want) {
+		t.Errorf("binds %v, want %v", hc.Binds, want)
 	}
 }
 

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +108,8 @@ func WithOffline() Option {
 }
 
 // WithDenyYanked passes --deny-yanked to `mockly start`: fail instead of
-// warning when a pack version in use was yanked (needs the network).
+// warning when a pack version in use was yanked (needs the network, so [Run]
+// fails when it is combined with [WithOffline]).
 func WithDenyYanked() Option {
 	return func(req *testcontainers.GenericContainerRequest) {
 		req.Cmd = appendFlag(req.Cmd, "--deny-yanked")
@@ -137,9 +141,16 @@ func WithRegistryTokens(tokens map[string]string) Option {
 // again on every run and [WithOffline] can find them. The container runs
 // as UID 65532: the directory must be writable by it for downloads and for
 // --frozen-lockfile (a fully cached, read-only directory works for a plain
-// offline start).
+// offline start). A relative hostDir is resolved against the working
+// directory (Docker would otherwise take it for a named volume).
 func WithCacheDir(hostDir string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
+		abs, err := filepath.Abs(hostDir)
+		if err != nil {
+			configSourceOf(req).err = fmt.Errorf("cache dir: %w", err)
+			return
+		}
+		hostDir = abs
 		if req.Env == nil {
 			req.Env = map[string]string{}
 		}
@@ -237,6 +248,17 @@ func configSourceOf(req *testcontainers.GenericContainerRequest) *configSource {
 	return src
 }
 
+// checkRequest reports an option error, or flags mockly refuses together.
+func checkRequest(req *testcontainers.GenericContainerRequest) error {
+	if err := configSourceOf(req).err; err != nil {
+		return err
+	}
+	if slices.Contains(req.Cmd, "--offline") && slices.Contains(req.Cmd, "--deny-yanked") {
+		return errors.New("WithDenyYanked can't be combined with WithOffline: --deny-yanked reads each pack's yank state from the registry")
+	}
+	return nil
+}
+
 // Run starts a Mockly container and returns a MocklyContainer.
 func Run(ctx context.Context, opts ...Option) (*MocklyContainer, error) {
 	req := defaultContainerRequest()
@@ -244,7 +266,7 @@ func Run(ctx context.Context, opts ...Option) (*MocklyContainer, error) {
 	for _, opt := range opts {
 		opt(&req)
 	}
-	if err := configSourceOf(&req).err; err != nil {
+	if err := checkRequest(&req); err != nil {
 		return nil, err
 	}
 

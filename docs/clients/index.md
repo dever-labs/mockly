@@ -34,6 +34,35 @@ Testcontainers modules:
 > before. Each client's page shows its idiom (an option, a keyword argument,
 > an overload or an `*_in_pack` method).
 
+## Starting with mock packs
+
+Every driver and Testcontainers module can start Mockly with
+[mock packs](../packs/using-packs.md) merged in, using the same options
+(spelled the language's way):
+
+| Option | Driver | Testcontainers |
+|---|---|---|
+| `packs` | Pack references (the `ref` of a `packs:` entry), written to the generated config. | Appended to the config — the default one or an inline one — as a top-level `packs:` block. |
+| `lockFile` | The project's `mockly.lock`, copied next to the generated config before start so its pins are used. | Copied to `/config/mockly.lock`. |
+| `updateLock` | Write the lock Mockly ended up with back to `lockFile`, only if it changed. **Off by default**: a test run never rewrites a committed lock on its own. | — |
+| `frozenLockfile`, `offline` | `mockly start --frozen-lockfile` / `--offline`. | The same flags on the container's command. |
+| `registryTokens` | Registry host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. Each client exports the name encoding (`registryTokenEnvVar` and friends). | Set in the container's environment. |
+| `cacheDir` | — (the usual `MOCKLY_CACHE_DIR` / user cache, shared with the CLI) | A host directory bind-mounted as the pack cache (`MOCKLY_CACHE_DIR=/cache`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
+| exposed ports | — | Expose the ports a pack's own servers listen on. |
+
+Drivers write the generated config to a temporary directory of their own,
+since `mockly start` reads and writes `mockly.lock` next to the config. A
+pack's mocks are served on the ports the pack declares: a pack whose HTTP
+mocks use another port than the driver's HTTP server gets a listener of its
+own there (see [Shared and one-source protocols](../packs/using-packs.md#shared-and-one-source-protocols)).
+
+For CI, commit `mockly.lock`, pass it as `lockFile` with `frozenLockfile`,
+and add `offline` against a restored cache when the job must not reach the
+registry. Run `mockly fetch` (or set `updateLock` once) to pin new packs.
+Go takes the options as `Options` fields, Rust as a `PackOptions` passed to
+`create_with_packs` / `ensure_with_packs`, and the Elixir Testcontainers
+module as `with_packs/2` and friends — see each client's page.
+
 ## Go
 
 ```go

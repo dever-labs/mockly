@@ -83,14 +83,63 @@ fn frozen_lockfile_and_offline_flags() {
             packs: vec!["a/b:1.0.0".into()],
             frozen_lockfile: true,
             offline: true,
-            deny_yanked: true,
             ..Default::default()
         })
         .unwrap();
     let a = args(&f.record());
-    for flag in ["--frozen-lockfile", "--offline", "--deny-yanked"] {
+    for flag in ["--frozen-lockfile", "--offline"] {
         assert!(a.contains(&flag.to_string()), "{flag} missing from {a:?}");
     }
+    assert!(!a.contains(&"--deny-yanked".to_string()), "{a:?}");
+}
+
+#[test]
+fn deny_yanked_flag() {
+    let f = fake();
+    let _s = f
+        .start(PackOptions {
+            packs: vec!["a/b:1.0.0".into()],
+            deny_yanked: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(args(&f.record()).contains(&"--deny-yanked".to_string()));
+}
+
+#[test]
+fn deny_yanked_with_offline_is_rejected_before_starting() {
+    let f = fake();
+    let packs = PackOptions {
+        packs: vec!["a/b:1.0.0".into()],
+        offline: true,
+        deny_yanked: true,
+        ..Default::default()
+    };
+    let err = f.start(packs.clone()).err().expect("start should fail").to_string();
+    assert!(err.contains("can't be combined with offline"), "{err}");
+    assert!(!f.dir.path().join("record.json").exists());
+    let err = MocklyServer::create_with_packs(ServerOptions::default(), packs)
+        .err()
+        .expect("create should fail")
+        .to_string();
+    assert!(err.contains("can't be combined with offline"), "{err}");
+}
+
+#[test]
+fn startup_timeout_is_honoured() {
+    let f = fake();
+    fs::write(f.dir.path().join("hang"), "").unwrap();
+    let t = std::time::Instant::now();
+    let err = f
+        .start(PackOptions {
+            startup_timeout: Some(std::time::Duration::from_millis(300)),
+            ..Default::default()
+        })
+        .err()
+        .expect("start should fail")
+        .to_string();
+    assert!(err.contains("did not become ready"), "{err}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(4), "took {:?}", t.elapsed());
 }
 
 #[test]

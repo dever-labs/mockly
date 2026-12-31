@@ -143,12 +143,16 @@ pub struct PackOptions {
     pub frozen_lockfile: bool,
     /// Pass `--offline`: packs come from the lock and the local cache only.
     pub offline: bool,
-    /// Pass `--deny-yanked`: fail instead of warning when a pack version in use was yanked
-    /// (needs the network, so not with `offline`).
+    /// Pass `--deny-yanked`: fail instead of warning when a pack version in use was yanked.
+    /// It needs the network, so starting fails when it is combined with `offline`.
     pub deny_yanked: bool,
     /// Registry host (`host[:port]`) to bearer token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>`
     /// on the mockly process only.
     pub registry_tokens: std::collections::HashMap<String, String>,
+    /// How long each start attempt waits for the management API to answer; `None` keeps the
+    /// default of 5 seconds. (Here rather than on [`ServerOptions`] so adding it does not break
+    /// struct literals of that type.)
+    pub startup_timeout: Option<std::time::Duration>,
 }
 
 impl std::fmt::Debug for PackOptions {
@@ -163,6 +167,7 @@ impl std::fmt::Debug for PackOptions {
             .field("offline", &self.offline)
             .field("deny_yanked", &self.deny_yanked)
             .field("registry_tokens", &format_args!("<tokens for {:?}>", hosts))
+            .field("startup_timeout", &self.startup_timeout)
             .finish()
     }
 }

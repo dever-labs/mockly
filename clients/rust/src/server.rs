@@ -42,7 +42,7 @@ impl MocklyServer {
         opts: ServerOptions,
         packs: PackOptions,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        crate::registry_token::registry_token_env(&packs.registry_tokens)?;
+        check_pack_options(&packs)?;
         let bin = crate::install::get_binary_path(None)
             .ok_or("Mockly binary not found; use MocklyServer::ensure() to install it first")?;
         start_with_retries(&bin, opts, &packs, 3)
@@ -54,7 +54,7 @@ impl MocklyServer {
         packs: PackOptions,
         install_opts: InstallOptions,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        crate::registry_token::registry_token_env(&packs.registry_tokens)?;
+        check_pack_options(&packs)?;
         let bin = install(install_opts)?;
         start_with_retries(&bin, opts, &packs, 3)
     }
@@ -66,7 +66,7 @@ impl MocklyServer {
         opts: ServerOptions,
         packs: PackOptions,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        crate::registry_token::registry_token_env(&packs.registry_tokens)?;
+        check_pack_options(&packs)?;
         start_with_retries(bin, opts, &packs, 3)
     }
 
@@ -477,6 +477,20 @@ struct CountResponse {
 
 // ── internals ────────────────────────────────────────────────────────────────
 
+/// The readiness wait when [`PackOptions::startup_timeout`] is `None`.
+const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 5_000;
+
+/// Rejects pack options mockly would refuse, before anything is installed or started.
+fn check_pack_options(packs: &PackOptions) -> Result<(), Box<dyn std::error::Error>> {
+    if packs.offline && packs.deny_yanked {
+        return Err("deny_yanked can't be combined with offline: --deny-yanked reads each pack's \
+                    yank state from the registry"
+            .into());
+    }
+    crate::registry_token::registry_token_env(&packs.registry_tokens)?;
+    Ok(())
+}
+
 fn start_with_retries(
     bin: &std::path::Path,
     opts: ServerOptions,
@@ -552,7 +566,10 @@ fn start(
         _config_dir: Some(config_dir),
     };
 
-    match wait_ready(&server.client, &server.api_base, 5_000, &mut server.proc) {
+    let timeout_ms = packs
+        .startup_timeout
+        .map_or(DEFAULT_STARTUP_TIMEOUT_MS, |d| d.as_millis().try_into().unwrap_or(u64::MAX));
+    match wait_ready(&server.client, &server.api_base, timeout_ms, &mut server.proc) {
         Ok(()) => {
             if let (true, Some(lock_file)) = (packs.update_lock, &packs.lock_file) {
                 copy_back_lock(&lock_path, lock_file)?;

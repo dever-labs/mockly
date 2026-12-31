@@ -499,7 +499,7 @@ fn check_pack_options(packs: &PackOptions) -> Result<(), Box<dyn std::error::Err
         }
         _ => {}
     }
-    for entry in &packs.pack_entries {
+    for entry in all_pack_entries(packs) {
         entry.validate()?;
     }
     crate::registry_token::registry_token_env(&packs.registry_tokens)?;

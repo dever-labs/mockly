@@ -128,11 +128,10 @@ impl MocklyImage {
     ///
     /// # Panics
     ///
-    /// If the inline config has a top-level `packs:` block of its own: list every pack in one
-    /// place.
-    pub fn with_pack(mut self, reference: impl Into<String>) -> Self {
-        self.packs.push(mockly_driver::PackEntry::new(reference));
-        self.rebuild()
+    /// If the reference is empty, or the inline config has a top-level `packs:` block of its
+    /// own: list every pack in one place.
+    pub fn with_pack(self, reference: impl Into<String>) -> Self {
+        self.with_pack_entry(mockly_driver::PackEntry::new(reference))
     }
 
     /// Declares a mock pack with remaps or capabilities, appended like
@@ -417,7 +416,14 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "ref must not be empty")]
+    fn an_empty_pack_ref_panics() {
+        let _ = MocklyImage::default().with_pack(" ");
+    }
+
+    #[test]
     fn pack_id_uses_the_built_in_default_host() {
+        assert_eq!(crate::pack_id("[::1]/ns/n").unwrap(), "[::1]/ns/n");
         assert_eq!(
             crate::pack_id("acme/api:^1.0.0").unwrap(),
             "mockly-packs.dever.dk/acme/api"

@@ -802,8 +802,10 @@ A `?pack=` that names no loaded pack is a `404` that lists the loaded ones.
 In the [client libraries](../clients/index.md), the call, wait, clear-calls,
 log, scenario and state helpers of every driver and Testcontainers module take
 an optional pack, sent as `?pack=`. The drivers and Testcontainers modules can
-also start Mockly with packs declared, a project's `mockly.lock`,
-`--frozen-lockfile`/`--offline` and registry tokens: see
+also start Mockly with packs declared — with `port_offset`, `path_prefix` and
+`allow` — a project's `mockly.lock`, `--frozen-lockfile`/`--offline` and
+registry tokens, and each has a helper that turns a reference into the
+`host/namespace/name` that `?pack=` takes: see
 [Starting with mock packs](../clients/index.md#starting-with-mock-packs).
 
 ### `--watch` and packs

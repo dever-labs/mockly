@@ -47,6 +47,8 @@ public sealed class MocklyBuilderPacksTests
         Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPackEntries(new PackEntry("a/b") { PortOffset = 65535 }));
         Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPackEntries(new PackEntry("a/b") { PathPrefix = "/x/" }));
         Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPackEntries(new PackEntry("a/b") { Allow = ["local-network"] }));
+        Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPackEntries(new PackEntry("a/b") { PathPrefix = "/x\n" }));
+        Assert.Throws<ArgumentException>(() => new MocklyBuilder().WithPacks(" "));
     }
 
     [Fact]
@@ -55,6 +57,7 @@ public sealed class MocklyBuilderPacksTests
         Assert.Equal("mockly-packs.dever.dk/acme/api", MocklyBuilder.PackId("acme/api:^1.0.0"));
         Assert.Equal("registry.example.com/acme/api", MocklyBuilder.PackId("registry.example.com/acme/api:1.2.0"));
         Assert.Equal("packs.acme.internal/acme/api", MocklyBuilder.PackId("acme/api", "packs.acme.internal"));
+        Assert.Throws<ArgumentException>(() => MocklyBuilder.PackId("acme/api\n:1.0.0"));
     }
 
     [Fact]

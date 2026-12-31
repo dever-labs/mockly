@@ -40,8 +40,8 @@ public sealed record PackEntry(string Ref)
     /// </summary>
     public const string DefaultRegistryHost = "mockly-packs.dever.dk";
 
-    private static readonly Regex PrefixSegment = new(@"^[A-Za-z0-9._~-]+$", RegexOptions.CultureInvariant);
-    private static readonly Regex PackSegment = new(@"^[a-z0-9]+(?:[._-][a-z0-9]+)*$", RegexOptions.CultureInvariant);
+    private static readonly Regex PrefixSegment = new(@"\A[A-Za-z0-9._~-]+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex PackSegment = new(@"\A[a-z0-9]+(?:[._-][a-z0-9]+)*\z", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions Quote = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>Added to every port the pack binds (0–65534).</summary>

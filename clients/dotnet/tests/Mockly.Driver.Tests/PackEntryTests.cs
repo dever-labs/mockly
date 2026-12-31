@@ -18,6 +18,9 @@ public sealed class PackEntryTests
     [InlineData("a.io/my.ns/my-name_v2", "a.io/my.ns/my-name_v2")]
     [InlineData("[::1]:5000/ns/name:1.0.0", "[::1]:5000/ns/name")]
     [InlineData("  acme/api:^1.0.0  ", "mockly-packs.dever.dk/acme/api")]
+    [InlineData("[::1]/ns/n", "[::1]/ns/n")]
+    [InlineData("a/b#frag", "mockly-packs.dever.dk/a/b")]
+    [InlineData("A.Example.COM/ns/name:1.0.0", "A.Example.COM/ns/name")]
     public void PackId(string reference, string want)
         => Assert.Equal(want, PackEntry.PackId(reference, PackEntry.DefaultRegistryHost));
 
@@ -31,6 +34,7 @@ public sealed class PackEntryTests
     [InlineData("a.io/ns/Name")]
     [InlineData("a.io/ns/-bad")]
     [InlineData("a.io/ns/bad-")]
+    [InlineData("acme/api\n:1.0.0")]
     public void PackId_Rejects(string reference)
         => Assert.Throws<ArgumentException>(() => PackEntry.PackId(reference, PackEntry.DefaultRegistryHost));
 
@@ -54,6 +58,7 @@ public sealed class PackEntryTests
         { new PackEntry("a/b") { PathPrefix = "/a//b" }, "path_prefix" },
         { new PackEntry("a/b") { PathPrefix = "/a/.." }, "path_prefix" },
         { new PackEntry("a/b") { PathPrefix = "/{id}" }, "path_prefix" },
+        { new PackEntry("a/b") { PathPrefix = "/orders\n" }, "path_prefix" },
         { new PackEntry("a/b") { Allow = ["webhook"] }, "unknown capability \"webhook\"" },
         { new PackEntry("a/b") { Allow = [PackCapabilities.LocalNetwork] }, "needs" },
     };
@@ -71,6 +76,10 @@ public sealed class PackEntryTests
             PathPrefix = "/api/v2.1~x_y-z",
             Allow = [PackCapabilities.SnmpTraps, PackCapabilities.LocalNetwork, PackCapabilities.GlobalFaults],
         }.Validate();
+
+    [Fact]
+    public void Validate_AcceptsDuplicateCapabilities() // as mockly does
+        => new PackEntry("a/b") { Allow = [PackCapabilities.Webhooks, PackCapabilities.Webhooks] }.Validate();
 
     [Fact]
     public void ToYaml_QuotesEveryString()

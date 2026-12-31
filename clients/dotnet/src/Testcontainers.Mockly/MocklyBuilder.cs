@@ -101,8 +101,12 @@ public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, Mock
     /// YAML has a <c>packs:</c> block of its own: list every pack in one place. A pack's mocks are
     /// served on the ports the pack declares: publish them with <c>WithPortBinding(port, true)</c>.
     /// </summary>
+    /// <exception cref="ArgumentException">An empty reference.</exception>
     public MocklyBuilder WithPacks(params string[] references)
-        => Merge(DockerResourceConfiguration, new MocklyConfiguration(packs: references));
+    {
+        foreach (var reference in references) new PackEntry(reference).Validate();
+        return Merge(DockerResourceConfiguration, new MocklyConfiguration(packs: references));
+    }
 
     /// <summary>
     /// Declares mock packs with remaps or capabilities (<see cref="PackEntry.PortOffset"/>,

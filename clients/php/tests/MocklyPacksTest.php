@@ -50,11 +50,12 @@ final class MocklyPacksTest extends TestCase
 
     /** @param list<string> $packs @param array<string, string> $tokens */
     private function start(array $packs = [], ?string $lockFile = null, bool $updateLock = false,
-        bool $frozenLockfile = false, bool $offline = false, array $tokens = [], bool $denyYanked = false): MocklyServer
+        bool $frozenLockfile = false, bool $offline = false, array $tokens = [], bool $denyYanked = false,
+        int $startupTimeoutMs = MocklyServer::DEFAULT_STARTUP_TIMEOUT_MS): MocklyServer
     {
         $this->server = MocklyServer::start($this->fake, null, packs: $packs, lockFile: $lockFile,
             updateLock: $updateLock, frozenLockfile: $frozenLockfile, offline: $offline,
-            tokens: RegistryTokens::toEnv($tokens), denyYanked: $denyYanked);
+            tokens: RegistryTokens::toEnv($tokens), denyYanked: $denyYanked, startupTimeoutMs: $startupTimeoutMs);
 
         return $this->server;
     }
@@ -77,11 +78,57 @@ final class MocklyPacksTest extends TestCase
 
     public function testFrozenLockfileAndOfflineFlags(): void
     {
-        $this->start(['a/b:1.0.0'], frozenLockfile: true, offline: true, denyYanked: true);
+        $this->start(['a/b:1.0.0'], frozenLockfile: true, offline: true);
         $args = $this->record()['args'];
-        self::assertContains('--deny-yanked', $args);
         self::assertContains('--frozen-lockfile', $args);
         self::assertContains('--offline', $args);
+        self::assertNotContains('--deny-yanked', $args);
+    }
+
+    public function testDenyYankedFlag(): void
+    {
+        $this->start(['a/b:1.0.0'], denyYanked: true);
+        self::assertContains('--deny-yanked', $this->record()['args']);
+    }
+
+    public function testDenyYankedWithOfflineIsRejectedBeforeStarting(): void
+    {
+        try {
+            $this->start(['a/b:1.0.0'], offline: true, denyYanked: true);
+            self::fail('start succeeded');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString("can't be combined with offline", $e->getMessage());
+        }
+        self::assertFileDoesNotExist($this->dir . '/record.json');
+        $this->expectException(\InvalidArgumentException::class);
+        MocklyServer::create(offline: true, denyYanked: true);
+    }
+
+    public function testStartupTimeoutIsConfigurable(): void
+    {
+        touch($this->dir . '/hang');
+        $t = microtime(true);
+        try {
+            $this->start(startupTimeoutMs: 300);
+            self::fail('start succeeded');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('within 300ms', $e->getMessage());
+        }
+        self::assertLessThan(5, microtime(true) - $t);
+    }
+
+    public function testFailedLockWriteBackSurfacesItsOwnError(): void
+    {
+        $lock = $this->dir . '/lock-is-a-dir';
+        mkdir($lock); // rename() onto a directory fails
+        file_put_contents($this->dir . '/write-lock', "version: 1\nnew\nend: true\n");
+        try {
+            $this->start(['a/b:1.0.0'], lockFile: $lock, updateLock: true);
+            self::fail('start succeeded');
+        } catch (\RuntimeException $e) {
+            self::assertSame("Failed to write {$lock}", $e->getMessage());
+        }
+        self::assertSame([], glob($this->dir . '/.mockly.lock-*'));
     }
 
     public function testLockIsCopiedInAndNotWrittenBackByDefault(): void

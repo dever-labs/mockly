@@ -127,11 +127,28 @@ final class ConfigWriter
         if ($tmp === false) {
             throw new \RuntimeException("Failed to write {$dst}");
         }
-        file_put_contents($tmp, $data);
+        try {
+            self::writeFully($tmp, $data);
+        } catch (\RuntimeException $e) {
+            @unlink($tmp);
+            throw new \RuntimeException("Failed to write {$dst}", previous: $e);
+        }
         chmod($tmp, 0644);
-        if (!rename($tmp, $dst)) {
+        if (!@rename($tmp, $dst)) {
             @unlink($tmp);
             throw new \RuntimeException("Failed to write {$dst}");
+        }
+    }
+
+    /**
+     * Writes all of $data to $path, throwing when the write fails or is short (a full disk)
+     * so that a partial file is never mistaken for a complete one.
+     */
+    public static function writeFully(string $path, string $data): void
+    {
+        $written = @file_put_contents($path, $data);
+        if ($written !== strlen($data)) {
+            throw new \RuntimeException("Failed to write {$path}");
         }
     }
 

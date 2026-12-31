@@ -103,4 +103,24 @@ final class ConfigWriterTest extends TestCase
         yield 'timeout' => ['context deadline exceeded', false];
         yield 'empty' => ['', false];
     }
+
+    public function testWriteFullyThrowsOnAFailedWrite(): void
+    {
+        if (!file_exists('/dev/full')) {
+            self::markTestSkipped('needs /dev/full');
+        }
+        $this->expectException(\RuntimeException::class);
+        ConfigWriter::writeFully('/dev/full', str_repeat('x', 1 << 16));
+    }
+
+    public function testWriteFullyWritesEverything(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'mockly-test-');
+        try {
+            ConfigWriter::writeFully($path, "version: 1\n");
+            self::assertSame("version: 1\n", file_get_contents($path));
+        } finally {
+            unlink($path);
+        }
+    }
 }

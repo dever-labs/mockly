@@ -6,7 +6,7 @@
 // config, MOCKLY_REGISTRY_TOKEN_* variables) to record.json beside this
 // script, optionally writes a new mockly.lock (the content of write-lock
 // beside this script) the way `mockly start` does when it resolves packs,
-// and answers every HTTP request on the --api-port with 200 until killed.
+// and answers every HTTP request (unless a hang file is beside it) on the --api-port with 200 until killed.
 
 declare(strict_types=1);
 
@@ -42,6 +42,9 @@ if (is_file("{$here}/write-lock")) {
 if (is_file("{$here}/fail")) {
     fwrite(STDERR, file_get_contents("{$here}/fail") . "\n");
     exit(1);
+}
+if (is_file("{$here}/hang")) {
+    sleep(60); // never answers: exercises the startup timeout
 }
 
 $server = stream_socket_server("tcp://127.0.0.1:{$apiPort}", $errno, $errstr);

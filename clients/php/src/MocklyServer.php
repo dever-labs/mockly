@@ -20,6 +20,9 @@ use RuntimeException;
 /** A running Mockly process with helpers for managing HTTP mocks. */
 final class MocklyServer
 {
+    /** How long start() waits for the API to answer by default. */
+    public const DEFAULT_STARTUP_TIMEOUT_MS = 10000;
+
     public readonly int $httpPort;
     public readonly int $apiPort;
     public readonly string $httpBase;
@@ -50,8 +53,10 @@ final class MocklyServer
      * before start when it exists, and written back afterwards — only if it changed — when
      * $updateLock is true. $frozenLockfile, $offline and $denyYanked pass --frozen-lockfile /
      * --offline / --deny-yanked.
-     * $registryTokens maps a registry host to a token, set as MOCKLY_REGISTRY_TOKEN_<HOST>
-     * in the mockly process's environment only.
+     * $denyYanked can't be combined with $offline (it reads each pack's yank state from the
+     * registry). $registryTokens maps a registry host to a token, set as MOCKLY_REGISTRY_TOKEN_<HOST>
+     * in the mockly process's environment only. $startupTimeoutMs bounds the wait for the API to
+     * answer.
      *
      * @param list<Scenario>|null $scenarios
      * @param list<string>|null $packs
@@ -67,7 +72,9 @@ final class MocklyServer
         bool $offline = false,
         array $registryTokens = [],
         bool $denyYanked = false,
+        int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
+        self::checkPackFlags($offline, $denyYanked);
         $tokens = RegistryTokens::toEnv($registryTokens);
         $binary = Installer::getBinaryPath();
         if ($binary === null) {
@@ -77,7 +84,8 @@ final class MocklyServer
         }
 
         return self::start($binary, $scenarios, packs: $packs ?? [], lockFile: $lockFile, updateLock: $updateLock,
-            frozenLockfile: $frozenLockfile, offline: $offline, tokens: $tokens, denyYanked: $denyYanked);
+            frozenLockfile: $frozenLockfile, offline: $offline, tokens: $tokens, denyYanked: $denyYanked,
+            startupTimeoutMs: $startupTimeoutMs);
     }
 
     /**
@@ -101,11 +109,14 @@ final class MocklyServer
         bool $offline = false,
         array $registryTokens = [],
         bool $denyYanked = false,
+        int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
+        self::checkPackFlags($offline, $denyYanked);
         RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         Installer::install(version: $version, baseUrl: $baseUrl, binDir: $binDir);
 
-        return self::create($scenarios, $packs, $lockFile, $updateLock, $frozenLockfile, $offline, $registryTokens, $denyYanked);
+        return self::create($scenarios, $packs, $lockFile, $updateLock, $frozenLockfile, $offline, $registryTokens,
+            $denyYanked, $startupTimeoutMs);
     }
 
     /**
@@ -127,7 +138,9 @@ final class MocklyServer
         bool $offline = false,
         array $tokens = [],
         bool $denyYanked = false,
+        int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
+        self::checkPackFlags($offline, $denyYanked);
         $lastError = null;
         $env = $tokens === [] ? null : array_merge(getenv(), $tokens);
 
@@ -137,8 +150,9 @@ final class MocklyServer
             $configPath = ConfigWriter::writeToTempDir($httpPort, $apiPort, $scenarios, $packs);
             $configDir = dirname($configPath);
             $lockPath = $configDir . DIRECTORY_SEPARATOR . 'mockly.lock';
-            if ($lockFile !== null && is_file($lockFile)) {
-                copy($lockFile, $lockPath);
+            if ($lockFile !== null && is_file($lockFile) && !@copy($lockFile, $lockPath)) {
+                ConfigWriter::removeDir($configDir);
+                throw new RuntimeException("Failed to copy {$lockFile}");
             }
 
             $descriptors = [
@@ -170,19 +184,7 @@ final class MocklyServer
             $server->configDir = $configDir;
 
             try {
-                $server->waitReady();
-                fclose($pipes[1]);
-                fclose($pipes[2]);
-                if ($updateLock && $lockFile !== null) {
-                    try {
-                        ConfigWriter::copyBackLock($lockPath, $lockFile);
-                    } catch (RuntimeException $e) {
-                        $server->stop();
-                        throw $e;
-                    }
-                }
-
-                return $server;
+                $server->waitReady($startupTimeoutMs);
             } catch (RuntimeException $exc) {
                 $status = proc_get_status($process);
                 $stderr = stream_get_contents($pipes[2]) ?: '';
@@ -207,9 +209,34 @@ final class MocklyServer
                 }
                 throw $exc;
             }
+
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            // Outside the startup try: a failed write-back is its own error, and stop()
+            // has already closed the process the startup handler would inspect.
+            if ($updateLock && $lockFile !== null) {
+                try {
+                    ConfigWriter::copyBackLock($lockPath, $lockFile);
+                } catch (RuntimeException $e) {
+                    $server->stop();
+                    throw $e;
+                }
+            }
+
+            return $server;
         }
 
         throw new RuntimeException("Failed to start mockly after {$attempts} attempts", previous: $lastError);
+    }
+
+    /** @throws \InvalidArgumentException for flags mockly refuses together */
+    private static function checkPackFlags(bool $offline, bool $denyYanked): void
+    {
+        if ($offline && $denyYanked) {
+            throw new \InvalidArgumentException(
+                "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry"
+            );
+        }
     }
 
     private static function getFreePort(): int
@@ -224,7 +251,7 @@ final class MocklyServer
         return (int) substr($name, strrpos($name, ':') + 1);
     }
 
-    private function waitReady(int $maxMs = 10000): void
+    private function waitReady(int $maxMs): void
     {
         $deadline = microtime(true) + $maxMs / 1000;
         while (microtime(true) < $deadline) {

@@ -120,6 +120,15 @@ impl MocklyImage {
         self.rebuild()
     }
 
+    /// Fails fast on `--offline` with `--deny-yanked`, rather than when the container exits.
+    fn check_not_both(&self, other: &str) {
+        assert!(
+            !self.flags.contains(&other),
+            "with_deny_yanked() can't be combined with with_offline(): --deny-yanked reads each \
+             pack's yank state from the registry"
+        );
+    }
+
     /// Passes `--frozen-lockfile` to `mockly start`.
     pub fn with_frozen_lockfile(mut self) -> Self {
         if !self.flags.contains(&"--frozen-lockfile") {
@@ -129,7 +138,13 @@ impl MocklyImage {
     }
 
     /// Passes `--offline` to `mockly start`: packs come from the lock and the pack cache only.
+    ///
+    /// # Panics
+    ///
+    /// If [`with_deny_yanked`](Self::with_deny_yanked) was called, which mockly refuses
+    /// together with `--offline`.
     pub fn with_offline(mut self) -> Self {
+        self.check_not_both("--deny-yanked");
         if !self.flags.contains(&"--offline") {
             self.flags.push("--offline");
         }
@@ -138,7 +153,13 @@ impl MocklyImage {
 
     /// Passes `--deny-yanked` to `mockly start`: fail instead of warning when a pack version
     /// in use was yanked.
+    ///
+    /// # Panics
+    ///
+    /// If [`with_offline`](Self::with_offline) was called: `--deny-yanked` reads each pack's
+    /// yank state from the registry, so mockly refuses it together with `--offline`.
     pub fn with_deny_yanked(mut self) -> Self {
+        self.check_not_both("--offline");
         if !self.flags.contains(&"--deny-yanked") {
             self.flags.push("--deny-yanked");
         }
@@ -300,14 +321,13 @@ mod tests {
             .with_frozen_lockfile()
             .with_offline()
             .with_offline()
-            .with_deny_yanked()
             .with_registry_token("localhost:5055", "tok")
             .unwrap()
             .with_cache_dir("/host/cache")
             .with_exposed_port(8080);
         assert_eq!(
             cmd_of(&image),
-            vec!["start", "-c", CONTAINER_CONFIG_PATH, "--frozen-lockfile", "--offline", "--deny-yanked"]
+            vec!["start", "-c", CONTAINER_CONFIG_PATH, "--frozen-lockfile", "--offline"]
         );
         let env: Vec<(String, String)> = image
             .env_vars()
@@ -322,6 +342,24 @@ mod tests {
         assert_eq!(image.mounts().into_iter().count(), 1);
         assert!(image.expose_ports().contains(&ContainerPort::Tcp(8080)));
         assert!(!format!("{:?}", image).contains("tok\""), "Debug prints a token");
+    }
+
+    #[test]
+    fn deny_yanked_adds_the_flag_once() {
+        let image = MocklyImage::default().with_deny_yanked().with_deny_yanked();
+        assert_eq!(cmd_of(&image), vec!["start", "-c", CONTAINER_CONFIG_PATH, "--deny-yanked"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "can't be combined with with_offline()")]
+    fn deny_yanked_after_offline_panics() {
+        let _ = MocklyImage::default().with_offline().with_deny_yanked();
+    }
+
+    #[test]
+    #[should_panic(expected = "can't be combined with with_offline()")]
+    fn offline_after_deny_yanked_panics() {
+        let _ = MocklyImage::default().with_deny_yanked().with_offline();
     }
 
     #[test]

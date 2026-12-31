@@ -98,7 +98,12 @@ final class ConfigWriter
             throw new \RuntimeException('Failed to create temporary config directory');
         }
         $path = $base . DIRECTORY_SEPARATOR . 'mockly.yaml';
-        file_put_contents($path, self::render($httpPort, $apiPort, $scenarios, $packs));
+        try {
+            self::writeFully($path, self::render($httpPort, $apiPort, $scenarios, $packs));
+        } catch (\RuntimeException $e) {
+            self::removeDir($base);
+            throw $e;
+        }
 
         return $path;
     }
@@ -165,7 +170,12 @@ final class ConfigWriter
 
         $yamlPath = $path . '.yaml';
         rename($path, $yamlPath);
-        file_put_contents($yamlPath, self::render($httpPort, $apiPort, $scenarios));
+        try {
+            self::writeFully($yamlPath, self::render($httpPort, $apiPort, $scenarios));
+        } catch (\RuntimeException $e) {
+            @unlink($yamlPath);
+            throw $e;
+        }
 
         return $yamlPath;
     }

@@ -79,7 +79,7 @@ final class RegistryTokens
      * @param array<string, string> $tokens
      * @return array<string, string>
      */
-    public static function toEnv(array $tokens): array
+    public static function toEnv(#[\SensitiveParameter] array $tokens): array
     {
         $env = [];
         $seen = [];

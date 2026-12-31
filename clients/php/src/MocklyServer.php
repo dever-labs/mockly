@@ -56,7 +56,10 @@ final class MocklyServer
      * $denyYanked can't be combined with $offline (it reads each pack's yank state from the
      * registry). $registryTokens maps a registry host to a token, set as MOCKLY_REGISTRY_TOKEN_<HOST>
      * in the mockly process's environment only. $startupTimeoutMs bounds the wait for the API to
-     * answer.
+     * answer and must be positive.
+     *
+     * A $lockFile that does not exist is an error unless $updateLock is set (the lock is then
+     * created by the write-back), and $updateLock needs a $lockFile.
      *
      * @param list<Scenario>|null $scenarios
      * @param list<string>|null $packs
@@ -70,12 +73,12 @@ final class MocklyServer
         bool $updateLock = false,
         bool $frozenLockfile = false,
         bool $offline = false,
-        array $registryTokens = [],
+        #[\SensitiveParameter] array $registryTokens = [],
         bool $denyYanked = false,
         int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
-        self::checkPackFlags($offline, $denyYanked);
-        $tokens = RegistryTokens::toEnv($registryTokens);
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         $binary = Installer::getBinaryPath();
         if ($binary === null) {
             throw new RuntimeException(
@@ -84,7 +87,7 @@ final class MocklyServer
         }
 
         return self::start($binary, $scenarios, packs: $packs ?? [], lockFile: $lockFile, updateLock: $updateLock,
-            frozenLockfile: $frozenLockfile, offline: $offline, tokens: $tokens, denyYanked: $denyYanked,
+            frozenLockfile: $frozenLockfile, offline: $offline, registryTokens: $registryTokens, denyYanked: $denyYanked,
             startupTimeoutMs: $startupTimeoutMs);
     }
 
@@ -107,11 +110,11 @@ final class MocklyServer
         bool $updateLock = false,
         bool $frozenLockfile = false,
         bool $offline = false,
-        array $registryTokens = [],
+        #[\SensitiveParameter] array $registryTokens = [],
         bool $denyYanked = false,
         int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
-        self::checkPackFlags($offline, $denyYanked);
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
         RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         Installer::install(version: $version, baseUrl: $baseUrl, binDir: $binDir);
 
@@ -120,12 +123,12 @@ final class MocklyServer
     }
 
     /**
-     * Starts $binary (tests use a fake mockly).
+     * Starts $binary (tests use a fake mockly). The other arguments are those of create().
      *
-     * @internal
+     * @internal Use create() or ensure().
      * @param list<Scenario>|null $scenarios
      * @param list<string> $packs
-     * @param array<string, string> $tokens environment variables (see RegistryTokens::toEnv())
+     * @param array<string, string> $registryTokens registry host to token
      */
     public static function start(
         string $binary,
@@ -136,11 +139,12 @@ final class MocklyServer
         bool $updateLock = false,
         bool $frozenLockfile = false,
         bool $offline = false,
-        array $tokens = [],
+        #[\SensitiveParameter] array $registryTokens = [],
         bool $denyYanked = false,
         int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
     ): self {
-        self::checkPackFlags($offline, $denyYanked);
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        $tokens = RegistryTokens::toEnv($registryTokens);
         $lastError = null;
         $env = $tokens === [] ? null : array_merge(getenv(), $tokens);
 
@@ -229,13 +233,27 @@ final class MocklyServer
         throw new RuntimeException("Failed to start mockly after {$attempts} attempts", previous: $lastError);
     }
 
-    /** @throws \InvalidArgumentException for flags mockly refuses together */
-    private static function checkPackFlags(bool $offline, bool $denyYanked): void
-    {
+    /** @throws \InvalidArgumentException for options mockly refuses together, or that can't work */
+    private static function checkPackOptions(
+        bool $offline,
+        bool $denyYanked,
+        ?string $lockFile,
+        bool $updateLock,
+        int $startupTimeoutMs,
+    ): void {
         if ($offline && $denyYanked) {
             throw new \InvalidArgumentException(
                 "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry"
             );
+        }
+        if ($startupTimeoutMs <= 0) {
+            throw new \InvalidArgumentException("startupTimeoutMs must be positive, got {$startupTimeoutMs}");
+        }
+        if ($updateLock && $lockFile === null) {
+            throw new \InvalidArgumentException('updateLock needs a lockFile to write the lock back to');
+        }
+        if ($lockFile !== null && !$updateLock && !file_exists($lockFile)) {
+            throw new \InvalidArgumentException("lockFile {$lockFile} does not exist");
         }
     }
 

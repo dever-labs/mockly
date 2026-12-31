@@ -55,7 +55,7 @@ final class MocklyPacksTest extends TestCase
     {
         $this->server = MocklyServer::start($this->fake, null, packs: $packs, lockFile: $lockFile,
             updateLock: $updateLock, frozenLockfile: $frozenLockfile, offline: $offline,
-            tokens: RegistryTokens::toEnv($tokens), denyYanked: $denyYanked, startupTimeoutMs: $startupTimeoutMs);
+            registryTokens: $tokens, denyYanked: $denyYanked, startupTimeoutMs: $startupTimeoutMs);
 
         return $this->server;
     }
@@ -115,6 +115,44 @@ final class MocklyPacksTest extends TestCase
             self::assertStringContainsString('within 300ms', $e->getMessage());
         }
         self::assertLessThan(5, microtime(true) - $t);
+    }
+
+    /** @return iterable<array{int}> */
+    public static function badTimeouts(): iterable
+    {
+        yield [0];
+        yield [-1];
+    }
+
+    #[DataProvider('badTimeouts')]
+    public function testNonPositiveStartupTimeoutIsRejected(int $ms): void
+    {
+        try {
+            $this->start(startupTimeoutMs: $ms);
+            self::fail('start succeeded');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('startupTimeoutMs must be positive', $e->getMessage());
+        }
+        self::assertFileDoesNotExist($this->dir . '/record.json');
+    }
+
+    public function testMissingLockFileFailsFastWithoutUpdateLock(): void
+    {
+        $lock = $this->dir . '/missing.lock';
+        try {
+            $this->start(['a/b:1.0.0'], lockFile: $lock);
+            self::fail('start succeeded');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame("lockFile {$lock} does not exist", $e->getMessage());
+        }
+        self::assertFileDoesNotExist($this->dir . '/record.json');
+    }
+
+    public function testUpdateLockWithoutLockFileIsRejected(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('updateLock needs a lockFile');
+        $this->start(['a/b:1.0.0'], updateLock: true);
     }
 
     public function testFailedLockWriteBackSurfacesItsOwnError(): void
@@ -191,6 +229,8 @@ final class MocklyPacksTest extends TestCase
         } catch (\InvalidArgumentException $e) {
             self::assertStringContainsString('bad host', $e->getMessage());
             self::assertStringNotContainsString('s3cr3t', $e->getMessage());
+            self::assertStringNotContainsString('s3cr3t', $e->getTraceAsString());
+            self::assertStringNotContainsString('s3cr3t', print_r($e->getTrace(), true));
         }
     }
 

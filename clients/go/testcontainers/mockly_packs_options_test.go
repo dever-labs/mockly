@@ -220,11 +220,18 @@ func TestWithPackEntries_InvalidEntryFailsRun(t *testing.T) {
 		{Ref: "a/b", PortOffset: 65535},
 		{Ref: "a/b", PathPrefix: "/x/"},
 		{Ref: "a/b", Allow: []string{"local-network"}},
+		{Ref: " "},
 	} {
 		_, err := Run(context.Background(), WithPackEntries(e))
 		if err == nil {
 			t.Errorf("Run(%+v) succeeded", e)
 		}
+	}
+}
+
+func TestWithPacks_EmptyRefFailsRun(t *testing.T) {
+	if _, err := Run(context.Background(), WithPacks("")); err == nil || !strings.Contains(err.Error(), "ref must not be empty") {
+		t.Errorf("Run error = %v", err)
 	}
 }
 

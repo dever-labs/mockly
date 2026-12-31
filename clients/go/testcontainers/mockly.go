@@ -76,7 +76,11 @@ func WithPacks(refs ...string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
 		src := configSourceOf(req)
 		for _, ref := range refs {
-			src.packs = append(src.packs, mocklydriver.PackEntry{Ref: ref})
+			entry := mocklydriver.PackEntry{Ref: ref}
+			if err := entry.Validate(); err != nil {
+				src.fail(err)
+			}
+			src.packs = append(src.packs, entry)
 		}
 	}
 }

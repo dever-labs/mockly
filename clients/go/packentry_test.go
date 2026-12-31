@@ -19,11 +19,14 @@ var packIDCases = []struct{ ref, want string }{
 	{"a.io/my.ns/my-name_v2", "a.io/my.ns/my-name_v2"},
 	{"[::1]:5000/ns/name:1.0.0", "[::1]:5000/ns/name"},
 	{"  acme/api:^1.0.0  ", "mockly-packs.dever.dk/acme/api"},
+	{"[::1]/ns/n", "[::1]/ns/n"},
+	{"a/b#frag", "mockly-packs.dever.dk/a/b"},
+	{"A.Example.COM/ns/name:1.0.0", "A.Example.COM/ns/name"},
 }
 
 var packIDErrors = []string{
 	"", "   ", "just-a-name", "a.io/too/many/segments", "a.io/ns/name:",
-	"a.io/UPPER/name", "a.io/ns/Name", "a.io/ns/-bad", "a.io/ns/bad-",
+	"a.io/UPPER/name", "a.io/ns/Name", "a.io/ns/-bad", "a.io/ns/bad-", "acme/api\n:1.0.0",
 }
 
 func TestPackID(t *testing.T) {
@@ -88,6 +91,7 @@ func TestInvalidPackEntriesAreRejectedBeforeStarting(t *testing.T) {
 		{PackEntry{Ref: "a/b", PathPrefix: "/a//b"}, "path_prefix"},
 		{PackEntry{Ref: "a/b", PathPrefix: "/a/.."}, "path_prefix"},
 		{PackEntry{Ref: "a/b", PathPrefix: "/{id}"}, "path_prefix"},
+		{PackEntry{Ref: "a/b", PathPrefix: "/orders\n"}, "path_prefix"},
 		{PackEntry{Ref: "a/b", Allow: []string{"webhook"}}, `unknown capability "webhook"`},
 		{PackEntry{Ref: "a/b", Allow: []string{AllowLocalNetwork}}, "needs"},
 	} {
@@ -97,6 +101,7 @@ func TestInvalidPackEntriesAreRejectedBeforeStarting(t *testing.T) {
 	}
 	for _, ok := range []PackEntry{
 		{Ref: "a/b", PortOffset: 65534, PathPrefix: "/api/v2.1~x_y-z", Allow: []string{AllowSNMPTraps, AllowLocalNetwork, AllowGlobalFaults}},
+		{Ref: "a/b", Allow: []string{AllowWebhooks, AllowWebhooks}}, // duplicates are fine, as in mockly
 	} {
 		if err := ok.Validate(); err != nil {
 			t.Errorf("Validate(%+v) = %v", ok, err)

@@ -121,7 +121,7 @@ func (p PackEntry) yaml() string {
 // or ":" or is "localhost"; otherwise the host is MOCKLY_DEFAULT_REGISTRY_HOST,
 // else [DefaultRegistryHost]. The tag is dropped:
 //
-//	PackID("acme/api:^1")                          // "mockly-packs.dever.dk/acme/api"
+//	PackID("acme/api:^1.0.0")                      // "mockly-packs.dever.dk/acme/api"
 //	PackID("registry.example.com/acme/api:1.2.0") // "registry.example.com/acme/api"
 func PackID(ref string) (string, error) {
 	host := strings.TrimSpace(os.Getenv("MOCKLY_DEFAULT_REGISTRY_HOST"))

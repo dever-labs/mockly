@@ -54,6 +54,20 @@ final class MocklyContainer
         $this->configYaml = ConfigRenderer::render(self::HTTP_PORT, self::API_PORT, null);
     }
 
+    /**
+     * What var_dump()/print_r() show: everything but the Testcontainers request, whose
+     * environment holds the registry tokens.
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        $vars = get_object_vars($this);
+        unset($vars['container'], $vars['started']);
+
+        return $vars + ['started' => $this->started !== null];
+    }
+
     /** Overrides the rendered YAML config outright. */
     public function withInlineConfig(string $yaml): self
     {
@@ -110,7 +124,10 @@ final class MocklyContainer
         return $this;
     }
 
-    /** Passes --deny-yanked to `mockly start`: fail instead of warning when a pack version in use was yanked. */
+    /**
+     * Passes --deny-yanked to `mockly start`: fail instead of warning when a pack version in use was yanked.
+     * Can't be combined with withOffline() (it reads each pack's yank state from the registry).
+     */
     public function withDenyYanked(): self
     {
         $this->flags = array_values(array_unique([...$this->flags, '--deny-yanked']));
@@ -169,21 +186,29 @@ final class MocklyContainer
     /**
      * @internal
      * @return list<string>
+     * @throws \InvalidArgumentException for flags mockly refuses together
      */
     public function startCommand(): array
     {
+        if (in_array('--offline', $this->flags, true) && in_array('--deny-yanked', $this->flags, true)) {
+            throw new \InvalidArgumentException(
+                "withDenyYanked() can't be combined with withOffline(): --deny-yanked reads each pack's yank state from the registry"
+            );
+        }
+
         return ['start', '-c', self::CONTAINER_CONFIG_PATH, ...$this->flags];
     }
 
     public function start(): self
     {
+        $command = $this->startCommand();
         $contents = [['content' => $this->renderedConfig(), 'target' => self::CONTAINER_CONFIG_PATH, 'mode' => 0o644]];
         if ($this->lockFile !== null && is_file($this->lockFile)) {
             $contents[] = ['content' => (string) file_get_contents($this->lockFile), 'target' => self::CONTAINER_LOCK_PATH, 'mode' => 0o644];
         }
         $this->container
             ->withCopyContentToContainer($contents)
-            ->withCommand($this->startCommand())
+            ->withCommand($command)
             ->withWait((new WaitForHttp(self::API_PORT))->withPath('/api/protocols'));
 
         $this->started = $this->container->start();

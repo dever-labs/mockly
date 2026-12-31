@@ -49,8 +49,18 @@ final class MocklyContainerPacksTest extends TestCase
 
     public function testFlagsAreAddedOnce(): void
     {
-        $c = (new MocklyContainer())->withFrozenLockfile()->withOffline()->withOffline()->withDenyYanked();
-        self::assertSame(['start', '-c', '/config/mockly.yaml', '--frozen-lockfile', '--offline', '--deny-yanked'], $c->startCommand());
+        $c = (new MocklyContainer())->withFrozenLockfile()->withOffline()->withOffline();
+        self::assertSame(['start', '-c', '/config/mockly.yaml', '--frozen-lockfile', '--offline'], $c->startCommand());
+        $c = (new MocklyContainer())->withDenyYanked()->withDenyYanked();
+        self::assertSame(['start', '-c', '/config/mockly.yaml', '--deny-yanked'], $c->startCommand());
+    }
+
+    public function testDenyYankedWithOfflineIsRejected(): void
+    {
+        $c = (new MocklyContainer())->withOffline()->withDenyYanked();
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage("can't be combined with withOffline()");
+        $c->start(); // fails before reaching Docker
     }
 
     public function testTokensCacheDirAndPortsReachTheContainerRequest(): void
@@ -67,6 +77,17 @@ final class MocklyContainerPacksTest extends TestCase
         self::assertSame('/host/cache', $mounts[0]->getSource());
         self::assertSame(MocklyContainer::CONTAINER_CACHE_DIR, $mounts[0]->getTarget());
         self::assertStringNotContainsString('tok', $c->renderedConfig());
+    }
+
+    public function testDumpingTheContainerDoesNotPrintTokens(): void
+    {
+        $c = (new MocklyContainer())->withPacks('a/b:1.0.0')->withRegistryToken('localhost:5055', 's3cr3t');
+        $dump = print_r($c, true) . var_export($c->__debugInfo(), true);
+        ob_start();
+        var_dump($c);
+        $dump .= ob_get_clean();
+        self::assertStringContainsString('a/b:1.0.0', $dump);
+        self::assertStringNotContainsString('s3cr3t', $dump);
     }
 
     public function testInvalidRegistryHostNamesHostNotToken(): void

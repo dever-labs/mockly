@@ -78,6 +78,46 @@ let mut server = MocklyServer::ensure(
 ).unwrap();
 ```
 
+### Starting with mock packs
+
+`create_with_packs` / `ensure_with_packs` take a `PackOptions` next to the
+`ServerOptions` and merge [mock packs](../packs/using-packs.md) into the
+server at startup:
+
+```rust
+use mockly_driver::{MocklyServer, PackOptions, ServerOptions};
+use std::collections::HashMap;
+
+let server = MocklyServer::create_with_packs(
+    ServerOptions::default(),
+    PackOptions {
+        packs: vec!["mockly-registry.acme.internal/payments-team/payments-api:^2.3.0".into()],
+        lock_file: Some("tests/mockly.lock".into()), // the project's committed lock
+        // update_lock: true,                         // write a changed lock back
+        frozen_lockfile: std::env::var("CI").is_ok(),
+        registry_tokens: HashMap::from([(
+            "mockly-registry.acme.internal".to_string(),
+            std::env::var("ACME_REGISTRY_TOKEN").unwrap(),
+        )]),
+        ..Default::default()
+    },
+)?;
+```
+
+| Field | Description |
+|---|---|
+| `packs` | Pack references (the `ref` of a `packs:` entry), written to the generated config's `packs:` list. |
+| `lock_file` | The project's `mockly.lock`. Copied next to the generated config before start (when it exists), so the versions it pins are used. |
+| `update_lock` | After a successful start, write the lock Mockly ended up with back to `lock_file` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
+| `frozen_lockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
+| `offline` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `registry_tokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`registry_token_env_var(host)` gives the name). `PackOptions`'s `Debug` never prints them. |
+
+The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
+directory), shared with the `mockly` CLI. A pack's mocks are served on the
+ports the pack declares — an HTTP pack on its own port is reachable at
+`http://127.0.0.1:<that port>`, not at `server.http_base`.
+
 ## API reference
 
 ### Mocks
@@ -356,6 +396,13 @@ fn returns_user_from_container() -> Result<(), Box<dyn std::error::Error>> {
 ### Key API
 
 - `MocklyImage::with_inline_config(yaml)`
+- Mock packs: `with_pack(ref)` (appended to the config as `packs:`),
+  `with_lock_file(path)` (copied to `/config/mockly.lock`),
+  `with_frozen_lockfile()`, `with_offline()`, `with_registry_token(host, token)?`
+  (container environment), `with_cache_dir(path)` (bind-mounted as
+  `MOCKLY_CACHE_DIR`; writable by UID 65532 for downloads and
+  `--frozen-lockfile`) and `with_exposed_port(port)` for ports a pack's own
+  servers listen on
 - `MocklyContainer::http_base()` / `api_base()`
 - `add_mock`, `delete_mock`, `reset`
 - `activate_scenario`, `deactivate_scenario`

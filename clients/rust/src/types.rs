@@ -126,6 +126,43 @@ pub struct ServerOptions {
     pub scenarios: Vec<Scenario>,
 }
 
+/// Mock pack options for [`MocklyServer::create_with_packs`](crate::MocklyServer::create_with_packs)
+/// and [`MocklyServer::ensure_with_packs`](crate::MocklyServer::ensure_with_packs).
+#[derive(Clone, Default)]
+pub struct PackOptions {
+    /// Pack references as in a `packs:` entry's `ref` (`[host/]namespace/name[:tag]`),
+    /// written to the generated config. A pack's mocks are served on the ports the pack declares.
+    pub packs: Vec<String>,
+    /// The project's `mockly.lock`: when it exists it is copied next to the generated
+    /// config before start, so the versions it pins are used.
+    pub lock_file: Option<std::path::PathBuf>,
+    /// Write the lock Mockly ended up with back to `lock_file` (only when it changed).
+    /// Off by default, so tests never rewrite a committed lock on their own.
+    pub update_lock: bool,
+    /// Pass `--frozen-lockfile`: fail unless the lock pins exactly the declared packs.
+    pub frozen_lockfile: bool,
+    /// Pass `--offline`: packs come from the lock and the local cache only.
+    pub offline: bool,
+    /// Registry host (`host[:port]`) to bearer token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>`
+    /// on the mockly process only.
+    pub registry_tokens: std::collections::HashMap<String, String>,
+}
+
+impl std::fmt::Debug for PackOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the tokens.
+        let hosts: Vec<&String> = self.registry_tokens.keys().collect();
+        f.debug_struct("PackOptions")
+            .field("packs", &self.packs)
+            .field("lock_file", &self.lock_file)
+            .field("update_lock", &self.update_lock)
+            .field("frozen_lockfile", &self.frozen_lockfile)
+            .field("offline", &self.offline)
+            .field("registry_tokens", &format_args!("<tokens for {:?}>", hosts))
+            .finish()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct InstallOptions {
     pub version: Option<String>,

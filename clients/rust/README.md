@@ -76,6 +76,7 @@ fn test_get_users() {
 |---|---|
 | `MocklyServer::create(opts)` | Start with an already-installed binary |
 | `MocklyServer::ensure(opts, install_opts)` | Install binary if needed, then start |
+| `MocklyServer::create_with_packs(opts, packs)` / `ensure_with_packs(opts, packs, install_opts)` | The same, with mock packs (see below) |
 | `server.stop()` | Kill the process |
 | `server.add_mock(&mock)` | `POST /api/mocks/http` |
 | `server.delete_mock(id)` | `DELETE /api/mocks/http/{id}` |
@@ -89,6 +90,20 @@ Each helper that addresses a mock, scenario or state has an `*_in_pack` twin tak
 
 ```rust
 server.activate_scenario_in_pack(Some("registry.example.com/acme/payments"), "payments-down")?;
+```
+
+`PackOptions` declares mock packs for the generated config: `packs` (references as in a `packs:` entry's `ref`), `lock_file` (the project's `mockly.lock`, copied next to that config before start so its pins are used), `update_lock` (write a changed lock back; off by default), `frozen_lockfile` and `offline` (`--frozen-lockfile` / `--offline`) and `registry_tokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only). A pack's mocks are served on the ports the pack declares.
+
+```rust
+let server = MocklyServer::create_with_packs(
+    ServerOptions::default(),
+    PackOptions {
+        packs: vec!["registry.example.com/acme/payments:^1.0.0".into()],
+        lock_file: Some("tests/mockly.lock".into()),
+        frozen_lockfile: true,
+        ..Default::default()
+    },
+)?;
 ```
 
 `MocklyServer` also implements `Drop`, so the process is killed automatically when it goes out of scope.

@@ -78,6 +78,10 @@ clients/kotlin/target/
 # .NET client
 clients/dotnet/**/bin/
 clients/dotnet/**/obj/
+# The mockly binaries a build stages for packing, test results and packages.
+clients/dotnet/**/runtimes/*/native/mockly*
+TestResults/
+*.nupkg
 /dotnet/
 
 # Rust client

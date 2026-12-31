@@ -133,6 +133,10 @@ class MocklyConfigDslTest {
         assertFailsWith<IllegalArgumentException> {
             mocklyConfig { pack("a/b") { allow(PackEntry.LOCAL_NETWORK) } }
         }
+        assertFailsWith<IllegalArgumentException> {
+            mocklyConfig { pack("a/b") { pathPrefix = "/orders\n" } }
+        }
+        assertFailsWith<IllegalArgumentException> { mocklyConfig { pack(" ") } }
     }
 
     @Test

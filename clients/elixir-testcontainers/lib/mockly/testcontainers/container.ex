@@ -26,11 +26,15 @@ defmodule Mockly.Testcontainers.Container do
   alias Testcontainers.ContainerBuilder
   alias Testcontainers.HttpWaitStrategy
   alias Mockly.Testcontainers.Container, as: MocklyContainer
+  alias Mockly.Testcontainers.RegistryTokens
 
   @default_image "ghcr.io/dever-labs/mockly:latest"
   @http_port 8090
   @api_port 9091
   @default_wait_timeout 60_000
+  @config_path "/config/mockly.yaml"
+  @lock_path "/config/mockly.lock"
+  @cache_dir "/cache"
 
   @default_config """
   mockly:
@@ -45,12 +49,20 @@ defmodule Mockly.Testcontainers.Container do
   @type t :: %__MODULE__{}
 
   @enforce_keys [:image, :wait_timeout]
+  # The environment holds registry tokens: keep it out of inspect output.
+  @derive {Inspect, except: [:environment]}
   defstruct [
     :image,
     :wait_timeout,
     config_yaml: @default_config,
     check_image: ~r/^ghcr\.io\/dever-labs\/mockly(:.+)?$/,
-    reuse: false
+    reuse: false,
+    packs: [],
+    lock_file: nil,
+    flags: [],
+    environment: %{},
+    cache_dir: nil,
+    exposed_ports: []
   ]
 
   @doc "Creates a new config struct with Mockly's default image and config."
@@ -78,6 +90,84 @@ defmodule Mockly.Testcontainers.Container do
   @doc "Replaces the inline `mockly.yaml` config written into the container."
   def with_inline_config(%__MODULE__{} = config, yaml) when is_binary(yaml) do
     %{config | config_yaml: yaml}
+  end
+
+  @doc """
+  Declares mock packs (references as in a `packs:` entry's `ref`), appended to
+  the config — the default one or `with_inline_config/2`'s — as a top-level
+  `packs:` block. A pack's mocks are served on the ports the pack declares:
+  expose them with `with_exposed_port/2`.
+  """
+  def with_packs(%__MODULE__{} = config, refs) when is_list(refs) do
+    %{config | packs: config.packs ++ refs}
+  end
+
+  @doc """
+  Copies the project's `mockly.lock` (a host path) to `#{@lock_path}`, next to
+  the config, so the versions it pins are used. A file that does not exist
+  when the container is built is skipped (with `with_frozen_lockfile/1` Mockly
+  then fails).
+  """
+  def with_lock_file(%__MODULE__{} = config, path) when is_binary(path) do
+    %{config | lock_file: path}
+  end
+
+  @doc "Passes `--frozen-lockfile` to `mockly start`."
+  def with_frozen_lockfile(%__MODULE__{} = config), do: add_flag(config, "--frozen-lockfile")
+
+  @doc "Passes `--offline` to `mockly start`: packs come from the lock and the pack cache only."
+  def with_offline(%__MODULE__{} = config), do: add_flag(config, "--offline")
+
+  @doc """
+  Sets a registry's bearer token as `MOCKLY_REGISTRY_TOKEN_<HOST>` in the
+  container's environment (see `Mockly.Testcontainers.RegistryTokens`).
+  Raises `ArgumentError` (naming the host only) for an invalid host.
+  """
+  def with_registry_token(%__MODULE__{} = config, host, token)
+      when is_binary(host) and is_binary(token) do
+    case RegistryTokens.env_var_name(host) do
+      {:ok, name} -> %{config | environment: Map.put(config.environment, name, token)}
+      {:error, message} -> raise ArgumentError, message
+    end
+  end
+
+  @doc """
+  Bind-mounts a host directory as the pack cache (`MOCKLY_CACHE_DIR`), so
+  packs are not downloaded on every run. The container runs as UID 65532,
+  which must be able to write to it for downloads and `--frozen-lockfile`.
+  """
+  def with_cache_dir(%__MODULE__{} = config, host_dir) when is_binary(host_dir) do
+    %{
+      config
+      | cache_dir: Path.expand(host_dir),
+        environment: Map.put(config.environment, "MOCKLY_CACHE_DIR", @cache_dir)
+    }
+  end
+
+  @doc "Exposes another container port, e.g. one a pack's own server listens on."
+  def with_exposed_port(%__MODULE__{} = config, port) when is_integer(port) do
+    %{config | exposed_ports: config.exposed_ports ++ [port]}
+  end
+
+  @doc false
+  def rendered_config(%__MODULE__{config_yaml: yaml, packs: []}), do: yaml
+
+  def rendered_config(%__MODULE__{config_yaml: yaml, packs: packs}) do
+    sep = if yaml == "" or String.ends_with?(yaml, "\n"), do: "", else: "\n"
+    yaml <> sep <> "packs:\n" <> Enum.map_join(packs, &"  - ref: #{Jason.encode!(&1)}\n")
+  end
+
+  @doc false
+  def start_command(%__MODULE__{flags: flags}), do: ["start", "-c", @config_path | flags]
+
+  @doc false
+  def lock_path, do: @lock_path
+
+  @doc false
+  def cache_path, do: @cache_dir
+
+  defp add_flag(config, flag) do
+    if flag in config.flags, do: config, else: %{config | flags: config.flags ++ [flag]}
   end
 
   @doc "Overrides the wait timeout (ms) used while waiting for the management API."
@@ -122,9 +212,15 @@ defmodule Mockly.Testcontainers.Container do
       |> with_exposed_ports([
         MocklyContainer.default_http_port(),
         MocklyContainer.default_api_port()
+        | config.exposed_ports
       ])
-      |> with_copy_to("/config/mockly.yaml", config.config_yaml)
-      |> with_cmd(["start", "-c", "/config/mockly.yaml"])
+      |> with_copy_to("/config/mockly.yaml", MocklyContainer.rendered_config(config))
+      |> copy_lock(config.lock_file)
+      |> with_cmd(MocklyContainer.start_command(config))
+      |> then(fn c ->
+        Enum.reduce(config.environment, c, fn {k, v}, acc -> with_environment(acc, k, v) end)
+      end)
+      |> mount_cache(config.cache_dir)
       |> with_reuse(config.reuse)
       |> with_check_image(config.check_image)
       |> with_waiting_strategy(
@@ -135,6 +231,20 @@ defmodule Mockly.Testcontainers.Container do
       )
       |> valid_image!()
     end
+
+    defp copy_lock(container, nil), do: container
+
+    defp copy_lock(container, path) do
+      case File.read(path) do
+        {:ok, contents} -> with_copy_to(container, MocklyContainer.lock_path(), contents)
+        {:error, _} -> container
+      end
+    end
+
+    defp mount_cache(container, nil), do: container
+
+    defp mount_cache(container, dir),
+      do: with_bind_mount(container, dir, MocklyContainer.cache_path(), "rw")
 
     @impl true
     def after_start(_config, _container, _conn), do: :ok

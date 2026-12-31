@@ -111,7 +111,8 @@ let server = MocklyServer::create_with_packs(
 | `update_lock` | After a successful start, write the lock Mockly ended up with back to `lock_file` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozen_lockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `offline` | `mockly start --offline`: take packs from the lock and the local cache only. |
-| `deny_yanked` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network, so not with offline. |
+| `deny_yanked` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
+| `startup_timeout` | How long each start attempt waits for the management API (`None`: 5 seconds). |
 | `registry_tokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`registry_token_env_var(host)` gives the name). `PackOptions`'s `Debug` never prints them. |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache

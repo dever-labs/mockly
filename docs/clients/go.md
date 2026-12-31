@@ -101,7 +101,8 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 | `UpdateLock bool` | After a successful start, write the lock Mockly ended up with back to `LockFile` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `FrozenLockfile bool` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `Offline bool` | `mockly start --offline`: take packs from the lock and the local cache only. |
-| `DenyYanked bool` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network, so not with offline. |
+| `DenyYanked bool` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
+| `StartupTimeout time.Duration` | How long each start attempt waits for the management API (zero: 15s). |
 | `RegistryTokens map[string]string` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`mocklydriver.RegistryTokenEnvVar(host)` gives the name). |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache

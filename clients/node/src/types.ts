@@ -132,4 +132,37 @@ export interface CallSummary {
 export interface MocklyServerOptions {
   /** Scenarios to include in the startup config. */
   scenarios?: Scenario[]
+  /**
+   * Mock packs to merge in at startup: references as in a `packs:` entry's
+   * `ref` (`[host/]namespace/name[:tag]`). A pack's mocks are served on the
+   * ports the pack declares.
+   */
+  packs?: string[]
+  /**
+   * Path of the project's `mockly.lock`. It is copied next to the generated
+   * config before start, so the versions it pins are used. Starting fails when
+   * it does not exist, unless `updateLock` is set (the write-back creates it).
+   */
+  lockFile?: string
+  /**
+   * Write the lock Mockly ended up with back to `lockFile` (only when it
+   * changed), which it needs. Default `false`: tests never rewrite a committed lock on their own.
+   */
+  updateLock?: boolean
+  /** Pass `--frozen-lockfile`: fail unless the lock pins exactly the declared packs. */
+  frozenLockfile?: boolean
+  /** Pass `--offline`: packs come from the lock and the local cache only. */
+  offline?: boolean
+  /**
+   * Pass `--deny-yanked`: fail instead of warning when a pack version in use
+   * was yanked. It needs the network, so it can't be combined with `offline`.
+   */
+  denyYanked?: boolean
+  /**
+   * Registry host (`host[:port]`) → bearer token, set as
+   * `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only.
+   */
+  registryTokens?: Record<string, string>
+  /** How long each start attempt waits for the management API, in milliseconds (default 10000); must be positive. */
+  startupTimeoutMs?: number
 }

@@ -91,6 +91,18 @@ Use the driver client when you prefer starting the Mockly binary directly in the
 | `getHttpBase()` | Return the mock HTTP base URL. |
 | `getApiBase()` | Return the management API base URL. |
 
+### Mock packs
+
+| API | Description |
+|---|---|
+| `withPacks(String... refs)` | Append a top-level `packs:` block to the config (default or inline). |
+| `withLockFile(Path)` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
+| `withFrozenLockfile()` / `withOffline()` / `withDenyYanked()` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
+| `withRegistryToken(host, token)` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
+| `withCacheDir(Path)` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
+
+A pack's mocks are served on the ports the pack declares; expose them with `addExposedPort(port)` and read them with `getMappedPort(port)`.
+
 ### Custom YAML config
 
 ```java

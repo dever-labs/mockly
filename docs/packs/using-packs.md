@@ -799,10 +799,12 @@ may share an id (a pack on a port of its own):
   `/api/state/namespaces` lists them).
 
 A `?pack=` that names no loaded pack is a `404` that lists the loaded ones.
-In the [client libraries](../clients/index.md), the call, wait, clear-calls
-and log helpers of every driver and Testcontainers module take an optional
-pack, sent as `?pack=`. Their scenario and state helpers do not take one yet;
-for a pack's scenario or state, call the HTTP API directly.
+In the [client libraries](../clients/index.md), the call, wait, clear-calls,
+log, scenario and state helpers of every driver and Testcontainers module take
+an optional pack, sent as `?pack=`. The drivers and Testcontainers modules can
+also start Mockly with packs declared, a project's `mockly.lock`,
+`--frozen-lockfile`/`--offline` and registry tokens: see
+[Starting with mock packs](../clients/index.md#starting-with-mock-packs).
 
 ### `--watch` and packs
 

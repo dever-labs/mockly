@@ -58,6 +58,39 @@ server = MocklyServer.ensure(
 )
 ```
 
+### Starting with mock packs
+
+`packs` declares [mock packs](../packs/using-packs.md) (the `ref` of a
+`packs:` entry in `mockly.yaml`) to merge into the server at startup:
+
+```python
+server = MocklyServer.create(
+    packs=["mockly-registry.acme.internal/payments-team/payments-api:^2.3.0"],
+    lock_file="tests/mockly.lock",    # the project's committed lock
+    # update_lock=True,               # write a changed lock back to lock_file
+    frozen_lockfile="CI" in os.environ,
+    registry_tokens={"mockly-registry.acme.internal": os.environ["ACME_REGISTRY_TOKEN"]},
+)
+```
+
+| Keyword | Description |
+|---|---|
+| `packs` | Pack references, written to the generated config's `packs:` list. |
+| `lock_file` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `update_lock` is set (the write-back then creates it). |
+| `update_lock` | After a successful start, write the lock Mockly ended up with back to `lock_file` if it changed. Default `False`, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
+| `frozen_lockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
+| `offline` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `deny_yanked` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
+| `startup_timeout_ms` | How long each start attempt waits for the management API (default 10000; must be positive). A mockly still not ready by then fails the start at once (`TimeoutError`); only port conflicts are retried. |
+| `registry_tokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`registry_token_env_var(host)` gives the name). |
+
+`ensure()` takes the same keywords. The pack cache is the usual one
+(`MOCKLY_CACHE_DIR`, or the user cache directory), shared with the `mockly`
+CLI. A pack's mocks are served on the ports the pack declares — an HTTP pack on
+its own port is reachable at `http://127.0.0.1:<that port>`, not at
+`server.http_base`. Address a pack's mocks, scenarios and state with
+`pack="<host/namespace/name>"`.
+
 ## API reference
 
 ### Mocks
@@ -336,6 +369,12 @@ with MocklyContainer() as container:
 ### Key API
 
 - `MocklyContainer.with_inline_config(yaml)`
+- `with_options(MocklyServerOptions(packs=..., lock_file=..., frozen_lockfile=..., offline=..., deny_yanked=..., registry_tokens=..., cache_dir=..., exposed_ports=...))`:
+  packs are appended to the config as `packs:`, the lock is copied to
+  `/config/mockly.lock`, tokens go into the container environment, `cache_dir`
+  is mounted as `MOCKLY_CACHE_DIR` (writable by UID 65532 for downloads and
+  `--frozen-lockfile`), and `exposed_ports` exposes the ports a pack's own
+  servers listen on (`get_exposed_port(port)`)
 - `get_http_base()` / `get_api_base()`
 - `add_mock`, `delete_mock`, `reset`
 - `activate_scenario`, `deactivate_scenario`

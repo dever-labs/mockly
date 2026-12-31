@@ -1,6 +1,7 @@
 export { MocklyServer } from './server.js'
 export { install, getBinaryPath, DEFAULT_MOCKLY_VERSION } from './install.js'
 export { getFreePort } from './utils.js'
+export { registryTokenEnvVar } from './registryToken.js'
 export type {
   ActiveScenariosResponse,
   AuthRequirement,

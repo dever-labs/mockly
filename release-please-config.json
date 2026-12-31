@@ -46,6 +46,7 @@
         {"type": "xml",  "path": "clients/dotnet/src/Testcontainers.Mockly/Testcontainers.Mockly.csproj",      "xpath": "//PropertyGroup/Version"},
         "clients/go/install.go",
         "clients/java/src/main/java/io/mockly/driver/MocklyInstaller.java",
+        "clients/dotnet/src/Mockly.Driver/MocklyInstaller.cs",
         "clients/python/src/mockly_driver/_install.py",
         "clients/node/src/install.ts",
         "clients/php/src/Installer.php",

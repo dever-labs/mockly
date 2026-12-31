@@ -117,10 +117,20 @@ $server->clearFault();
 Downloads the binary (if not already present) and starts the server. Extra arguments
 (`$version`, `$baseUrl`, `$binDir`) are forwarded to `Installer::install()`.
 
-### `MocklyServer::create(?array $scenarios = null): MocklyServer`
+### `MocklyServer::create(?array $scenarios = null, ?array $packs = null, ?string $lockFile = null, bool $updateLock = false, bool $frozenLockfile = false, bool $offline = false, array $registryTokens = [], bool $denyYanked = false): MocklyServer`
 
 Starts the server using an already-installed binary. Throws `RuntimeException` if no
 binary is found.
+
+`packs` (references as in a `packs:` entry's `ref`) are written to the generated config. `lockFile` is the project's `mockly.lock`, copied next to that config before start so its pins are used; `updateLock: true` writes a changed lock back (off by default). `frozenLockfile`, `offline` and `denyYanked` pass `--frozen-lockfile` / `--offline` / `--deny-yanked`, and `registryTokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. A pack's mocks are served on the ports the pack declares. `ensure()` takes the same named arguments.
+
+```php
+$server = MocklyServer::create(
+    packs: ['registry.example.com/acme/payments:^1.0.0'],
+    lockFile: __DIR__ . '/mockly.lock',
+    frozenLockfile: true,
+);
+```
 
 ### `$server->stop(): void`
 

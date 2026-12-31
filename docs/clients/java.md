@@ -71,6 +71,36 @@ MocklyConfig config = MocklyConfig.builder()
 MocklyServer server = MocklyServer.ensure(config);
 ```
 
+### Starting with mock packs
+
+`pack(ref)` declares [mock packs](../packs/using-packs.md) (the `ref` of a
+`packs:` entry in `mockly.yaml`) to merge into the server at startup:
+
+```java
+MocklyServer server = MocklyServer.create(MocklyConfig.builder()
+    .pack("mockly-registry.acme.internal/payments-team/payments-api:^2.3.0")
+    .lockFile(Path.of("src/test/resources/mockly.lock")) // the project's committed lock
+    // .updateLock(true)                                 // write a changed lock back
+    .frozenLockfile(System.getenv("CI") != null)
+    .registryToken("mockly-registry.acme.internal", System.getenv("ACME_REGISTRY_TOKEN"))
+    .build());
+```
+
+| Builder method | Description |
+|---|---|
+| `pack(ref)` / `packs(list)` | Pack references, written to the generated config's `packs:` list. |
+| `lockFile(path)` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `updateLock(true)` is set (the write-back then creates it). |
+| `updateLock(boolean)` | After a successful start, write the lock Mockly ended up with back to the lock file if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
+| `frozenLockfile(boolean)` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
+| `offline(boolean)` | `mockly start --offline`: take packs from the lock and the local cache only. |
+| `denyYanked(boolean)` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
+| `registryToken(host, token)` / `registryTokens(map)` | Set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokens.envVarName(host)` gives the name). |
+
+The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
+directory), shared with the `mockly` CLI. A pack's mocks are served on the
+ports the pack declares — an HTTP pack on its own port is reachable at
+`http://127.0.0.1:<that port>`, not at the server's HTTP base.
+
 ## API reference
 
 ### Mocks
@@ -382,6 +412,12 @@ class PaymentServiceTest {
 ### Key API
 
 - `new MocklyContainer()` / `withInlineConfig(yaml)`
+- Mock packs: `withPacks(refs...)` (appended to the config as `packs:`),
+  `withLockFile(path)` (copied to `/config/mockly.lock`), `withFrozenLockfile()`,
+  `withOffline()`, `withDenyYanked()`, `withRegistryToken(host, token)` (container environment),
+  `withCacheDir(path)` (bind-mounted as `MOCKLY_CACHE_DIR`; writable by UID
+  65532 for downloads and `--frozen-lockfile`); expose the ports a pack's own
+  servers listen on with `addExposedPort(port)`
 - `getHttpBase()` / `getApiBase()`
 - `addMock`, `deleteMock`, `reset`
 - `activateScenario`, `deactivateScenario`

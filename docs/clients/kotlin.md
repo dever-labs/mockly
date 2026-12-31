@@ -69,6 +69,25 @@ val server = mocklyServer {
 }
 ```
 
+### Starting with mock packs
+
+```kotlin
+val server = mocklyServer {
+    pack("registry.example.com/acme/payments:^1.0.0")
+    lockFile = Path.of("src/test/resources/mockly.lock") // copied next to the generated config
+    updateLock = false                                    // true: write a changed lock back
+    frozenLockfile = true                                 // --frozen-lockfile
+    offline = false                                       // --offline
+    denyYanked = false                                    // --deny-yanked
+    registryToken("registry.example.com", System.getenv("REGISTRY_TOKEN"))
+}
+```
+
+These map onto the Java builder's pack options (see the
+[Java client](java.md#starting-with-mock-packs)): tokens are set as
+`MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only, and a pack's mocks
+are served on the ports the pack declares.
+
 ## DSL builders
 
 ### `mock(id) { ... }`

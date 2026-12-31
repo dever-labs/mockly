@@ -12,8 +12,14 @@ const genericContainerMocks = vi.hoisted(() => {
     withCommand: vi.fn(),
     withCopyContentToContainer: vi.fn(),
     withWaitStrategy: vi.fn(),
+    withCopyFilesToContainer: vi.fn(),
+    withBindMounts: vi.fn(),
+    withEnvironment: vi.fn(),
     start: vi.fn(),
   }
+  chain.withCopyFilesToContainer.mockReturnValue(chain)
+  chain.withBindMounts.mockReturnValue(chain)
+  chain.withEnvironment.mockReturnValue(chain)
 
   chain.withExposedPorts.mockReturnValue(chain)
   chain.withCommand.mockReturnValue(chain)
@@ -37,9 +43,16 @@ vi.mock('testcontainers', () => ({
   Wait: genericContainerMocks.Wait,
 }))
 
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join, resolve } from 'path'
+import { inspect } from 'util'
 import {
   API_PORT,
+  CONTAINER_CACHE_DIR,
   CONTAINER_CONFIG_PATH,
+  CONTAINER_LOCK_PATH,
+  registryTokenEnvVar,
   DEFAULT_IMAGE,
   HTTP_PORT,
   MocklyContainerBuilder,
@@ -64,6 +77,9 @@ afterEach(() => {
   genericContainerMocks.chain.withCommand.mockClear()
   genericContainerMocks.chain.withCopyContentToContainer.mockClear()
   genericContainerMocks.chain.withWaitStrategy.mockClear()
+  genericContainerMocks.chain.withCopyFilesToContainer.mockClear()
+  genericContainerMocks.chain.withBindMounts.mockClear()
+  genericContainerMocks.chain.withEnvironment.mockClear()
   genericContainerMocks.chain.start.mockClear()
   genericContainerMocks.chain.start.mockResolvedValue(genericContainerMocks.startedContainer)
 })
@@ -437,3 +453,124 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { 'Content-Type': 'application/json' },
   })
 }
+
+describe('MocklyContainerBuilder with packs', () => {
+  const copiedConfig = (): string =>
+    (genericContainerMocks.chain.withCopyContentToContainer.mock.calls[0][0] as { content: Buffer }[])[0].content.toString()
+
+  it('appends packs to the generated config', async () => {
+    await new MocklyContainerBuilder().withOptions({ packs: ['localhost:5000/acme/pay:^1.0.0'] }).start()
+    expect(copiedConfig()).toBe(`mockly:
+  api:
+    port: 9091
+protocols:
+  http:
+    enabled: true
+    port: 8090
+packs:
+  - ref: "localhost:5000/acme/pay:^1.0.0"
+`)
+    expect(genericContainerMocks.chain.withCommand).toHaveBeenCalledWith(['start', '-c', CONTAINER_CONFIG_PATH])
+    expect(genericContainerMocks.chain.withEnvironment).not.toHaveBeenCalled()
+    expect(genericContainerMocks.chain.withCopyFilesToContainer).not.toHaveBeenCalled()
+  })
+
+  it('appends packs to an inline config too', async () => {
+    await new MocklyContainerBuilder().withInlineConfig('protocols: {}').withOptions({ packs: ['a/b:1.0.0'] }).start()
+    expect(copiedConfig()).toBe('protocols: {}\npacks:\n  - ref: "a/b:1.0.0"\n')
+  })
+
+  it('passes flags, the lock file, tokens, the cache dir and extra ports', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mockly-tc-test-'))
+    try {
+      const lock = join(dir, 'mockly.lock')
+      writeFileSync(lock, 'version: 1\nend: true\n')
+      await new MocklyContainerBuilder().withOptions({
+        packs: ['a/b:1.0.0'],
+        lockFile: lock,
+        frozenLockfile: true,
+        offline: true,
+        registryTokens: { 'localhost:5055': 'tok' },
+        cacheDir: '/host/cache',
+        exposedPorts: [8080],
+      }).start()
+      expect(genericContainerMocks.chain.withCommand).toHaveBeenCalledWith(
+        ['start', '-c', CONTAINER_CONFIG_PATH, '--frozen-lockfile', '--offline'])
+      expect(genericContainerMocks.chain.withExposedPorts).toHaveBeenCalledWith(HTTP_PORT, API_PORT, 8080)
+      expect(genericContainerMocks.chain.withCopyFilesToContainer).toHaveBeenCalledWith(
+        [{ source: lock, target: CONTAINER_LOCK_PATH, mode: 0o644 }])
+      expect(genericContainerMocks.chain.withBindMounts).toHaveBeenCalledWith(
+        [{ source: '/host/cache', target: CONTAINER_CACHE_DIR, mode: 'rw' }])
+      expect(genericContainerMocks.chain.withEnvironment).toHaveBeenCalledWith({
+        MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055: 'tok',
+        MOCKLY_CACHE_DIR: CONTAINER_CACHE_DIR,
+      })
+      expect(copiedConfig()).not.toContain('tok')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('passes --deny-yanked', async () => {
+    await new MocklyContainerBuilder().withOptions({ denyYanked: true }).start()
+    expect(genericContainerMocks.chain.withCommand).toHaveBeenCalledWith(['start', '-c', CONTAINER_CONFIG_PATH, '--deny-yanked'])
+  })
+
+  it('rejects denyYanked with offline before creating a container', async () => {
+    await expect(new MocklyContainerBuilder().withOptions({ offline: true, denyYanked: true }).start())
+      .rejects.toThrow("can't be combined with offline")
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('mounts a relative cache dir by its absolute path', async () => {
+    await new MocklyContainerBuilder().withOptions({ cacheDir: 'cache' }).start()
+    expect(genericContainerMocks.chain.withBindMounts).toHaveBeenCalledWith(
+      [{ source: resolve('cache'), target: CONTAINER_CACHE_DIR, mode: 'rw' }])
+  })
+
+  it('does not show registry tokens when inspected', () => {
+    const builder = new MocklyContainerBuilder().withOptions({ packs: ['a/b:1.0.0'], registryTokens: { 'localhost:5055': 's3cr3t' } })
+    const shown = inspect(builder, { depth: 5 }) + inspect({ builder })
+    expect(shown).toContain('localhost:5055')
+    expect(shown).toContain('a/b:1.0.0')
+    expect(shown).not.toContain('s3cr3t')
+  })
+
+  it('rejects a lock file that does not exist before creating a container', async () => {
+    await expect(new MocklyContainerBuilder().withOptions({ packs: ['a/b:1.0.0'], lockFile: '/does/not/exist.lock' }).start())
+      .rejects.toThrow('lockFile /does/not/exist.lock does not exist')
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('rejects packs with an inline config that has its own packs: block', async () => {
+    await expect(new MocklyContainerBuilder()
+      .withInlineConfig('protocols: {}\npacks:\n  - ref: x/y:1.0.0\n')
+      .withOptions({ packs: ['a/b:1.0.0'] })
+      .start()).rejects.toThrow('already has a top-level packs: block')
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('keeps an inline config with a packs: block when no packs are given', async () => {
+    await new MocklyContainerBuilder().withInlineConfig('packs:\n  - ref: x/y:1.0.0\n').start()
+    expect(copiedConfig()).toBe('packs:\n  - ref: x/y:1.0.0\n')
+  })
+
+  it('rejects an invalid registry host without the token in the error', async () => {
+    const err = await new MocklyContainerBuilder().withOptions({ registryTokens: { 'bad host': 's3cr3t' } })
+      .start().catch((e: Error) => e)
+    expect((err as Error).message).toContain('bad host')
+    expect((err as Error).message).not.toContain('s3cr3t')
+    expect(genericContainerMocks.GenericContainer).not.toHaveBeenCalled()
+  })
+
+  it('exposes mapped ports of the started container', async () => {
+    const c = await new MocklyContainerBuilder().start()
+    expect(c.getHost()).toBe('127.0.0.1')
+    expect(c.getMappedPort(9091)).toBe(39091)
+  })
+
+  it('registryTokenEnvVar matches mockly', () => {
+    expect(registryTokenEnvVar('mockly-registry.acme.internal:5000')).toBe('MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL___5000')
+    expect(registryTokenEnvVar('[::1]')).toBe('MOCKLY_REGISTRY_TOKEN__00000000000000000000000000000001')
+  })
+})

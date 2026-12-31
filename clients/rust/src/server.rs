@@ -1,7 +1,7 @@
 use crate::install::install;
 use crate::types::{
     ActiveScenariosResponse, CallEntry, CallSummary, FaultConfig, InstallOptions, Mock,
-    MockResponsePatch, Scenario, ServerOptions,
+    MockResponsePatch, PackOptions, Scenario, ServerOptions,
 };
 use crate::utils::{get_free_port, is_port_conflict};
 use std::collections::HashMap;
@@ -16,6 +16,8 @@ pub struct MocklyServer {
     pub api_base: String,
     proc: Child,
     client: reqwest::blocking::Client,
+    /// The temp directory holding the generated config, removed on drop.
+    _config_dir: Option<tempfile::TempDir>,
 }
 
 impl MocklyServer {
@@ -23,7 +25,7 @@ impl MocklyServer {
     pub fn create(opts: ServerOptions) -> Result<Self, Box<dyn std::error::Error>> {
         let bin = crate::install::get_binary_path(None)
             .ok_or("Mockly binary not found; use MocklyServer::ensure() to install it first")?;
-        start_with_retries(&bin, opts, 3)
+        start_with_retries(&bin, opts, &PackOptions::default(), 3)
     }
 
     /// Install the binary if needed, then start the server.
@@ -32,7 +34,40 @@ impl MocklyServer {
         install_opts: InstallOptions,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let bin = install(install_opts)?;
-        start_with_retries(&bin, opts, 3)
+        start_with_retries(&bin, opts, &PackOptions::default(), 3)
+    }
+
+    /// [`create`](Self::create), with mock packs merged in at startup (see [`PackOptions`]).
+    pub fn create_with_packs(
+        opts: ServerOptions,
+        packs: PackOptions,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        check_pack_options(&packs)?;
+        let bin = crate::install::get_binary_path(None)
+            .ok_or("Mockly binary not found; use MocklyServer::ensure() to install it first")?;
+        start_with_retries(&bin, opts, &packs, 3)
+    }
+
+    /// [`ensure`](Self::ensure), with mock packs merged in at startup (see [`PackOptions`]).
+    pub fn ensure_with_packs(
+        opts: ServerOptions,
+        packs: PackOptions,
+        install_opts: InstallOptions,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        check_pack_options(&packs)?;
+        let bin = install(install_opts)?;
+        start_with_retries(&bin, opts, &packs, 3)
+    }
+
+    /// Starts `bin` (tests use a fake mockly).
+    #[doc(hidden)]
+    pub fn start_binary_with_packs(
+        bin: &std::path::Path,
+        opts: ServerOptions,
+        packs: PackOptions,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        check_pack_options(&packs)?;
+        start_with_retries(bin, opts, &packs, 3)
     }
 
     pub fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -442,9 +477,36 @@ struct CountResponse {
 
 // ── internals ────────────────────────────────────────────────────────────────
 
+/// The readiness wait when [`PackOptions::startup_timeout`] is `None`.
+const DEFAULT_STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Rejects pack options mockly would refuse, before anything is installed or started.
+fn check_pack_options(packs: &PackOptions) -> Result<(), Box<dyn std::error::Error>> {
+    if packs.offline && packs.deny_yanked {
+        return Err("deny_yanked can't be combined with offline: --deny-yanked reads each pack's \
+                    yank state from the registry"
+            .into());
+    }
+    if packs.startup_timeout.is_some_and(|d| d.is_zero()) {
+        return Err("startup_timeout must be positive".into());
+    }
+    match (&packs.lock_file, packs.update_lock) {
+        (None, true) => {
+            return Err("update_lock needs a lock_file to write the lock back to".into())
+        }
+        (Some(lock), false) if !lock.exists() => {
+            return Err(format!("lockFile {} does not exist", lock.display()).into());
+        }
+        _ => {}
+    }
+    crate::registry_token::registry_token_env(&packs.registry_tokens)?;
+    Ok(())
+}
+
 fn start_with_retries(
     bin: &std::path::Path,
     opts: ServerOptions,
+    packs: &PackOptions,
     max_retries: u32,
 ) -> Result<MocklyServer, Box<dyn std::error::Error>> {
     let mut last_err: Box<dyn std::error::Error> = "no attempts made".into();
@@ -453,7 +515,7 @@ fn start_with_retries(
         let http_port = get_free_port()?;
         let api_port = get_free_port()?;
 
-        match start(bin, http_port, api_port, &opts.scenarios) {
+        match start(bin, http_port, api_port, &opts.scenarios, packs) {
             Ok(server) => return Ok(server),
             Err(e) if attempt < max_retries && is_port_conflict(&e.to_string()) => {
                 last_err = e;
@@ -471,12 +533,32 @@ fn start(
     http_port: u16,
     api_port: u16,
     scenarios: &[Scenario],
+    packs: &PackOptions,
 ) -> Result<MocklyServer, Box<dyn std::error::Error>> {
-    let config_file = write_config(http_port, api_port, scenarios)?;
-    let config_path = config_file.path().to_owned();
+    let env = crate::registry_token::registry_token_env(&packs.registry_tokens)?;
+    // A directory of its own: `mockly start` reads and writes mockly.lock next to the config.
+    let config_dir = tempfile::Builder::new().prefix("mockly-").tempdir()?;
+    let config_path = write_config_in(config_dir.path(), http_port, api_port, scenarios, &packs.packs)?;
+    let lock_path = config_dir.path().join("mockly.lock");
+    if let Some(lock_file) = &packs.lock_file {
+        if lock_file.exists() {
+            std::fs::copy(lock_file, &lock_path)?;
+        }
+    }
 
-    let child = Command::new(bin)
-        .args(["start", "--config", config_path.to_str().unwrap()])
+    let mut cmd = Command::new(bin);
+    cmd.arg("start").arg("--config").arg(&config_path);
+    if packs.frozen_lockfile {
+        cmd.arg("--frozen-lockfile");
+    }
+    if packs.offline {
+        cmd.arg("--offline");
+    }
+    if packs.deny_yanked {
+        cmd.arg("--deny-yanked");
+    }
+    cmd.envs(env);
+    let child = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -493,16 +575,20 @@ fn start(
         api_base,
         proc: child,
         client,
+        _config_dir: Some(config_dir),
     };
 
-    match wait_ready(&server.client, &server.api_base, 5_000) {
+    let timeout = packs.startup_timeout.unwrap_or(DEFAULT_STARTUP_TIMEOUT);
+    match wait_ready(&server.client, &server.api_base, timeout, &mut server.proc) {
         Ok(()) => {
-            drop(config_file);
+            if let (true, Some(lock_file)) = (packs.update_lock, &packs.lock_file) {
+                copy_back_lock(&lock_path, lock_file)?;
+            }
             Ok(server)
         }
         Err(e) => {
-            let stderr = collect_stderr(&mut server.proc);
             let _ = server.proc.kill();
+            let stderr = collect_stderr(&mut server.proc);
             let _ = server.proc.wait();
             Err(format!(
                 "Mockly did not become ready within timeout: {}
@@ -514,11 +600,56 @@ stderr: {}",
     }
 }
 
+/// Writes the lock mockly used (`src`) back to the project's lock file (`dst`) when it differs.
+fn copy_back_lock(src: &std::path::Path, dst: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    if !src.exists() {
+        return Ok(()); // no packs: mockly never wrote one
+    }
+    let data = std::fs::read(src)?;
+    if std::fs::read(dst).map(|old| old == data).unwrap_or(false) {
+        return Ok(());
+    }
+    let parent = match dst.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let mut tmp = tempfile::Builder::new().prefix(".mockly.lock-").tempfile_in(parent)?;
+    tmp.write_all(&data)?;
+    tmp.persist(dst)?;
+    Ok(())
+}
+
+fn write_config_in(
+    dir: &std::path::Path,
+    http_port: u16,
+    api_port: u16,
+    scenarios: &[Scenario],
+    packs: &[String],
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let mut yaml = render_config(http_port, api_port, scenarios);
+    if !packs.is_empty() {
+        yaml.push_str("packs:\n");
+        for r in packs {
+            yaml.push_str(&format!("  - ref: {}\n", yaml_str(r)));
+        }
+    }
+    let path = dir.join("mockly.yaml");
+    std::fs::write(&path, yaml)?;
+    Ok(path)
+}
+
 fn write_config(
     http_port: u16,
     api_port: u16,
     scenarios: &[Scenario],
 ) -> Result<NamedTempFile, Box<dyn std::error::Error>> {
+    let yaml = render_config(http_port, api_port, scenarios);
+    let mut file = NamedTempFile::new()?;
+    file.write_all(yaml.as_bytes())?;
+    Ok(file)
+}
+
+fn render_config(http_port: u16, api_port: u16, scenarios: &[Scenario]) -> String {
     let mut yaml = format!(
         "mockly:
   api:
@@ -583,9 +714,7 @@ protocols:
         }
     }
 
-    let mut file = NamedTempFile::new()?;
-    file.write_all(yaml.as_bytes())?;
-    Ok(file)
+    yaml
 }
 
 /// Minimal YAML single-quote escaper.
@@ -596,12 +725,17 @@ fn yaml_str(s: &str) -> String {
 fn wait_ready(
     client: &reqwest::blocking::Client,
     api_base: &str,
-    max_ms: u64,
+    timeout: std::time::Duration,
+    child: &mut Child,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
+    // A timeout too large for an Instant never runs out (instead of overflowing).
+    let deadline = std::time::Instant::now().checked_add(timeout);
     let poll = std::time::Duration::from_millis(50);
 
-    while std::time::Instant::now() < deadline {
+    while deadline.map_or(true, |d| std::time::Instant::now() < d) {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("mockly exited ({}) before it was ready", status).into());
+        }
         if let Ok(resp) = client.get(format!("{}/api/protocols", api_base)).send() {
             if resp.status().is_success() {
                 return Ok(());
@@ -610,7 +744,12 @@ fn wait_ready(
         std::thread::sleep(poll);
     }
 
-    Err(format!("server did not respond on {} within {}ms", api_base, max_ms).into())
+    Err(format!(
+        "server did not respond on {} within {}ms",
+        api_base,
+        timeout.as_millis()
+    )
+    .into())
 }
 
 fn collect_stderr(child: &mut Child) -> String {
@@ -726,6 +865,7 @@ pub mod test_helpers {
             api_base: format!("http://127.0.0.1:{}", api_port),
             proc,
             client: reqwest::blocking::Client::new(),
+            _config_dir: None,
         }
     }
 }

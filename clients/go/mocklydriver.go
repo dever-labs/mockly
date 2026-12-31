@@ -3,12 +3,15 @@ package mocklydriver
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -20,12 +23,16 @@ type Server struct {
 	HTTPBase string // "http://127.0.0.1:<HTTPPort>"
 	APIBase  string // "http://127.0.0.1:<APIPort>"
 	proc     *exec.Cmd
+	exited   chan struct{} // closed once proc has exited (and been waited for)
 	stderr   *bytes.Buffer
 }
 
 // Create finds the Mockly binary via GetBinaryPath, allocates ports, starts the process,
 // and retries up to 3× on port conflict.
 func Create(opts Options) (*Server, error) {
+	if err := checkOptions(opts); err != nil {
+		return nil, err
+	}
 	binPath := GetBinaryPath("")
 	if binPath == "" {
 		return nil, fmt.Errorf(
@@ -52,7 +59,7 @@ func Create(opts Options) (*Server, error) {
 			stderr:   &bytes.Buffer{},
 		}
 
-		if err := s.start(binPath, opts.Scenarios); err != nil {
+		if err := s.start(binPath, opts); err != nil {
 			if isPortConflict(err.Error()) && attempt < maxAttempts-1 {
 				continue
 			}
@@ -65,6 +72,9 @@ func Create(opts Options) (*Server, error) {
 
 // Ensure runs Install() and then Create().
 func Ensure(opts Options, installOpts InstallOptions) (*Server, error) {
+	if err := checkOptions(opts); err != nil {
+		return nil, err
+	}
 	if _, err := Install(installOpts); err != nil {
 		return nil, fmt.Errorf("installing mockly: %w", err)
 	}
@@ -76,10 +86,21 @@ func (s *Server) Stop() error {
 	if s.proc == nil || s.proc.Process == nil {
 		return nil
 	}
+	if s.exited != nil {
+		select {
+		case <-s.exited:
+			return nil
+		default:
+		}
+	}
 	if err := s.proc.Process.Kill(); err != nil {
 		return fmt.Errorf("killing mockly process: %w", err)
 	}
-	_ = s.proc.Wait()
+	if s.exited != nil {
+		<-s.exited
+	} else {
+		_ = s.proc.Wait()
+	}
 	return nil
 }
 
@@ -545,29 +566,75 @@ func (s *Server) WaitForCalls(mockID string, count int, timeout time.Duration, o
 	return &summary, nil
 }
 
-// start writes a config file, spawns the process, and waits for readiness.
-func (s *Server) start(binPath string, scenarios []Scenario) error {
-	configPath, err := s.writeConfig(scenarios)
+// checkOptions rejects options mockly would refuse, before anything starts.
+func checkOptions(opts Options) error {
+	if opts.Offline && opts.DenyYanked {
+		return errors.New("mocklydriver: DenyYanked can't be combined with Offline: --deny-yanked reads each pack's yank state from the registry")
+	}
+	if opts.StartupTimeout < 0 {
+		return errors.New("mocklydriver: StartupTimeout must not be negative")
+	}
+	if opts.UpdateLock && opts.LockFile == "" {
+		return errors.New("mocklydriver: UpdateLock needs a LockFile to write the lock back to")
+	}
+	if opts.LockFile != "" && !opts.UpdateLock {
+		if _, err := os.Stat(opts.LockFile); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("mocklydriver: lockFile %s does not exist", opts.LockFile)
+		}
+	}
+	_, err := registryTokenEnv(opts.RegistryTokens)
+	return err
+}
+
+// start writes a config file (and the project's mockly.lock, if any) to a
+// fresh temporary directory, spawns the process, and waits for readiness.
+func (s *Server) start(binPath string, opts Options) error {
+	tokenEnv, err := registryTokenEnv(opts.RegistryTokens)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "mockly-")
+	if err != nil {
+		return fmt.Errorf("creating mockly config dir: %w", err)
+	}
+	// The config and its lock are read at startup; once Mockly is ready (or
+	// failed to start) the directory is no longer needed.
+	defer os.RemoveAll(dir)
+
+	configPath, err := s.writeConfig(dir, opts)
 	if err != nil {
 		return fmt.Errorf("writing mockly config: %w", err)
 	}
+	lockPath := filepath.Join(dir, "mockly.lock")
+	if opts.LockFile != "" {
+		if err := copyFileIfExists(opts.LockFile, lockPath); err != nil {
+			return fmt.Errorf("copying lock file: %w", err)
+		}
+	}
 
-	cmd := exec.Command(binPath, "start",
-		"--config", configPath,
-		"--api-port", fmt.Sprintf("%d", s.APIPort),
-	)
+	cmd := exec.Command(binPath, startArgs(configPath, s.APIPort, opts)...)
+	if len(tokenEnv) > 0 {
+		cmd.Env = append(os.Environ(), tokenEnv...)
+	}
 	cmd.Stderr = s.stderr
 	s.proc = cmd
 
 	if err := cmd.Start(); err != nil {
-		os.Remove(configPath)
 		return fmt.Errorf("starting mockly: %w", err)
 	}
-
-	if err := s.waitReady(15 * time.Second); err != nil {
-		_ = cmd.Process.Kill()
+	s.exited = make(chan struct{})
+	go func() {
 		_ = cmd.Wait()
-		os.Remove(configPath)
+		close(s.exited)
+	}()
+
+	timeout := opts.StartupTimeout
+	if timeout == 0 {
+		timeout = DefaultStartupTimeout
+	}
+	if err := s.waitReady(timeout); err != nil {
+		_ = cmd.Process.Kill()
+		<-s.exited
 		stderrOut := s.stderr.String()
 		if isPortConflict(stderrOut) {
 			return fmt.Errorf("port conflict: %s", stderrOut)
@@ -575,13 +642,79 @@ func (s *Server) start(binPath string, scenarios []Scenario) error {
 		return fmt.Errorf("mockly did not become ready: %w (stderr: %s)", err, stderrOut)
 	}
 
-	// Config file is consumed; clean up.
-	os.Remove(configPath)
+	if opts.UpdateLock && opts.LockFile != "" {
+		if err := copyBackLock(lockPath, opts.LockFile); err != nil {
+			_ = s.Stop()
+			return fmt.Errorf("updating lock file: %w", err)
+		}
+	}
 	return nil
 }
 
-// writeConfig writes a YAML config file for Mockly and returns the file path.
-func (s *Server) writeConfig(scenarios []Scenario) (string, error) {
+// startArgs are the arguments of `mockly start` for opts.
+func startArgs(configPath string, apiPort int, opts Options) []string {
+	args := []string{"start", "--config", configPath, "--api-port", fmt.Sprintf("%d", apiPort)}
+	if opts.FrozenLockfile {
+		args = append(args, "--frozen-lockfile")
+	}
+	if opts.Offline {
+		args = append(args, "--offline")
+	}
+	if opts.DenyYanked {
+		args = append(args, "--deny-yanked")
+	}
+	return args
+}
+
+// copyFileIfExists copies src to dst; a missing src is not an error.
+func copyFileIfExists(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o644)
+}
+
+// copyBackLock writes the lock Mockly used (src) to the project's lock file
+// (dst) when it differs, via a temporary file and a rename so a reader never
+// sees half a lock.
+func copyBackLock(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // no packs: mockly never wrote one
+	}
+	if err != nil {
+		return err
+	}
+	if old, err := os.ReadFile(dst); err == nil && bytes.Equal(old, data) {
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".mockly.lock-*")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	_ = os.Chmod(tmp.Name(), 0o644)
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
+}
+
+// writeConfig writes mockly.yaml for opts into dir and returns its path.
+func (s *Server) writeConfig(dir string, opts Options) (string, error) {
 	var sb strings.Builder
 
 	sb.WriteString("mockly:\n")
@@ -592,6 +725,7 @@ func (s *Server) writeConfig(scenarios []Scenario) (string, error) {
 	sb.WriteString("    enabled: true\n")
 	sb.WriteString(fmt.Sprintf("    port: %d\n", s.HTTPPort))
 
+	scenarios := opts.Scenarios
 	if len(scenarios) > 0 {
 		sb.WriteString("scenarios:\n")
 		for _, sc := range scenarios {
@@ -627,20 +761,18 @@ func (s *Server) writeConfig(scenarios []Scenario) (string, error) {
 		}
 	}
 
-	f, err := os.CreateTemp("", "mockly-config-*.yaml")
-	if err != nil {
+	if len(opts.Packs) > 0 {
+		sb.WriteString("packs:\n")
+		for _, ref := range opts.Packs {
+			sb.WriteString(fmt.Sprintf("  - ref: %s\n", yamlStr(ref)))
+		}
+	}
+
+	path := filepath.Join(dir, "mockly.yaml")
+	if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
 		return "", err
 	}
-	if _, err := f.WriteString(sb.String()); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
+	return path, nil
 }
 
 // waitReady polls GET /api/protocols until Mockly responds or the deadline is reached.
@@ -650,6 +782,13 @@ func (s *Server) waitReady(maxDuration time.Duration) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 
 	for time.Now().Before(deadline) {
+		if s.exited != nil {
+			select {
+			case <-s.exited:
+				return fmt.Errorf("mockly exited before it was ready")
+			default:
+			}
+		}
 		resp, err := client.Get(url) //nolint:gosec
 		if err == nil && resp.StatusCode == http.StatusOK {
 			resp.Body.Close()

@@ -145,11 +145,10 @@ func TestYamlStr(t *testing.T) {
 
 func TestWriteConfigNilScenarios(t *testing.T) {
 	s := &Server{HTTPPort: 8080, APIPort: 8081}
-	path, err := s.writeConfig(nil)
+	path, err := s.writeConfig(t.TempDir(), Options{})
 	if err != nil {
 		t.Fatalf("writeConfig(nil) error: %v", err)
 	}
-	defer os.Remove(path)
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		t.Fatalf("config file does not exist at %s", path)
@@ -177,11 +176,10 @@ func TestWriteConfigWithScenario(t *testing.T) {
 			{MockID: "mock-1", Status: &status},
 		},
 	}
-	path, err := s.writeConfig([]Scenario{sc})
+	path, err := s.writeConfig(t.TempDir(), Options{Scenarios: []Scenario{sc}})
 	if err != nil {
 		t.Fatalf("writeConfig error: %v", err)
 	}
-	defer os.Remove(path)
 
 	content, err := os.ReadFile(path)
 	if err != nil {

@@ -77,8 +77,26 @@ dependency.
 | `with_inline_config/2` | Replace the inline `mockly.yaml` written into the container. |
 | `with_wait_timeout/2` | Override the readiness-wait timeout (ms). |
 | `with_reuse/2` | Reuse an already-running container (testcontainers "reuse" mode). |
+| `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`) to the config as a top-level `packs:` block (default or inline config). Building raises when the inline config has a `packs:` block of its own. |
+| `with_lock_file/2` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. Building raises when the file can't be read. |
+| `with_frozen_lockfile/1`, `with_offline/1`, `with_deny_yanked/1` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
+| `with_registry_token/3` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment (raises `ArgumentError` for an invalid host; `inspect/1` of the struct leaves the environment out). |
+| `with_cache_dir/2` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
+| `with_exposed_port/2` | Expose a port a pack's own server listens on (`Testcontainers.get_port(container, port)`). |
 | `http_port/1`, `api_port/1` | Host-mapped ports for the started container. |
 | `http_base_url/1`, `api_base_url/1` | Base URLs for the mocked protocol / management API. |
+
+A pack's mocks are served on the ports the pack declares:
+
+```elixir
+config =
+  Mockly.Testcontainers.Container.new()
+  |> Mockly.Testcontainers.Container.with_packs(["registry.example.com/acme/payments:^1.0.0"])
+  |> Mockly.Testcontainers.Container.with_lock_file("test/mockly.lock")
+  |> Mockly.Testcontainers.Container.with_frozen_lockfile()
+  |> Mockly.Testcontainers.Container.with_registry_token("registry.example.com", System.fetch_env!("REGISTRY_TOKEN"))
+  |> Mockly.Testcontainers.Container.with_exposed_port(8080)
+```
 
 ### `Mockly.Testcontainers.Client`
 
@@ -124,9 +142,10 @@ down from full client parity:
 - A CI workflow of its own running this package's unit tests. (Its
   integration tests run in `ci.yml`'s `test-testcontainers` job, against an
   image built from the checkout, with the other testcontainers modules'.)
-- `mkdocs` / `docs/` entries and a "driver" (non-Docker) Elixir package —
-  see the issue for the open question of whether a standalone driver is
-  wanted in addition to this testcontainers module.
+- A "driver" (non-Docker) Elixir package — see the issue for the open
+  question of whether a standalone driver is wanted in addition to this
+  testcontainers module. (The docs site has a page for this module:
+  `docs/clients/elixir.md`.)
 - Wiring the version into release-please.
 
 See [dever-labs/mockly#371](https://github.com/dever-labs/mockly/issues/371)

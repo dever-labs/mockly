@@ -1,4 +1,8 @@
+import { existsSync } from 'fs'
+import { resolve } from 'path'
+import { inspect } from 'util'
 import { GenericContainer, Wait } from 'testcontainers'
+import { registryTokenEnv } from './registryToken.js'
 import type { StartedTestContainer } from 'testcontainers'
 import type {
   ActiveScenariosResponse,
@@ -16,6 +20,8 @@ export const DEFAULT_IMAGE = 'ghcr.io/dever-labs/mockly:latest'
 export const HTTP_PORT = 8090
 export const API_PORT = 9091
 export const CONTAINER_CONFIG_PATH = '/config/mockly.yaml'
+export const CONTAINER_LOCK_PATH = '/config/mockly.lock'
+export const CONTAINER_CACHE_DIR = '/cache'
 
 const DEFAULT_CONFIG = `mockly:
   api:
@@ -46,12 +52,39 @@ export class MocklyContainerBuilder {
     return this
   }
 
-  async start(): Promise<StartedMocklyContainer> {
-    const configYaml = this.inlineConfig ?? buildConfigYaml(this.options)
-    const cmd = ['start', '-c', CONTAINER_CONFIG_PATH]
+  /** What console.log()/util.inspect() show: the registry tokens are redacted. */
+  [inspect.custom](depth: number, options: object, inspectFn: typeof inspect = inspect): string {
+    const tokens = this.options.registryTokens
+    const redacted = tokens
+      ? Object.fromEntries(Object.keys(tokens).map((host) => [host, '[REDACTED]']))
+      : undefined
+    const shown = {
+      image: this.image,
+      inlineConfig: this.inlineConfig,
+      options: { ...this.options, ...(redacted ? { registryTokens: redacted } : {}) },
+    }
+    return `MocklyContainerBuilder ${inspectFn(shown, { ...options, depth })}`
+  }
 
-    const container = await new GenericContainer(this.image)
-      .withExposedPorts(HTTP_PORT, API_PORT)
+  async start(): Promise<StartedMocklyContainer> {
+    const opts = this.options
+    if (opts.offline && opts.denyYanked) {
+      throw new Error(
+        "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry",
+      )
+    }
+    if (opts.lockFile && !existsSync(opts.lockFile)) {
+      throw new Error(`lockFile ${opts.lockFile} does not exist`)
+    }
+    const tokens = registryTokenEnv(opts.registryTokens)
+    const configYaml = withPacks(this.inlineConfig ?? buildConfigYaml(opts), opts.packs ?? [])
+    const cmd = ['start', '-c', CONTAINER_CONFIG_PATH]
+    if (opts.frozenLockfile) cmd.push('--frozen-lockfile')
+    if (opts.offline) cmd.push('--offline')
+    if (opts.denyYanked) cmd.push('--deny-yanked')
+
+    let container = new GenericContainer(this.image)
+      .withExposedPorts(HTTP_PORT, API_PORT, ...(opts.exposedPorts ?? []))
       .withCommand(cmd)
       .withCopyContentToContainer([
         {
@@ -60,13 +93,41 @@ export class MocklyContainerBuilder {
           mode: 0o644,
         },
       ])
+    if (opts.lockFile) {
+      container = container.withCopyFilesToContainer([{ source: opts.lockFile, target: CONTAINER_LOCK_PATH, mode: 0o644 }])
+    }
+    const env: Record<string, string> = { ...tokens }
+    if (opts.cacheDir) {
+      env.MOCKLY_CACHE_DIR = CONTAINER_CACHE_DIR
+      // Absolute, or Docker would take a relative path for a named volume.
+      container = container.withBindMounts([{ source: resolve(opts.cacheDir), target: CONTAINER_CACHE_DIR, mode: 'rw' }])
+    }
+    if (Object.keys(env).length > 0) container = container.withEnvironment(env)
+
+    const started = await container
       .withWaitStrategy(
         Wait.forHttp('/api/protocols', API_PORT).withStartupTimeout(60_000)
       )
       .start()
 
-    return new StartedMocklyContainer(container)
+    return new StartedMocklyContainer(started)
   }
+}
+
+/**
+ * Appends a top-level packs: block for refs to a config. Throws when the config
+ * has a top-level packs: key already: YAML forbids the duplicate key, and
+ * mockly would see only one of the two lists.
+ */
+function withPacks(configYaml: string, refs: string[]): string {
+  if (refs.length === 0) return configYaml
+  if (/^packs[ \t]*:/m.test(configYaml)) {
+    throw new Error(
+      'the inline config already has a top-level packs: block; list every pack there or in options.packs, not both',
+    )
+  }
+  const sep = configYaml === '' || configYaml.endsWith('\n') ? '' : '\n'
+  return configYaml + sep + 'packs:\n' + refs.map((ref) => `  - ref: ${yamlString(ref)}\n`).join('')
 }
 
 export class StartedMocklyContainer {
@@ -78,6 +139,16 @@ export class StartedMocklyContainer {
 
   getApiBase(): string {
     return `http://${this.container.getHost()}:${this.container.getMappedPort(API_PORT)}`
+  }
+
+  /** The host port a container port (one of `exposedPorts`) is mapped to. */
+  getMappedPort(port: number): number {
+    return this.container.getMappedPort(port)
+  }
+
+  /** The host the container's mapped ports are reachable on. */
+  getHost(): string {
+    return this.container.getHost()
   }
 
   async stop(): Promise<void> {

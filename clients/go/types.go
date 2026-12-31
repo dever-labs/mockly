@@ -1,5 +1,7 @@
 package mocklydriver
 
+import "time"
+
 // CallEntry is a single HTTP request recorded by Mockly.
 type CallEntry struct {
 	ID         string            `json:"id"`
@@ -90,7 +92,43 @@ type FaultConfig struct {
 // Options controls MocklyServer startup.
 type Options struct {
 	Scenarios []Scenario
+
+	// Packs are mock pack references ("[host/]namespace/name[:tag]", the
+	// ref of a mockly.yaml packs: entry) merged into the server at startup.
+	Packs []string
+	// LockFile is the path of the project's mockly.lock. It is copied next
+	// to the generated config before start, so the versions it pins are
+	// used. Create fails when the file does not exist, unless UpdateLock is
+	// set (the write-back then creates it).
+	LockFile string
+	// UpdateLock writes the mockly.lock the server ended up with back to
+	// LockFile (only if it changed), which it needs. Off by default, so a
+	// test run never rewrites a committed lock behind your back.
+	UpdateLock bool
+	// FrozenLockfile passes --frozen-lockfile: fail unless LockFile pins
+	// exactly the declared packs, and verify every pack against it.
+	FrozenLockfile bool
+	// Offline passes --offline: packs come from the lock and the local
+	// cache only, the network is never used.
+	Offline bool
+	// DenyYanked passes --deny-yanked: fail instead of warning when a pack
+	// version in use was yanked. It needs the network, so Create fails when
+	// it is combined with Offline.
+	DenyYanked bool
+	// RegistryTokens maps a registry host ("host[:port]") to a bearer token.
+	// Each is set as MOCKLY_REGISTRY_TOKEN_<HOST> (see RegistryTokenEnvVar)
+	// in the environment of the mockly process only. Printing Options with
+	// fmt, encoding/json or log/slog shows the hosts but not the tokens.
+	RegistryTokens RegistryTokens
+	// StartupTimeout bounds each start attempt's wait for the management
+	// API to answer; zero (the zero value) means DefaultStartupTimeout, and
+	// a negative value makes Create fail.
+	StartupTimeout time.Duration
 }
+
+// DefaultStartupTimeout is how long a start attempt waits for the
+// management API when Options.StartupTimeout is zero.
+const DefaultStartupTimeout = 15 * time.Second
 
 // InstallOptions controls binary download behaviour.
 type InstallOptions struct {

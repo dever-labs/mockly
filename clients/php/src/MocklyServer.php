@@ -20,6 +20,9 @@ use RuntimeException;
 /** A running Mockly process with helpers for managing HTTP mocks. */
 final class MocklyServer
 {
+    /** How long start() waits for the API to answer by default. */
+    public const DEFAULT_STARTUP_TIMEOUT_MS = 10000;
+
     public readonly int $httpPort;
     public readonly int $apiPort;
     public readonly string $httpBase;
@@ -28,6 +31,8 @@ final class MocklyServer
     /** @var resource */
     private $process;
     private readonly string $configPath;
+    /** The temporary directory start() wrote the config to, removed on stop(). */
+    private ?string $configDir = null;
 
     /** @param resource $process */
     private function __construct($process, int $httpPort, int $apiPort, string $configPath)
@@ -43,11 +48,37 @@ final class MocklyServer
     /**
      * Starts Mockly using an already-installed binary.
      *
+     * $packs are mock pack references (the `ref` of a `packs:` entry) written to the
+     * generated config. $lockFile is the project's mockly.lock: copied next to that config
+     * before start when it exists, and written back afterwards — only if it changed — when
+     * $updateLock is true. $frozenLockfile, $offline and $denyYanked pass --frozen-lockfile /
+     * --offline / --deny-yanked.
+     * $denyYanked can't be combined with $offline (it reads each pack's yank state from the
+     * registry). $registryTokens maps a registry host to a token, set as MOCKLY_REGISTRY_TOKEN_<HOST>
+     * in the mockly process's environment only. $startupTimeoutMs bounds the wait for the API to
+     * answer and must be positive.
+     *
+     * A $lockFile that does not exist is an error unless $updateLock is set (the lock is then
+     * created by the write-back), and $updateLock needs a $lockFile.
+     *
      * @param list<Scenario>|null $scenarios
+     * @param list<string>|null $packs
+     * @param array<string, string> $registryTokens
      * @throws RuntimeException if the binary cannot be found
      */
-    public static function create(?array $scenarios = null): self
-    {
+    public static function create(
+        ?array $scenarios = null,
+        ?array $packs = null,
+        ?string $lockFile = null,
+        bool $updateLock = false,
+        bool $frozenLockfile = false,
+        bool $offline = false,
+        #[\SensitiveParameter] array $registryTokens = [],
+        bool $denyYanked = false,
+        int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
+    ): self {
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         $binary = Installer::getBinaryPath();
         if ($binary === null) {
             throw new RuntimeException(
@@ -55,30 +86,78 @@ final class MocklyServer
             );
         }
 
-        return self::start($binary, $scenarios);
+        return self::start($binary, $scenarios, packs: $packs ?? [], lockFile: $lockFile, updateLock: $updateLock,
+            frozenLockfile: $frozenLockfile, offline: $offline, registryTokens: $registryTokens, denyYanked: $denyYanked,
+            startupTimeoutMs: $startupTimeoutMs);
     }
 
     /**
      * Installs the binary if necessary, then starts Mockly. Recommended for most cases.
      *
+     * The pack arguments are those of create().
+     *
      * @param list<Scenario>|null $scenarios
+     * @param list<string>|null $packs
+     * @param array<string, string> $registryTokens
      */
-    public static function ensure(?array $scenarios = null, ?string $version = null, ?string $baseUrl = null, ?string $binDir = null): self
-    {
+    public static function ensure(
+        ?array $scenarios = null,
+        ?string $version = null,
+        ?string $baseUrl = null,
+        ?string $binDir = null,
+        ?array $packs = null,
+        ?string $lockFile = null,
+        bool $updateLock = false,
+        bool $frozenLockfile = false,
+        bool $offline = false,
+        #[\SensitiveParameter] array $registryTokens = [],
+        bool $denyYanked = false,
+        int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
+    ): self {
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        RegistryTokens::toEnv($registryTokens); // fail fast on an invalid host
         Installer::install(version: $version, baseUrl: $baseUrl, binDir: $binDir);
 
-        return self::create($scenarios);
+        return self::create($scenarios, $packs, $lockFile, $updateLock, $frozenLockfile, $offline, $registryTokens,
+            $denyYanked, $startupTimeoutMs);
     }
 
-    /** @param list<Scenario>|null $scenarios */
-    private static function start(string $binary, ?array $scenarios, int $attempts = 3): self
-    {
+    /**
+     * Starts $binary (tests use a fake mockly). The other arguments are those of create().
+     *
+     * @internal Use create() or ensure().
+     * @param list<Scenario>|null $scenarios
+     * @param list<string> $packs
+     * @param array<string, string> $registryTokens registry host to token
+     */
+    public static function start(
+        string $binary,
+        ?array $scenarios,
+        int $attempts = 3,
+        array $packs = [],
+        ?string $lockFile = null,
+        bool $updateLock = false,
+        bool $frozenLockfile = false,
+        bool $offline = false,
+        #[\SensitiveParameter] array $registryTokens = [],
+        bool $denyYanked = false,
+        int $startupTimeoutMs = self::DEFAULT_STARTUP_TIMEOUT_MS,
+    ): self {
+        self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs);
+        $tokens = RegistryTokens::toEnv($registryTokens);
         $lastError = null;
+        $env = $tokens === [] ? null : array_merge(getenv(), $tokens);
 
         for ($i = 0; $i < $attempts; $i++) {
             $httpPort = self::getFreePort();
             $apiPort = self::getFreePort();
-            $configPath = ConfigWriter::writeToTempFile($httpPort, $apiPort, $scenarios);
+            $configPath = ConfigWriter::writeToTempDir($httpPort, $apiPort, $scenarios, $packs);
+            $configDir = dirname($configPath);
+            $lockPath = $configDir . DIRECTORY_SEPARATOR . 'mockly.lock';
+            if ($lockFile !== null && is_file($lockFile) && !@copy($lockFile, $lockPath)) {
+                ConfigWriter::removeDir($configDir);
+                throw new RuntimeException("Failed to copy {$lockFile}");
+            }
 
             $descriptors = [
                 0 => ['pipe', 'r'],
@@ -86,27 +165,30 @@ final class MocklyServer
                 2 => ['pipe', 'w'],
             ];
 
-            $process = proc_open(
-                [$binary, 'start', '--config', $configPath, '--api-port', (string) $apiPort],
-                $descriptors,
-                $pipes,
-            );
+            $command = [$binary, 'start', '--config', $configPath, '--api-port', (string) $apiPort];
+            if ($frozenLockfile) {
+                $command[] = '--frozen-lockfile';
+            }
+            if ($offline) {
+                $command[] = '--offline';
+            }
+            if ($denyYanked) {
+                $command[] = '--deny-yanked';
+            }
+            $process = proc_open($command, $descriptors, $pipes, null, $env);
 
             if (!is_resource($process)) {
-                @unlink($configPath);
+                ConfigWriter::removeDir($configDir);
                 throw new RuntimeException("Failed to start mockly binary at {$binary}");
             }
             fclose($pipes[0]);
             stream_set_blocking($pipes[2], false);
 
             $server = new self($process, $httpPort, $apiPort, $configPath);
+            $server->configDir = $configDir;
 
             try {
-                $server->waitReady();
-                fclose($pipes[1]);
-                fclose($pipes[2]);
-
-                return $server;
+                $server->waitReady($startupTimeoutMs);
             } catch (RuntimeException $exc) {
                 $status = proc_get_status($process);
                 $stderr = stream_get_contents($pipes[2]) ?: '';
@@ -116,18 +198,63 @@ final class MocklyServer
                 if (!$status['running'] && ConfigWriter::isPortConflict($stderr)) {
                     $lastError = $exc;
                     proc_close($process);
-                    @unlink($configPath);
+                    ConfigWriter::removeDir($configDir);
                     continue;
                 }
 
                 proc_terminate($process);
                 proc_close($process);
-                @unlink($configPath);
+                ConfigWriter::removeDir($configDir);
+                if (!$status['running']) {
+                    throw new RuntimeException(
+                        "mockly exited before it was ready:\n" . trim($stderr),
+                        previous: $exc,
+                    );
+                }
                 throw $exc;
             }
+
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            // Outside the startup try: a failed write-back is its own error, and stop()
+            // has already closed the process the startup handler would inspect.
+            if ($updateLock && $lockFile !== null) {
+                try {
+                    ConfigWriter::copyBackLock($lockPath, $lockFile);
+                } catch (RuntimeException $e) {
+                    $server->stop();
+                    throw $e;
+                }
+            }
+
+            return $server;
         }
 
         throw new RuntimeException("Failed to start mockly after {$attempts} attempts", previous: $lastError);
+    }
+
+    /** @throws \InvalidArgumentException for options mockly refuses together, or that can't work */
+    private static function checkPackOptions(
+        bool $offline,
+        bool $denyYanked,
+        ?string $lockFile,
+        bool $updateLock,
+        int $startupTimeoutMs,
+    ): void {
+        if ($offline && $denyYanked) {
+            throw new \InvalidArgumentException(
+                "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry"
+            );
+        }
+        if ($startupTimeoutMs <= 0) {
+            throw new \InvalidArgumentException("startupTimeoutMs must be positive, got {$startupTimeoutMs}");
+        }
+        if ($updateLock && $lockFile === null) {
+            throw new \InvalidArgumentException('updateLock needs a lockFile to write the lock back to');
+        }
+        if ($lockFile !== null && !$updateLock && !file_exists($lockFile)) {
+            throw new \InvalidArgumentException("lockFile {$lockFile} does not exist");
+        }
     }
 
     private static function getFreePort(): int
@@ -142,10 +269,13 @@ final class MocklyServer
         return (int) substr($name, strrpos($name, ':') + 1);
     }
 
-    private function waitReady(int $maxMs = 10000): void
+    private function waitReady(int $maxMs): void
     {
         $deadline = microtime(true) + $maxMs / 1000;
         while (microtime(true) < $deadline) {
+            if (is_resource($this->process) && !proc_get_status($this->process)['running']) {
+                throw new RuntimeException('mockly exited before it was ready');
+            }
             $ch = curl_init("{$this->apiBase}/api/protocols");
             curl_setopt_array($ch, [
                 CURLOPT_RETURNTRANSFER => true,
@@ -164,7 +294,7 @@ final class MocklyServer
         throw new RuntimeException("Mockly did not become ready within {$maxMs}ms (api={$this->apiBase})");
     }
 
-    /** Kills the Mockly process and cleans up the config file. */
+    /** Kills the Mockly process and cleans up the config directory. */
     public function stop(): void
     {
         if (is_resource($this->process)) {
@@ -176,7 +306,11 @@ final class MocklyServer
                 proc_close($this->process);
             }
         }
-        @unlink($this->configPath);
+        if ($this->configDir !== null) {
+            ConfigWriter::removeDir($this->configDir);
+        } else {
+            @unlink($this->configPath);
+        }
     }
 
     public function addMock(Mock $mock): void

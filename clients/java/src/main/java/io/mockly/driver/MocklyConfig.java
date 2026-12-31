@@ -1,8 +1,11 @@
 package io.mockly.driver;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import io.mockly.driver.model.Scenario;
 
@@ -18,6 +21,13 @@ public class MocklyConfig {
     private final int startupTimeoutMs;
     private final List<String> extraArgs;
     private final List<Scenario> scenarios;
+    private final List<String> packs;
+    private final Path lockFile;
+    private final boolean updateLock;
+    private final boolean frozenLockfile;
+    private final boolean offline;
+    private final boolean denyYanked;
+    private final Map<String, String> registryTokens;
 
     private MocklyConfig(Builder builder) {
         this.binaryPath = builder.binaryPath;
@@ -28,6 +38,13 @@ public class MocklyConfig {
         this.startupTimeoutMs = builder.startupTimeoutMs;
         this.extraArgs = builder.extraArgs;
         this.scenarios = Collections.unmodifiableList(new ArrayList<>(builder.scenarios));
+        this.packs = Collections.unmodifiableList(new ArrayList<>(builder.packs));
+        this.lockFile = builder.lockFile;
+        this.updateLock = builder.updateLock;
+        this.frozenLockfile = builder.frozenLockfile;
+        this.offline = builder.offline;
+        this.denyYanked = builder.denyYanked;
+        this.registryTokens = Collections.unmodifiableMap(new LinkedHashMap<>(builder.registryTokens));
     }
 
     /**
@@ -78,6 +95,50 @@ public class MocklyConfig {
      */
     public List<Scenario> getScenarios() { return scenarios; }
 
+    /**
+     * Mock pack references ({@code [host/]namespace/name[:tag]}, the {@code ref} of a
+     * {@code packs:} entry) written to the generated config.
+     * @return pack references
+     */
+    public List<String> getPacks() { return packs; }
+
+    /**
+     * The project's {@code mockly.lock}, copied next to the generated config before start.
+     * @return lock file path, or {@code null}
+     */
+    public Path getLockFile() { return lockFile; }
+
+    /**
+     * Whether a changed lock is written back to {@link #getLockFile()} after start.
+     * @return true to write the lock back
+     */
+    public boolean isUpdateLock() { return updateLock; }
+
+    /**
+     * Whether {@code --frozen-lockfile} is passed.
+     * @return true for {@code --frozen-lockfile}
+     */
+    public boolean isFrozenLockfile() { return frozenLockfile; }
+
+    /**
+     * Whether {@code --offline} is passed.
+     * @return true for {@code --offline}
+     */
+    public boolean isOffline() { return offline; }
+
+    /**
+     * Whether {@code --deny-yanked} is passed.
+     * @return true for {@code --deny-yanked}
+     */
+    public boolean isDenyYanked() { return denyYanked; }
+
+    /**
+     * Registry host to bearer token, set as {@code MOCKLY_REGISTRY_TOKEN_<HOST>} on the
+     * mockly process only.
+     * @return registry tokens by host
+     */
+    public Map<String, String> getRegistryTokens() { return registryTokens; }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -91,6 +152,13 @@ public class MocklyConfig {
         private int startupTimeoutMs = 10_000;
         private final List<String> extraArgs = new ArrayList<>();
         private final List<Scenario> scenarios = new ArrayList<>();
+        private final List<String> packs = new ArrayList<>();
+        private Path lockFile;
+        private boolean updateLock;
+        private boolean frozenLockfile;
+        private boolean offline;
+        private boolean denyYanked;
+        private final Map<String, String> registryTokens = new LinkedHashMap<>();
 
         public Builder binaryPath(String binaryPath) {
             this.binaryPath = binaryPath;
@@ -127,6 +195,12 @@ public class MocklyConfig {
             return this;
         }
 
+        /**
+         * How long to wait for the server to be ready, in milliseconds (default 10000). It must
+         * be positive: {@link #build()} fails otherwise.
+         * @param startupTimeoutMs startup timeout in milliseconds
+         * @return this builder
+         */
         public Builder startupTimeoutMs(int startupTimeoutMs) {
             this.startupTimeoutMs = startupTimeoutMs;
             return this;
@@ -147,7 +221,116 @@ public class MocklyConfig {
             return this;
         }
 
+        /**
+         * Adds a mock pack: a reference as in a {@code packs:} entry's {@code ref}. A pack's
+         * mocks are served on the ports the pack declares.
+         * @param ref pack reference, e.g. {@code registry.example.com/acme/payments:^1.0.0}
+         * @return this builder
+         */
+        public Builder pack(String ref) {
+            packs.add(ref);
+            return this;
+        }
+
+        public Builder packs(List<String> refs) {
+            packs.addAll(refs);
+            return this;
+        }
+
+        /**
+         * The project's {@code mockly.lock}: copied next to the generated config before
+         * start, so the versions it pins are used. Starting fails when it does not exist,
+         * unless {@link #updateLock(boolean)} is set (the write-back then creates it).
+         * @param lockFile lock file path
+         * @return this builder
+         */
+        public Builder lockFile(Path lockFile) {
+            this.lockFile = lockFile;
+            return this;
+        }
+
+        public Builder lockFile(String lockFile) {
+            return lockFile(lockFile == null ? null : Path.of(lockFile));
+        }
+
+        /**
+         * Write the lock Mockly ended up with back to the lock file (only when it changed),
+         * which {@link #build()} requires. Off by default, so tests never rewrite a committed lock on their own.
+         * @param updateLock true to write the lock back
+         * @return this builder
+         */
+        public Builder updateLock(boolean updateLock) {
+            this.updateLock = updateLock;
+            return this;
+        }
+
+        /**
+         * Pass {@code --frozen-lockfile}: fail unless the lock pins exactly the declared packs.
+         * @param frozenLockfile true for {@code --frozen-lockfile}
+         * @return this builder
+         */
+        public Builder frozenLockfile(boolean frozenLockfile) {
+            this.frozenLockfile = frozenLockfile;
+            return this;
+        }
+
+        /**
+         * Pass {@code --offline}: packs come from the lock and the local cache only.
+         * @param offline true for {@code --offline}
+         * @return this builder
+         */
+        public Builder offline(boolean offline) {
+            this.offline = offline;
+            return this;
+        }
+
+        /**
+         * Pass {@code --deny-yanked}: fail instead of warning when a pack version in use was
+         * yanked. It needs the network, so {@link #build()} fails when it is combined with
+         * {@link #offline(boolean)}.
+         * @param denyYanked true for {@code --deny-yanked}
+         * @return this builder
+         */
+        public Builder denyYanked(boolean denyYanked) {
+            this.denyYanked = denyYanked;
+            return this;
+        }
+
+        /**
+         * A bearer token for a registry, set as {@code MOCKLY_REGISTRY_TOKEN_<HOST>} (see
+         * {@link RegistryTokens#envVarName(String)}) on the mockly process only.
+         * @param host registry {@code host[:port]}
+         * @param token bearer token
+         * @return this builder
+         */
+        public Builder registryToken(String host, String token) {
+            registryTokens.put(host, token);
+            return this;
+        }
+
+        public Builder registryTokens(Map<String, String> tokens) {
+            registryTokens.putAll(tokens);
+            return this;
+        }
+
+        /**
+         * Builds the config.
+         * @return the config
+         * @throws IllegalStateException for {@code offline} with {@code denyYanked}, which mockly
+         *     refuses, a non-positive {@code startupTimeoutMs}, or {@code updateLock} without a
+         *     {@code lockFile}
+         */
         public MocklyConfig build() {
+            if (offline && denyYanked) {
+                throw new IllegalStateException("denyYanked can't be combined with offline: "
+                        + "--deny-yanked reads each pack's yank state from the registry");
+            }
+            if (startupTimeoutMs <= 0) {
+                throw new IllegalStateException("startupTimeoutMs must be positive, got " + startupTimeoutMs);
+            }
+            if (updateLock && lockFile == null) {
+                throw new IllegalStateException("updateLock needs a lockFile to write the lock back to");
+            }
             return new MocklyConfig(this);
         }
     }

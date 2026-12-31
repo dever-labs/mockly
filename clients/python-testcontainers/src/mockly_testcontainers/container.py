@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import time
 import urllib.error
@@ -9,6 +10,7 @@ from typing import Any
 
 from testcontainers.core.container import DockerContainer
 
+from ._registry_token import registry_token_env
 from ._types import (
     ActiveScenariosResponse,
     CallEntry,
@@ -27,6 +29,8 @@ DEFAULT_IMAGE = "ghcr.io/dever-labs/mockly:latest"
 HTTP_PORT = 8090
 API_PORT = 9091
 CONTAINER_CONFIG_PATH = "/config/mockly.yaml"
+CONTAINER_LOCK_PATH = "/config/mockly.lock"
+CONTAINER_CACHE_DIR = "/cache"
 DEFAULT_CONFIG = """mockly:
   api:
     port: 9091
@@ -37,11 +41,21 @@ protocols:
 """
 
 
+def _check_pack_flags(opts: MocklyServerOptions) -> None:
+    if opts.offline and opts.deny_yanked:
+        raise ValueError(
+            "deny_yanked can't be combined with offline: "
+            "--deny-yanked reads each pack's yank state from the registry"
+        )
+
+
 class MocklyContainer(DockerContainer):
     def __init__(self, image: str = DEFAULT_IMAGE) -> None:
         super().__init__(image)
         self._config_yaml = DEFAULT_CONFIG
         self._config_host_path: str | None = None
+        self._options = MocklyServerOptions()
+        self._lock_copied = False
         self.with_exposed_ports(HTTP_PORT, API_PORT)
 
     def with_inline_config(self, yaml: str) -> "MocklyContainer":
@@ -49,11 +63,47 @@ class MocklyContainer(DockerContainer):
         return self
 
     def with_options(self, options: MocklyServerOptions) -> "MocklyContainer":
+        """Generated config with ``options.scenarios``, plus the pack options.
+
+        A later ``with_inline_config`` replaces the generated config but
+        keeps the pack options (packs are appended to the inline config).
+        """
+        registry_token_env(options.registry_tokens)  # fail fast on an invalid host
+        _check_pack_flags(options)
         self._config_yaml = _render_config(HTTP_PORT, API_PORT, options.scenarios)
+        self._options = options
         return self
 
     def _configure(self) -> None:
         self._cleanup_config_file()
+        opts = self._options
+        _check_pack_flags(opts)
+        if opts.lock_file and not os.path.isfile(opts.lock_file):
+            raise ValueError(f"lock_file {opts.lock_file} does not exist")
+        command = f"start -c {CONTAINER_CONFIG_PATH}"
+        if opts.frozen_lockfile:
+            command += " --frozen-lockfile"
+        if opts.offline:
+            command += " --offline"
+        if opts.deny_yanked:
+            command += " --deny-yanked"
+        for name, token in registry_token_env(opts.registry_tokens).items():
+            self.with_env(name, token)
+        if opts.cache_dir:
+            self.with_env("MOCKLY_CACHE_DIR", CONTAINER_CACHE_DIR)
+            self.with_volume_mapping(os.path.abspath(opts.cache_dir), CONTAINER_CACHE_DIR, "rw")
+        if opts.exposed_ports:
+            self.with_exposed_ports(*opts.exposed_ports)
+        if opts.lock_file and not self._lock_copied:
+            # Copied rather than bind-mounted where testcontainers can: mockly
+            # rewrites a stale lock by renaming a new file over it, which a
+            # bind-mounted file does not allow.
+            if hasattr(self, "with_copy_into_container"):
+                with open(opts.lock_file, "rb") as f:
+                    self.with_copy_into_container(f.read(), CONTAINER_LOCK_PATH, 0o644)
+            else:  # testcontainers < 4.10
+                self.with_volume_mapping(os.path.abspath(opts.lock_file), CONTAINER_LOCK_PATH, "ro")
+            self._lock_copied = True
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -62,14 +112,14 @@ class MocklyContainer(DockerContainer):
             dir=os.getcwd(),
             delete=False,
         ) as config_file:
-            config_file.write(self._config_yaml)
+            config_file.write(_with_packs(self._config_yaml, opts.packs))
             self._config_host_path = config_file.name
         # The mockly image runs as a non-root user, so the bind-mounted
         # config file must be world-readable (tempfile defaults to 0600,
         # owner-only). Match the Go/Node clients, which copy the config
         # into the container with explicit mode 0o644.
         os.chmod(self._config_host_path, 0o644)
-        self.with_command(f"start -c {CONTAINER_CONFIG_PATH}")
+        self.with_command(command)
         self.with_volume_mapping(self._config_host_path, CONTAINER_CONFIG_PATH, "ro")
 
     def _cleanup_config_file(self) -> None:
@@ -285,6 +335,23 @@ class MocklyContainer(DockerContainer):
             raise RuntimeError(
                 f"HTTP {exc.code} for {method} {path}: {exc.read().decode(errors='replace')}"
             ) from exc
+
+
+def _with_packs(config_yaml: str, packs: list[str]) -> str:
+    """Append a top-level packs: block for ``packs`` to a config.
+
+    Raises ValueError when the config has a top-level ``packs:`` key already:
+    YAML forbids the duplicate key, and mockly would see only one list.
+    """
+    if not packs:
+        return config_yaml
+    if re.search(r"^packs[ \t]*:", config_yaml, re.MULTILINE):
+        raise ValueError(
+            "the inline config already has a top-level packs: block; "
+            "list every pack there or in MocklyServerOptions.packs, not both"
+        )
+    sep = "" if config_yaml == "" or config_yaml.endswith("\n") else "\n"
+    return config_yaml + sep + "packs:\n" + "".join(f"  - ref: {_yaml_str(ref)}\n" for ref in packs)
 
 
 def _render_config(http_port: int, api_port: int, scenarios: list[Scenario] | None) -> str:

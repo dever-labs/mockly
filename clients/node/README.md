@@ -173,6 +173,21 @@ await server.activateScenario('payments-down', { pack })
 await server.setState({ balance: '0' }, { pack })
 ```
 
+#### Starting with packs
+
+`packs` (references as in a `packs:` entry's `ref`) are written to the generated config. `lockFile` is the project's `mockly.lock`, copied next to that config before start so its pins are used; `updateLock: true` writes a changed lock back (off by default). `frozenLockfile`, `offline` and `denyYanked` pass `--frozen-lockfile` / `--offline` / `--deny-yanked`, and `registryTokens` (host → token) sets `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only:
+
+```ts
+const server = await MocklyServer.create({
+  packs: ['registry.example.com/acme/payments:^1.0.0'],
+  lockFile: 'test/mockly.lock',
+  frozenLockfile: true,
+  registryTokens: { 'registry.example.com': process.env.REGISTRY_TOKEN! },
+})
+```
+
+A pack's mocks are served on the ports the pack declares.
+
 ### Fault injection
 
 ```ts

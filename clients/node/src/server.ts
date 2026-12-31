@@ -1,6 +1,6 @@
 import { spawn, ChildProcess } from 'child_process'
-import { writeFileSync, mkdirSync } from 'fs'
-import { join } from 'path'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import yaml from 'js-yaml'
 import type {
@@ -17,6 +17,7 @@ import type {
 import type { InstallOptions } from './install.js'
 import { install, getBinaryPath } from './install.js'
 import { getFreePorts, sleep } from './utils.js'
+import { registryTokenEnv } from './registryToken.js'
 
 /**
  * Controls a Mockly server process for use in integration tests.
@@ -60,6 +61,7 @@ export class MocklyServer {
    * variables — see {@link install} for details.
    */
   static async ensure(opts: MocklyServerOptions & InstallOptions = {}): Promise<MocklyServer> {
+    checkOptions(opts)
     if (!getBinaryPath(opts.binDir)) {
       await install(opts)
     }
@@ -77,6 +79,7 @@ export class MocklyServer {
    * with freshly allocated ports before giving up.
    */
   static async create(opts: MocklyServerOptions = {}): Promise<MocklyServer> {
+    checkOptions(opts)
     const MAX_ATTEMPTS = 3
     let lastError: Error | undefined
 
@@ -84,7 +87,7 @@ export class MocklyServer {
       const [httpPort, apiPort] = await getFreePorts(2)
       const server = new MocklyServer(httpPort, apiPort)
       try {
-        await server._start(opts.scenarios ?? [])
+        await server._start(opts)
         return server
       } catch (err) {
         await server.stop()
@@ -102,9 +105,13 @@ export class MocklyServer {
 
   /** Kills the Mockly process and waits for it to exit. */
   async stop(): Promise<void> {
-    if (this.proc) {
-      this.proc.kill()
-      await new Promise<void>((r) => this.proc!.once('exit', r))
+    const proc = this.proc
+    if (proc) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        const exited = new Promise<void>((r) => proc.once('exit', () => r()))
+        proc.kill()
+        await exited
+      }
       this.proc = null
     }
   }
@@ -324,7 +331,7 @@ export class MocklyServer {
 
   // ── Private ─────────────────────────────────────────────────────────────────
 
-  private async _start(scenarios: Scenario[]): Promise<void> {
+  private async _start(opts: MocklyServerOptions): Promise<void> {
     const bin = getBinaryPath()
     if (!bin) {
       throw new Error(
@@ -334,28 +341,48 @@ export class MocklyServer {
       )
     }
 
-    const cfgPath = this._writeConfig(scenarios)
-    let stderrOutput = ''
-
-    this.proc = spawn(bin, ['start', '--config', cfgPath, `--api-port=${this.apiPort}`], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    this.proc.stderr?.on('data', (chunk: Buffer) => { stderrOutput += chunk.toString() })
-    this.proc.on('error', (err) => { throw new Error(`mockly spawn error: ${err.message}`) })
-
+    // A directory of its own: `mockly start` reads and writes mockly.lock
+    // next to the config. It is only read at startup, so it goes once
+    // Mockly is ready (or failed to start).
+    const dir = mkdtempSync(join(tmpdir(), 'mockly-node-'))
     try {
-      await this._waitReady()
-    } catch (err) {
-      const detail = stderrOutput.trim() ? `
+      const cfgPath = this._writeConfig(opts.scenarios ?? [], opts.packs ?? [], dir)
+      const lockPath = join(dir, 'mockly.lock')
+      if (opts.lockFile && existsSync(opts.lockFile)) copyFileSync(opts.lockFile, lockPath)
+
+      const args = ['start', '--config', cfgPath, `--api-port=${this.apiPort}`]
+      if (opts.frozenLockfile) args.push('--frozen-lockfile')
+      if (opts.offline) args.push('--offline')
+      if (opts.denyYanked) args.push('--deny-yanked')
+      const tokens = registryTokenEnv(opts.registryTokens)
+
+      let stderrOutput = ''
+      const proc = spawn(bin, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(Object.keys(tokens).length > 0 ? { env: { ...process.env, ...tokens } } : {}),
+      })
+      this.proc = proc
+      let exited = false
+      proc.once('exit', () => { exited = true })
+      proc.stderr?.on('data', (chunk: Buffer) => { stderrOutput += chunk.toString() })
+      proc.on('error', (err) => { stderrOutput += `mockly spawn error: ${err.message}\n`; exited = true })
+
+      try {
+        await this._waitReady(opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS, () => exited)
+      } catch (err) {
+        const detail = stderrOutput.trim() ? `
 Mockly output:
 ${stderrOutput.trim()}` : ''
-      throw new Error(`${(err as Error).message}${detail}`)
+        throw new Error(`${(err as Error).message}${detail}`)
+      }
+
+      if (opts.updateLock && opts.lockFile) copyBackLock(lockPath, opts.lockFile)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   }
 
-  private _writeConfig(scenarios: Scenario[]): string {
-    const dir = join(tmpdir(), `mockly-node-${Date.now()}`)
-    mkdirSync(dir, { recursive: true })
+  private _writeConfig(scenarios: Scenario[], packs: string[] = [], dir: string = mkdtempSync(join(tmpdir(), 'mockly-node-'))): string {
     const cfgPath = join(dir, 'mockly.yaml')
 
     const config: Record<string, unknown> = {
@@ -380,13 +407,16 @@ ${stderrOutput.trim()}` : ''
       }))
     }
 
+    if (packs.length > 0) config.packs = packs.map((ref) => ({ ref }))
+
     writeFileSync(cfgPath, yaml.dump(config), 'utf-8')
     return cfgPath
   }
 
-  private async _waitReady(maxMs = 10_000): Promise<void> {
+  private async _waitReady(maxMs = DEFAULT_STARTUP_TIMEOUT_MS, hasExited: () => boolean = () => false): Promise<void> {
     const deadline = Date.now() + maxMs
     while (Date.now() < deadline) {
+      if (hasExited()) throw new Error('Mockly exited before it became ready')
       try {
         const res = await fetch(`${this.apiBase}/api/protocols`, {
           signal: AbortSignal.timeout(300),
@@ -439,6 +469,46 @@ ${stderrOutput.trim()}` : ''
     if (!res.ok) throw new Error(`PATCH ${path} failed: HTTP ${res.status}`)
     return res.json() as Promise<T>
   }
+}
+
+/**
+ * Writes the lock Mockly used back to the project's lock file when it
+ * differs, through a temporary file and a rename.
+ */
+function copyBackLock(src: string, dst: string): void {
+  if (!existsSync(src)) return // no packs: mockly never wrote one
+  const data = readFileSync(src)
+  if (existsSync(dst) && statSync(dst).isFile() && readFileSync(dst).equals(data)) return
+  const tmp = join(dirname(dst), `.mockly.lock-${process.pid}-${Date.now()}`)
+  try {
+    writeFileSync(tmp, data)
+    renameSync(tmp, dst)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
+}
+
+/** How long each start attempt waits for the management API by default. */
+const DEFAULT_STARTUP_TIMEOUT_MS = 10_000
+
+/** Rejects options mockly would refuse, before anything is installed or started. */
+function checkOptions(opts: MocklyServerOptions): void {
+  if (opts.offline && opts.denyYanked) {
+    throw new Error(
+      "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry",
+    )
+  }
+  if (opts.startupTimeoutMs !== undefined && !(opts.startupTimeoutMs > 0)) {
+    throw new Error(`startupTimeoutMs must be positive, got ${opts.startupTimeoutMs}`)
+  }
+  if (opts.updateLock && !opts.lockFile) {
+    throw new Error('updateLock needs a lockFile to write the lock back to')
+  }
+  if (opts.lockFile && !opts.updateLock && !existsSync(opts.lockFile)) {
+    throw new Error(`lockFile ${opts.lockFile} does not exist`)
+  }
+  registryTokenEnv(opts.registryTokens) // fail fast on an invalid host
 }
 
 function isPortConflict(errorMessage: string): boolean {

@@ -16,10 +16,13 @@ import io.mockly.driver.model.MockResponse;
 import io.mockly.driver.model.MockResponsePatch;
 import io.mockly.driver.model.Scenario;
 import io.mockly.driver.model.ScenarioPatch;
+import io.mockly.driver.RegistryTokens;
+import org.testcontainers.containers.BindMode;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.utility.MountableFile;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -29,10 +32,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class MocklyContainer extends GenericContainer<MocklyContainer> {
@@ -42,6 +50,10 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     public static final int API_PORT = 9091;
 
     private static final String DEFAULT_CONFIG_PATH = "/config/mockly.yaml";
+    /** Where {@link #withLockFile(Path)} puts the project's mockly.lock, next to the config. */
+    public static final String CONTAINER_LOCK_PATH = "/config/mockly.lock";
+    /** Where {@link #withCacheDir(Path)} mounts the pack cache. */
+    public static final String CONTAINER_CACHE_DIR = "/cache";
     private static final String DEFAULT_CONFIG = "mockly:\n"
             + "  api:\n"
             + "    port: " + API_PORT + "\n"
@@ -49,6 +61,8 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
             + "  http:\n"
             + "    enabled: true\n"
             + "    port: " + HTTP_PORT + "\n";
+    /** A top-level packs: key. */
+    private static final Pattern TOP_LEVEL_PACKS = Pattern.compile("^packs[ \t]*:", Pattern.MULTILINE);
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
             .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
@@ -59,6 +73,13 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
             .build();
 
     private String configuredYaml = DEFAULT_CONFIG;
+    private final List<String> packs = new ArrayList<>();
+    private Path lockFile;
+    private boolean frozenLockfile;
+    private boolean offline;
+    private boolean denyYanked;
+    /** For toString(): getDockerImageName() resolves the image through Docker. */
+    private final DockerImageName imageName;
 
     public MocklyContainer() {
         this(DEFAULT_IMAGE);
@@ -70,6 +91,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
 
     public MocklyContainer(DockerImageName imageName) {
         super(imageName);
+        this.imageName = imageName;
         withExposedPorts(HTTP_PORT, API_PORT);
         waitingFor(Wait.forHttp("/api/protocols")
                 .forPort(API_PORT)
@@ -81,6 +103,155 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     public MocklyContainer withInlineConfig(String yaml) {
         applyConfig(yaml);
         return this;
+    }
+
+    /**
+     * Declares mock packs (references as in a {@code packs:} entry's {@code ref}), appended
+     * to the config — the default one or {@link #withInlineConfig(String)}'s — as a top-level
+     * {@code packs:} block. Starting fails when the inline config has a {@code packs:} block of
+     * its own: list every pack in one place. A pack's mocks are served on the ports the pack
+     * declares: expose them with {@link #addExposedPort(Integer)}.
+     *
+     * @param refs pack references
+     * @return this container
+     */
+    public MocklyContainer withPacks(String... refs) {
+        packs.addAll(Arrays.asList(refs));
+        return this;
+    }
+
+    /**
+     * Copies the project's {@code mockly.lock} (a host path) to {@value #CONTAINER_LOCK_PATH}
+     * so the versions it pins are used. Starting fails when the file does not exist.
+     *
+     * @param hostPath lock file on the host
+     * @return this container
+     */
+    public MocklyContainer withLockFile(Path hostPath) {
+        this.lockFile = hostPath;
+        return this;
+    }
+
+    /** Passes {@code --frozen-lockfile} to {@code mockly start}. @return this container */
+    public MocklyContainer withFrozenLockfile() {
+        this.frozenLockfile = true;
+        return this;
+    }
+
+    /** Passes {@code --offline} to {@code mockly start}. @return this container */
+    public MocklyContainer withOffline() {
+        this.offline = true;
+        return this;
+    }
+
+    /**
+     * Passes {@code --deny-yanked} to {@code mockly start}. It needs the network, so starting
+     * fails when it is combined with {@link #withOffline()}.
+     * @return this container
+     */
+    public MocklyContainer withDenyYanked() {
+        this.denyYanked = true;
+        return this;
+    }
+
+    /**
+     * Sets a registry's bearer token as {@code MOCKLY_REGISTRY_TOKEN_<HOST>} in the
+     * container's environment (see {@link RegistryTokens#envVarName(String)}).
+     *
+     * @param host registry {@code host[:port]}
+     * @param token bearer token
+     * @return this container
+     * @throws IllegalArgumentException for an invalid host (the message names the host only)
+     */
+    public MocklyContainer withRegistryToken(String host, String token) {
+        return withEnv(RegistryTokens.envVarName(host), token);
+    }
+
+    /**
+     * Bind-mounts a host directory as the pack cache ({@code MOCKLY_CACHE_DIR}), so packs are
+     * not downloaded on every run. The container runs as UID 65532, which must be able to
+     * write to it for downloads and {@code --frozen-lockfile}.
+     *
+     * @param hostDir cache directory on the host
+     * @return this container
+     */
+    public MocklyContainer withCacheDir(Path hostDir) {
+        withEnv("MOCKLY_CACHE_DIR", CONTAINER_CACHE_DIR);
+        return withFileSystemBind(hostDir.toAbsolutePath().toString(), CONTAINER_CACHE_DIR, BindMode.READ_WRITE);
+    }
+
+    /**
+     * Starts the container, first failing fast (with the message, not wrapped in a container
+     * launch error) on options that can't work.
+     */
+    @Override
+    public void start() {
+        checkStartable();
+        super.start();
+    }
+
+    /**
+     * @throws IllegalStateException for options mockly refuses together, a lock file that does
+     *     not exist, or packs with an inline config that has a packs: block of its own
+     */
+    void checkStartable() {
+        getStartCommand();
+        getRenderedConfig();
+        if (lockFile != null && !Files.exists(lockFile)) {
+            throw new IllegalStateException("lockFile " + lockFile + " does not exist");
+        }
+    }
+
+    @Override
+    protected void configure() {
+        super.configure();
+        checkStartable();
+        withCopyToContainer(Transferable.of(getRenderedConfig().getBytes(StandardCharsets.UTF_8), 0644), DEFAULT_CONFIG_PATH);
+        if (lockFile != null) {
+            withCopyToContainer(MountableFile.forHostPath(lockFile, 0644), CONTAINER_LOCK_PATH);
+        }
+        withCommand(getStartCommand().toArray(new String[0]));
+    }
+
+    /** The config copied to the container: the configured YAML plus the packs: block. */
+    String getRenderedConfig() {
+        if (packs.isEmpty()) {
+            return configuredYaml;
+        }
+        if (TOP_LEVEL_PACKS.matcher(configuredYaml).find()) {
+            throw new IllegalStateException("the inline config already has a top-level packs: block; "
+                    + "list every pack there or with withPacks(), not both");
+        }
+        StringBuilder sb = new StringBuilder(configuredYaml);
+        if (!configuredYaml.isEmpty() && !configuredYaml.endsWith("\n")) {
+            sb.append('\n');
+        }
+        sb.append("packs:\n");
+        for (String ref : packs) {
+            sb.append("  - ref: '").append(ref.replace("'", "''")).append("'\n");
+        }
+        return sb.toString();
+    }
+
+    List<String> getStartCommand() {
+        if (offline && denyYanked) {
+            throw new IllegalStateException("withDenyYanked() can't be combined with withOffline(): "
+                    + "--deny-yanked reads each pack's yank state from the registry");
+        }
+        List<String> cmd = new ArrayList<>(List.of("start", "-c", DEFAULT_CONFIG_PATH));
+        if (frozenLockfile) cmd.add("--frozen-lockfile");
+        if (offline) cmd.add("--offline");
+        if (denyYanked) cmd.add("--deny-yanked");
+        return cmd;
+    }
+
+    /** Leaves out the environment's values, which hold the registry tokens. */
+    @Override
+    public String toString() {
+        return "MocklyContainer{image=" + imageName.asCanonicalNameString()
+                + ", packs=" + packs
+                + ", env=" + new java.util.TreeSet<>(getEnvMap().keySet())
+                + "}";
     }
 
     public String getHttpBase() {
@@ -308,9 +479,8 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     }
 
     private void applyConfig(String yaml) {
+        // Copied to the container, with the packs, by configure().
         this.configuredYaml = yaml;
-        withCopyToContainer(Transferable.of(yaml.getBytes(StandardCharsets.UTF_8), 0644), DEFAULT_CONFIG_PATH);
-        withCommand("start", "-c", DEFAULT_CONFIG_PATH);
     }
 
     private HttpResponse<String> get(String path) throws IOException, InterruptedException {

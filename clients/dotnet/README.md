@@ -109,6 +109,19 @@ await server.SetFaultAsync(new FaultConfig(Enabled: true, Delay: "200ms", ErrorR
 await server.ClearFaultAsync();
 ```
 
+## Mock packs
+
+`MocklyServerOptions` takes `Packs` (references as in a `packs:` entry's `ref`, written to the generated config), `LockFile` (the project's `mockly.lock`, copied next to that config before start so its pins are used), `UpdateLock` (write a changed lock back; off by default), `FrozenLockfile`, `Offline` and `DenyYanked` (`--frozen-lockfile` / `--offline` / `--deny-yanked`) and `RegistryTokens` (host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only). A pack's mocks are served on the ports the pack declares.
+
+```csharp
+await using var server = await MocklyServer.CreateAsync(new MocklyServerOptions
+{
+    Packs = ["registry.example.com/acme/payments:^1.0.0"],
+    LockFile = "mockly.lock",
+    FrozenLockfile = true,
+});
+```
+
 ## API Reference
 
 | Method | Description |

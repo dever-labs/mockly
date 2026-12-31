@@ -31,18 +31,41 @@ final class MocklyContainer
     private const HTTP_PORT = 8090;
     private const API_PORT = 9091;
     private const CONTAINER_CONFIG_PATH = '/config/mockly.yaml';
+    /** Where withLockFile() puts the project's mockly.lock, next to the config. */
+    public const CONTAINER_LOCK_PATH = '/config/mockly.lock';
+    /** Where withCacheDir() mounts the pack cache. */
+    public const CONTAINER_CACHE_DIR = '/cache';
 
     private readonly GenericContainer $container;
     private ?StartedGenericContainer $started = null;
     private ?string $httpBase = null;
     private ?string $apiBase = null;
     private string $configYaml;
+    /** @var list<string> */
+    private array $packs = [];
+    private ?string $lockFile = null;
+    /** @var list<string> */
+    private array $flags = [];
 
     public function __construct(string $image = self::DEFAULT_IMAGE)
     {
         $this->container = new GenericContainer($image);
         $this->container->withExposedPorts(self::HTTP_PORT, self::API_PORT);
         $this->configYaml = ConfigRenderer::render(self::HTTP_PORT, self::API_PORT, null);
+    }
+
+    /**
+     * What var_dump()/print_r() show: everything but the Testcontainers request, whose
+     * environment holds the registry tokens.
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        $vars = get_object_vars($this);
+        unset($vars['container'], $vars['started']);
+
+        return $vars + ['started' => $this->started !== null];
     }
 
     /** Overrides the rendered YAML config outright. */
@@ -61,13 +84,152 @@ final class MocklyContainer
         return $this;
     }
 
-    public function start(): self
+    /**
+     * Declares mock packs (references as in a `packs:` entry's `ref`), appended to the config —
+     * the default one, withInlineConfig()'s or withScenarios()'s — as a top-level `packs:` block.
+     * An inline config with a `packs:` block of its own can't be combined with this: list every
+     * pack in one place. A pack's mocks are served on the ports the pack declares: expose them with withExposedPort().
+     */
+    public function withPacks(string ...$references): self
+    {
+        array_push($this->packs, ...$references);
+
+        return $this;
+    }
+
+    /**
+     * Copies the project's mockly.lock (a host path) to CONTAINER_LOCK_PATH so the versions it
+     * pins are used. start() fails when the file does not exist.
+     */
+    public function withLockFile(string $hostPath): self
+    {
+        $this->lockFile = $hostPath;
+
+        return $this;
+    }
+
+    /** Passes --frozen-lockfile to `mockly start`. */
+    public function withFrozenLockfile(): self
+    {
+        $this->flags = array_values(array_unique([...$this->flags, '--frozen-lockfile']));
+
+        return $this;
+    }
+
+    /** Passes --offline to `mockly start`: packs come from the lock and the pack cache only. */
+    public function withOffline(): self
+    {
+        $this->flags = array_values(array_unique([...$this->flags, '--offline']));
+
+        return $this;
+    }
+
+    /**
+     * Passes --deny-yanked to `mockly start`: fail instead of warning when a pack version in use was yanked.
+     * Can't be combined with withOffline() (it reads each pack's yank state from the registry).
+     */
+    public function withDenyYanked(): self
+    {
+        $this->flags = array_values(array_unique([...$this->flags, '--deny-yanked']));
+
+        return $this;
+    }
+
+    /**
+     * Sets a registry's bearer token as MOCKLY_REGISTRY_TOKEN_<HOST> in the container's
+     * environment (see RegistryTokens::envVarName()).
+     *
+     * @throws \InvalidArgumentException for an invalid host (the message names the host only)
+     */
+    public function withRegistryToken(string $host, #[\SensitiveParameter] string $token): self
+    {
+        $this->container->withEnvironment([RegistryTokens::envVarName($host) => $token]);
+
+        return $this;
+    }
+
+    /**
+     * Bind-mounts a host directory as the pack cache (MOCKLY_CACHE_DIR), so packs are not
+     * downloaded on every run. The container runs as UID 65532, which must be able to write to
+     * it for downloads and --frozen-lockfile. A relative path is resolved against the working
+     * directory.
+     */
+    public function withCacheDir(string $hostDir): self
     {
         $this->container
-            ->withCopyContentToContainer([
-                ['content' => $this->configYaml, 'target' => self::CONTAINER_CONFIG_PATH, 'mode' => 0o644],
-            ])
-            ->withCommand(['start', '-c', self::CONTAINER_CONFIG_PATH])
+            ->withEnvironment(['MOCKLY_CACHE_DIR' => self::CONTAINER_CACHE_DIR])
+            ->withMount(realpath($hostDir) ?: self::absolutePath($hostDir), self::CONTAINER_CACHE_DIR);
+
+        return $this;
+    }
+
+    /** $path made absolute against the working directory (Docker needs an absolute bind source). */
+    private static function absolutePath(string $path): string
+    {
+        if (str_starts_with($path, '/') || str_starts_with($path, '\\') || preg_match('~^[A-Za-z]:[\\\\/]~', $path) === 1) {
+            return $path;
+        }
+        $cwd = getcwd();
+        if ($cwd === false) {
+            throw new RuntimeException("Can't resolve the relative cache dir {$path}: the working directory is unknown");
+        }
+
+        return rtrim($cwd, '/\\') . DIRECTORY_SEPARATOR . $path;
+    }
+
+    /** Exposes another container port, e.g. one a pack's own server listens on (see getMappedPort()). */
+    public function withExposedPort(int $port): self
+    {
+        $this->container->withExposedPorts($port);
+
+        return $this;
+    }
+
+    /** The host port a container port is mapped to, once started. */
+    public function getMappedPort(int $port): int
+    {
+        return $this->started?->getMappedPort($port)
+            ?? throw new RuntimeException('MocklyContainer has not been started; call start() first.');
+    }
+
+    /**
+     * @internal The config copied to the container: the configured YAML plus the packs: block.
+     * @throws \InvalidArgumentException when withPacks() meets an inline config's own packs: block
+     */
+    public function renderedConfig(): string
+    {
+        return ConfigRenderer::appendPacks($this->configYaml, $this->packs);
+    }
+
+    /**
+     * @internal
+     * @return list<string>
+     * @throws \InvalidArgumentException for flags mockly refuses together
+     */
+    public function startCommand(): array
+    {
+        if (in_array('--offline', $this->flags, true) && in_array('--deny-yanked', $this->flags, true)) {
+            throw new \InvalidArgumentException(
+                "withDenyYanked() can't be combined with withOffline(): --deny-yanked reads each pack's yank state from the registry"
+            );
+        }
+
+        return ['start', '-c', self::CONTAINER_CONFIG_PATH, ...$this->flags];
+    }
+
+    public function start(): self
+    {
+        $command = $this->startCommand();
+        $contents = [['content' => $this->renderedConfig(), 'target' => self::CONTAINER_CONFIG_PATH, 'mode' => 0o644]];
+        if ($this->lockFile !== null) {
+            if (!is_file($this->lockFile)) {
+                throw new \InvalidArgumentException("lockFile {$this->lockFile} does not exist");
+            }
+            $contents[] = ['content' => (string) file_get_contents($this->lockFile), 'target' => self::CONTAINER_LOCK_PATH, 'mode' => 0o644];
+        }
+        $this->container
+            ->withCopyContentToContainer($contents)
+            ->withCommand($command)
             ->withWait((new WaitForHttp(self::API_PORT))->withPath('/api/protocols'));
 
         $this->started = $this->container->start();

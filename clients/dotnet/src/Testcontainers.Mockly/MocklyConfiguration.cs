@@ -4,10 +4,12 @@ namespace Testcontainers.Mockly;
 public sealed class MocklyConfiguration : ContainerConfiguration
 {
     /// <summary>Initialises a new configuration with an optional inline YAML override.</summary>
-    public MocklyConfiguration(string? inlineConfig = null, MocklyServerOptions? options = null)
+    public MocklyConfiguration(string? inlineConfig = null, MocklyServerOptions? options = null,
+        IReadOnlyList<string>? packs = null)
     {
         InlineConfig = inlineConfig;
         Options = options;
+        Packs = packs;
     }
 
     /// <inheritdoc />
@@ -34,7 +36,19 @@ public sealed class MocklyConfiguration : ContainerConfiguration
     {
         InlineConfig = BuildConfiguration.Combine(oldValue.InlineConfig, newValue.InlineConfig);
         Options = BuildConfiguration.Combine(oldValue.Options, newValue.Options);
+        Packs = (oldValue.Packs, newValue.Packs) switch
+        {
+            (null, var n) => n,
+            (var o, null) => o,
+            (var o, var n) => o.Concat(n).ToArray(),
+        };
     }
+
+    /// <summary>
+    /// Mock pack references added with <see cref="MocklyBuilder.WithPacks"/> (or the options'
+    /// <c>Packs</c>), appended to the config as a top-level <c>packs:</c> block.
+    /// </summary>
+    public IReadOnlyList<string>? Packs { get; }
 
     /// <summary>
     /// The raw YAML string set via <see cref="MocklyBuilder.WithInlineConfig"/>,

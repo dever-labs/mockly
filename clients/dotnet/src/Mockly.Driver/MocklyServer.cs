@@ -24,6 +24,9 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
     public string HttpBase { get; }
     public string ApiBase { get; }
 
+    // The temp directory StartAsync wrote the config to, removed on stop.
+    private string? _configDir;
+
     private MocklyServer(System.Diagnostics.Process? process, int httpPort, int apiPort, HttpClient http)
     {
         _process = process;
@@ -37,67 +40,174 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
     public static async Task<MocklyServer> CreateAsync(MocklyServerOptions? opts = null)
     {
         opts ??= new MocklyServerOptions();
+        CheckOptions(opts);
         var binaryPath = await MocklyInstaller.InstallAsync(opts.InstallOptions);
+        return await StartAsync(binaryPath, opts);
+    }
 
+    /// <summary>The default of <see cref="MocklyServerOptions.StartupTimeout"/>.</summary>
+    public static readonly TimeSpan DefaultStartupTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Rejects options mockly would refuse, before anything is installed or started.</summary>
+    private static void CheckOptions(MocklyServerOptions opts)
+    {
+        if (opts.Offline && opts.DenyYanked)
+            throw new ArgumentException(
+                "DenyYanked can't be combined with Offline: --deny-yanked reads each pack's yank state from the registry",
+                nameof(opts));
+        if (opts.StartupTimeout is { } t && t <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(opts), "StartupTimeout must be positive");
+        if (opts.UpdateLock && opts.LockFile == null)
+            throw new ArgumentException("UpdateLock needs a LockFile to write the lock back to", nameof(opts));
+        if (opts.LockFile != null && !opts.UpdateLock && !File.Exists(opts.LockFile))
+            throw new FileNotFoundException($"lockFile {opts.LockFile} does not exist", opts.LockFile);
+        RegistryTokens.ToEnv(opts.RegistryTokens); // fail fast on an invalid host
+    }
+
+    internal static async Task<MocklyServer> StartAsync(string binaryPath, MocklyServerOptions opts)
+    {
+        CheckOptions(opts);
+        var tokens = RegistryTokens.ToEnv(opts.RegistryTokens);
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var httpPort = await GetFreePortAsync();
             var apiPort = await GetFreePortAsync();
 
-            var configPath = WriteConfig(apiPort, httpPort, opts.Scenarios);
+            // A directory of its own: `mockly start` reads and writes mockly.lock next to the config.
+            var configDir = Directory.CreateTempSubdirectory("mockly-").FullName;
+            var lockPath = Path.Join(configDir, "mockly.lock");
+            string configPath;
+            try
+            {
+                configPath = WriteConfigIn(configDir, apiPort, httpPort, opts.Scenarios, opts.Packs);
+                if (opts.LockFile != null && File.Exists(opts.LockFile))
+                    File.Copy(opts.LockFile, lockPath);
+            }
+            catch
+            {
+                DeleteDir(configDir);
+                throw;
+            }
             var stderr = new StringBuilder();
 
-            var psi = new System.Diagnostics.ProcessStartInfo(binaryPath,
-                $"start --config \"{configPath}\" --api-port {apiPort}")
+            var psi = new System.Diagnostics.ProcessStartInfo(binaryPath)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
+            psi.ArgumentList.Add("start");
+            psi.ArgumentList.Add("--config");
+            psi.ArgumentList.Add(configPath);
+            psi.ArgumentList.Add("--api-port");
+            psi.ArgumentList.Add(apiPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (opts.FrozenLockfile) psi.ArgumentList.Add("--frozen-lockfile");
+            if (opts.Offline) psi.ArgumentList.Add("--offline");
+            if (opts.DenyYanked) psi.ArgumentList.Add("--deny-yanked");
+            foreach (var (name, token) in tokens) psi.Environment[name] = token;
 
             var process = new System.Diagnostics.Process { StartInfo = psi, EnableRaisingEvents = true };
             process.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (stderr) stderr.AppendLine(e.Data); } };
-            process.Start();
+            process.OutputDataReceived += (_, _) => { };
+            try
+            {
+                process.Start();
+            }
+            catch
+            {
+                process.Dispose();
+                DeleteDir(configDir);
+                throw;
+            }
             process.BeginErrorReadLine();
+            process.BeginOutputReadLine();
 
             var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{apiPort}") };
 
             try
             {
-                await WaitReadyAsync(http, TimeSpan.FromSeconds(10));
-                return new MocklyServer(process, httpPort, apiPort, http);
+                await WaitReadyAsync(http, opts.StartupTimeout ?? DefaultStartupTimeout, process);
+                if (opts.UpdateLock && opts.LockFile != null)
+                    CopyBackLock(lockPath, opts.LockFile);
+                return new MocklyServer(process, httpPort, apiPort, http) { _configDir = configDir };
             }
             catch (Exception ex) when (attempt < 2)
             {
+                if (process.HasExited) process.WaitForExit(); // flush the stderr reader
                 var stderrStr = stderr.ToString();
+                http.Dispose();
+                TryKill(process);
+                process.Dispose();
+                DeleteDir(configDir);
                 if (stderrStr.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
                     || stderrStr.Contains("EADDRINUSE", StringComparison.OrdinalIgnoreCase)
                     || ex.Message.Contains("address already in use", StringComparison.OrdinalIgnoreCase))
                 {
-                    http.Dispose();
-                    try { process.Kill(); } catch (InvalidOperationException) { } catch (Win32Exception) { }
-                    process.Dispose();
                     continue;
                 }
-                http.Dispose();
-                try { process.Kill(); } catch (InvalidOperationException) { } catch (Win32Exception) { }
-                process.Dispose();
                 throw new InvalidOperationException(
                     $"Mockly failed to start: {ex.Message}\nStderr: {stderrStr}", ex);
             }
             catch (Exception ex)
             {
+                if (process.HasExited) process.WaitForExit();
                 var stderrStr = stderr.ToString();
                 http.Dispose();
-                try { process.Kill(); } catch (InvalidOperationException) { } catch (Win32Exception) { }
+                TryKill(process);
                 process.Dispose();
+                DeleteDir(configDir);
                 throw new InvalidOperationException(
                     $"Mockly failed to start after 3 attempts: {ex.Message}\nStderr: {stderrStr}", ex);
             }
         }
 
         throw new InvalidOperationException("Failed to start Mockly after 3 attempts (port conflict).");
+    }
+
+    /// <summary>Writes the lock mockly used back to the project's lock file when it differs.</summary>
+    private static void CopyBackLock(string src, string dst)
+    {
+        if (!File.Exists(src)) return; // no packs: mockly never wrote one
+        var data = File.ReadAllBytes(src);
+        if (File.Exists(dst) && File.ReadAllBytes(dst).AsSpan().SequenceEqual(data)) return;
+        var dir = Path.GetDirectoryName(Path.GetFullPath(dst))!;
+        var tmp = Path.Join(dir, $".mockly.lock-{Guid.NewGuid():N}");
+        try
+        {
+            File.WriteAllBytes(tmp, data);
+            File.Move(tmp, dst, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    private static void TryKill(System.Diagnostics.Process process)
+    {
+        try
+        {
+            process.Kill();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            // Already exited, or can't be signalled: the caller reports the
+            // startup failure, which is what matters.
+        }
+    }
+
+    private static void DeleteDir(string dir)
+    {
+        try
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: a temp config dir left behind is harmless, and
+            // cleanup must not hide the caller's result or error.
+        }
     }
 
     public static async Task<MocklyServer> EnsureAsync(MocklyServerOptions? opts = null)
@@ -121,6 +231,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
             catch (Win32Exception) { }
         }
         _process?.Dispose();
+        if (_configDir != null) DeleteDir(_configDir);
     }
 
     public ValueTask DisposeAsync() => new(StopAsync());
@@ -330,6 +441,13 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
     }
 
     private static string WriteConfig(int apiPort, int httpPort, IReadOnlyList<Scenario>? scenarios)
+        => WriteConfigIn(Directory.CreateTempSubdirectory("mockly-").FullName, apiPort, httpPort, scenarios, null);
+
+    private static string YamlStr(string s)
+        => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n") + "\"";
+
+    private static string WriteConfigIn(string dir, int apiPort, int httpPort, IReadOnlyList<Scenario>? scenarios,
+        IReadOnlyList<string>? packs)
     {
         var scenariosYaml = new StringBuilder();
         if (scenarios != null && scenarios.Count > 0)
@@ -372,16 +490,27 @@ protocols:
     port: {httpPort}
 {scenariosYaml}";
 
-        var tmpPath = Path.Join(Path.GetTempPath(), $"mockly-config-{Guid.NewGuid():N}.yaml");
-        File.WriteAllText(tmpPath, yaml);
-        return tmpPath;
+        if (packs is { Count: > 0 })
+        {
+            var packsYaml = new StringBuilder("packs:\n");
+            foreach (var reference in packs) packsYaml.Append("  - ref: ").Append(YamlStr(reference)).Append('\n');
+            yaml += packsYaml;
+        }
+
+        var path = Path.Join(dir, "mockly.yaml");
+        File.WriteAllText(path, yaml);
+        return path;
     }
 
-    private static async Task WaitReadyAsync(HttpClient http, TimeSpan maxWait)
+    private static async Task WaitReadyAsync(HttpClient http, TimeSpan maxWait, System.Diagnostics.Process? process = null)
     {
-        var deadline = DateTime.UtcNow + maxWait;
+        var now = DateTime.UtcNow;
+        // A wait too long for a DateTime never runs out (instead of overflowing).
+        var deadline = maxWait >= DateTime.MaxValue - now ? DateTime.MaxValue : now + maxWait;
         while (DateTime.UtcNow < deadline)
         {
+            if (process is { HasExited: true })
+                throw new InvalidOperationException($"Mockly exited with code {process.ExitCode} before it became ready");
             try
             {
                 var resp = await http.GetAsync("/api/protocols");
@@ -399,4 +528,48 @@ protocols:
 
 public record MocklyServerOptions(
     IReadOnlyList<Scenario>? Scenarios = null,
-    InstallOptions? InstallOptions = null);
+    InstallOptions? InstallOptions = null)
+{
+    /// <summary>
+    /// Mock packs to merge in at startup: references as in a <c>packs:</c> entry's <c>ref</c>
+    /// (<c>[host/]namespace/name[:tag]</c>). A pack's mocks are served on the ports the pack declares.
+    /// </summary>
+    public IReadOnlyList<string>? Packs { get; init; }
+
+    /// <summary>
+    /// The project's <c>mockly.lock</c>: copied next to the generated config before start, so the
+    /// versions it pins are used. Starting fails when it does not exist, unless
+    /// <see cref="UpdateLock"/> is set (the write-back then creates it).
+    /// </summary>
+    public string? LockFile { get; init; }
+
+    /// <summary>
+    /// Write the lock Mockly ended up with back to <see cref="LockFile"/> (only when it changed),
+    /// which it needs. Off by default, so tests never rewrite a committed lock on their own.
+    /// </summary>
+    public bool UpdateLock { get; init; }
+
+    /// <summary>Pass <c>--frozen-lockfile</c>: fail unless the lock pins exactly the declared packs.</summary>
+    public bool FrozenLockfile { get; init; }
+
+    /// <summary>Pass <c>--offline</c>: packs come from the lock and the local cache only.</summary>
+    public bool Offline { get; init; }
+
+    /// <summary>
+    /// Pass <c>--deny-yanked</c>: fail instead of warning when a pack version in use was yanked.
+    /// It needs the network, so starting fails when it is combined with <see cref="Offline"/>.
+    /// </summary>
+    public bool DenyYanked { get; init; }
+
+    /// <summary>
+    /// Registry host (<c>host[:port]</c>) to bearer token, set as
+    /// <c>MOCKLY_REGISTRY_TOKEN_&lt;HOST&gt;</c> on the mockly process only.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? RegistryTokens { get; init; }
+
+    /// <summary>
+    /// How long each start attempt waits for the management API to answer
+    /// (default <see cref="MocklyServer.DefaultStartupTimeout"/>, 10 seconds). It must be positive.
+    /// </summary>
+    public TimeSpan? StartupTimeout { get; init; }
+}

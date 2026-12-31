@@ -110,4 +110,39 @@ export interface CallSummary {
 export interface MocklyServerOptions {
   /** Scenarios to include in the startup config. */
   scenarios?: Scenario[]
+  /**
+   * Mock packs to merge in at startup: references as in a `packs:` entry's
+   * `ref` (`[host/]namespace/name[:tag]`), appended to the config (the
+   * generated one or the inline one) as a top-level `packs:` block. A pack's
+   * mocks are served on the ports the pack declares (see `exposedPorts`). An
+   * inline config with a `packs:` block of its own can't be combined with
+   * this: list every pack in one place.
+   */
+  packs?: string[]
+  /**
+   * Host path of the project's `mockly.lock`, copied to `/config/mockly.lock`,
+   * next to the config, so the versions it pins are used. `start()` fails when
+   * the file does not exist.
+   */
+  lockFile?: string
+  /** Pass `--frozen-lockfile`: fail unless the lock pins exactly the declared packs. */
+  frozenLockfile?: boolean
+  /** Pass `--offline`: packs come from the lock and the pack cache only. */
+  offline?: boolean
+  /** Pass `--deny-yanked`: fail instead of warning when a pack version in use was yanked. */
+  denyYanked?: boolean
+  /**
+   * Registry host (`host[:port]`) → bearer token, set as
+   * `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment.
+   */
+  registryTokens?: Record<string, string>
+  /**
+   * Host directory bind-mounted as the pack cache (`MOCKLY_CACHE_DIR=/cache`),
+   * so packs are not downloaded on every run. The container runs as UID
+   * 65532, which must be able to write to it for downloads and
+   * `--frozen-lockfile`.
+   */
+  cacheDir?: string
+  /** More container ports to expose, e.g. those a pack's own servers listen on. */
+  exposedPorts?: number[]
 }

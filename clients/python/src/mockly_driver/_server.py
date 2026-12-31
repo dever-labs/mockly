@@ -110,6 +110,8 @@ def _copy_back_lock(src: str, dst: str) -> None:
         try:
             os.unlink(tmp)
         except OSError:
+            # Best effort: the temp file is ours to tidy up, but the error
+            # that got us here is the one to report.
             pass
         raise
 

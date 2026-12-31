@@ -108,7 +108,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
                 if (process.HasExited) process.WaitForExit(); // flush the stderr reader
                 var stderrStr = stderr.ToString();
                 http.Dispose();
-                try { process.Kill(); } catch (InvalidOperationException) { } catch (Win32Exception) { }
+                TryKill(process);
                 process.Dispose();
                 DeleteDir(configDir);
                 if (stderrStr.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
@@ -125,7 +125,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
                 if (process.HasExited) process.WaitForExit();
                 var stderrStr = stderr.ToString();
                 http.Dispose();
-                try { process.Kill(); } catch (InvalidOperationException) { } catch (Win32Exception) { }
+                TryKill(process);
                 process.Dispose();
                 DeleteDir(configDir);
                 throw new InvalidOperationException(
@@ -155,9 +155,30 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         }
     }
 
+    private static void TryKill(System.Diagnostics.Process process)
+    {
+        try
+        {
+            process.Kill();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            // Already exited, or can't be signalled: the caller reports the
+            // startup failure, which is what matters.
+        }
+    }
+
     private static void DeleteDir(string dir)
     {
-        try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        try
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: a temp config dir left behind is harmless, and
+            // cleanup must not hide the caller's result or error.
+        }
     }
 
     public static async Task<MocklyServer> EnsureAsync(MocklyServerOptions? opts = null)
@@ -444,7 +465,7 @@ protocols:
         {
             var packsYaml = new StringBuilder("packs:\n");
             foreach (var reference in packs) packsYaml.Append("  - ref: ").Append(YamlStr(reference)).Append('\n');
-            yaml += packsYaml.ToString();
+            yaml += packsYaml;
         }
 
         var path = Path.Join(dir, "mockly.yaml");

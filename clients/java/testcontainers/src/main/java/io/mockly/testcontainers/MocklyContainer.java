@@ -40,6 +40,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class MocklyContainer extends GenericContainer<MocklyContainer> {
@@ -60,6 +61,8 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
             + "  http:\n"
             + "    enabled: true\n"
             + "    port: " + HTTP_PORT + "\n";
+    /** A top-level packs: key. */
+    private static final Pattern TOP_LEVEL_PACKS = Pattern.compile("^packs[ \t]*:", Pattern.MULTILINE);
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
             .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
@@ -105,8 +108,9 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     /**
      * Declares mock packs (references as in a {@code packs:} entry's {@code ref}), appended
      * to the config — the default one or {@link #withInlineConfig(String)}'s — as a top-level
-     * {@code packs:} block. A pack's mocks are served on the ports the pack declares: expose
-     * them with {@link #addExposedPort(Integer)}.
+     * {@code packs:} block. Starting fails when the inline config has a {@code packs:} block of
+     * its own: list every pack in one place. A pack's mocks are served on the ports the pack
+     * declares: expose them with {@link #addExposedPort(Integer)}.
      *
      * @param refs pack references
      * @return this container
@@ -118,8 +122,7 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
 
     /**
      * Copies the project's {@code mockly.lock} (a host path) to {@value #CONTAINER_LOCK_PATH}
-     * so the versions it pins are used. A file that does not exist when the container starts
-     * is skipped (with {@link #withFrozenLockfile()} Mockly then fails).
+     * so the versions it pins are used. Starting fails when the file does not exist.
      *
      * @param hostPath lock file on the host
      * @return this container
@@ -177,11 +180,34 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
         return withFileSystemBind(hostDir.toAbsolutePath().toString(), CONTAINER_CACHE_DIR, BindMode.READ_WRITE);
     }
 
+    /**
+     * Starts the container, first failing fast (with the message, not wrapped in a container
+     * launch error) on options that can't work.
+     */
+    @Override
+    public void start() {
+        checkStartable();
+        super.start();
+    }
+
+    /**
+     * @throws IllegalStateException for options mockly refuses together, a lock file that does
+     *     not exist, or packs with an inline config that has a packs: block of its own
+     */
+    void checkStartable() {
+        getStartCommand();
+        getRenderedConfig();
+        if (lockFile != null && !Files.exists(lockFile)) {
+            throw new IllegalStateException("lockFile " + lockFile + " does not exist");
+        }
+    }
+
     @Override
     protected void configure() {
         super.configure();
+        checkStartable();
         withCopyToContainer(Transferable.of(getRenderedConfig().getBytes(StandardCharsets.UTF_8), 0644), DEFAULT_CONFIG_PATH);
-        if (lockFile != null && Files.exists(lockFile)) {
+        if (lockFile != null) {
             withCopyToContainer(MountableFile.forHostPath(lockFile, 0644), CONTAINER_LOCK_PATH);
         }
         withCommand(getStartCommand().toArray(new String[0]));
@@ -191,6 +217,10 @@ public class MocklyContainer extends GenericContainer<MocklyContainer> {
     String getRenderedConfig() {
         if (packs.isEmpty()) {
             return configuredYaml;
+        }
+        if (TOP_LEVEL_PACKS.matcher(configuredYaml).find()) {
+            throw new IllegalStateException("the inline config already has a top-level packs: block; "
+                    + "list every pack there or with withPacks(), not both");
         }
         StringBuilder sb = new StringBuilder(configuredYaml);
         if (!configuredYaml.isEmpty() && !configuredYaml.endsWith("\n")) {

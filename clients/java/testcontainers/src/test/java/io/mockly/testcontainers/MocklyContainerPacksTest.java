@@ -26,6 +26,25 @@ class MocklyContainerPacksTest {
     }
 
     @Test
+    void packsWithAnInlineConfigThatHasPacksFailBeforeStarting() {
+        MocklyContainer c = new MocklyContainer()
+                .withInlineConfig("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")
+                .withPacks("a/b:1.0.0");
+        IllegalStateException e = assertThrows(IllegalStateException.class, c::start);
+        assertTrue(e.getMessage().contains("already has a top-level packs: block"), e.getMessage());
+        String alone = "packs:\n  - ref: x/y:1.0.0\n";
+        assertEquals(alone, new MocklyContainer().withInlineConfig(alone).getRenderedConfig());
+    }
+
+    @Test
+    void missingLockFileFailsBeforeStarting(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        java.nio.file.Path lock = dir.resolve("missing.lock");
+        MocklyContainer c = new MocklyContainer().withPacks("a/b:1.0.0").withLockFile(lock);
+        IllegalStateException e = assertThrows(IllegalStateException.class, c::start);
+        assertEquals("lockFile " + lock + " does not exist", e.getMessage());
+    }
+
+    @Test
     void noPacksLeavesTheConfigAlone() {
         MocklyContainer c = new MocklyContainer();
         assertEquals(c.getConfiguredYaml(), c.getRenderedConfig());

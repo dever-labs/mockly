@@ -158,4 +158,94 @@ defmodule Mockly.Testcontainers.PacksTest do
       assert {:error, _} = RegistryTokens.env_var_name(bad), bad
     end
   end
+
+  test "pack entries are written with their remaps and allow list" do
+    built =
+      Container.new()
+      |> Container.with_inline_config("protocols: {}")
+      |> Container.with_packs(["a/plain:1.0.0", [ref: "team/o'neil:1.0.0", port_offset: 5]])
+      |> Container.with_pack("localhost:5000/acme/hooks:1.0.0",
+        port_offset: 100,
+        path_prefix: "/hooks",
+        allow: ["webhooks", "local-network"]
+      )
+      |> ContainerBuilder.build()
+
+    assert config_contents(built) ==
+             "protocols: {}\npacks:\n" <>
+               ~s(  - ref: "a/plain:1.0.0"\n) <>
+               ~s(  - ref: "team/o'neil:1.0.0"\n    port_offset: 5\n) <>
+               ~s(  - ref: "localhost:5000/acme/hooks:1.0.0"\n    path_prefix: "/hooks"\n) <>
+               ~s(    port_offset: 100\n    allow: ["webhooks", "local-network"]\n)
+  end
+
+  test "an entry mockly would refuse raises" do
+    for {opts, want} <- [
+          {[port_offset: -1], "port_offset -1 is out of range"},
+          {[port_offset: 65535], "port_offset 65535 is out of range"},
+          {[path_prefix: "orders"], "path_prefix"},
+          {[path_prefix: "/orders/"], "path_prefix"},
+          {[path_prefix: "/a//b"], "path_prefix"},
+          {[path_prefix: "/a/.."], "path_prefix"},
+          {[path_prefix: "/{id}"], "path_prefix"},
+          {[allow: ["webhook"]], ~s(unknown capability "webhook")},
+          {[allow: ["local-network"]], "needs"},
+          {[prefix: "/x"], "unknown key"}
+        ] do
+      error =
+        assert_raise ArgumentError, fn -> Container.with_pack(Container.new(), "a/b", opts) end
+
+      assert error.message =~ want
+    end
+
+    assert_raise ArgumentError, ~r/ref must not be empty/, fn ->
+      Container.with_packs(Container.new(), [" "])
+    end
+
+    Container.with_pack(Container.new(), "a/b",
+      port_offset: 65534,
+      path_prefix: "/api/v2.1~x_y-z",
+      allow: ["snmp-traps", "local-network", "global-faults"]
+    )
+  end
+
+  # The cases of mockly's own reference tests (internal/pack/ref_test.go) that decide the id.
+  test "pack_id mirrors mockly" do
+    for {ref, want} <- [
+          {"payments-team/payments-api", "mockly-packs.dever.dk/payments-team/payments-api"},
+          {"payments-team/payments-api:2.3.0",
+           "mockly-packs.dever.dk/payments-team/payments-api"},
+          {"mockly-registry.acme.internal/payments-team/payments-api:^2.3.0",
+           "mockly-registry.acme.internal/payments-team/payments-api"},
+          {"localhost:5000/ns/name:1.0.0", "localhost:5000/ns/name"},
+          {"localhost/ns/name", "localhost/ns/name"},
+          {"acme.example/a/b:~1.4.0", "acme.example/a/b"},
+          {"a.io/ns/name:latest", "a.io/ns/name"},
+          {"a.io/ns/name:1.2.3-rc.1", "a.io/ns/name"},
+          {"a.io/my.ns/my-name_v2", "a.io/my.ns/my-name_v2"},
+          {"[::1]:5000/ns/name:1.0.0", "[::1]:5000/ns/name"},
+          {"  acme/api:^1.0.0  ", "mockly-packs.dever.dk/acme/api"}
+        ] do
+      assert Container.pack_id(ref) == {:ok, want}, ref
+    end
+
+    for ref <- [
+          "",
+          "   ",
+          "just-a-name",
+          "a.io/too/many/segments",
+          "a.io/ns/name:",
+          "a.io/UPPER/name",
+          "a.io/ns/Name",
+          "a.io/ns/-bad",
+          "a.io/ns/bad-"
+        ] do
+      assert {:error, _} = Container.pack_id(ref), inspect(ref)
+    end
+
+    assert Container.pack_id("team/api", "packs.acme.internal") ==
+             {:ok, "packs.acme.internal/team/api"}
+
+    assert Mockly.Testcontainers.Pack.pack_id!("acme/api") == "mockly-packs.dever.dk/acme/api"
+  end
 end

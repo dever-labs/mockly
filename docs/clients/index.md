@@ -44,12 +44,13 @@ Every driver and Testcontainers module can start Mockly with
 | Option | Driver | Testcontainers |
 |---|---|---|
 | `packs` | Pack references (the `ref` of a `packs:` entry), written to the generated config. | Appended to the config — the default one or an inline one — as a top-level `packs:` block. An inline config with a `packs:` block of its own is an error: list every pack in one place. |
+| pack entries | A pack with `portOffset`, `pathPrefix` and `allow` (see below), written as a structured `packs:` entry. | The same, appended like `packs`. |
 | `lockFile` | The project's `mockly.lock`, copied next to the generated config before start so its pins are used. Starting fails when it does not exist, unless `updateLock` is set (the write-back then creates it). | Copied to `/config/mockly.lock`; starting fails when it does not exist. |
 | `updateLock` | Write the lock Mockly ended up with back to `lockFile`, only if it changed; it needs a `lockFile`. **Off by default**: a test run never rewrites a committed lock on its own. | — (the lock Mockly writes stays in the container; run `mockly fetch`) |
 | `frozenLockfile`, `offline`, `denyYanked` | `mockly start --frozen-lockfile` / `--offline` / `--deny-yanked`. | The same flags on the container's command. |
 | `registryTokens` | Registry host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. Each client exports the name encoding (`registryTokenEnvVar` and friends). | Set in the container's environment. |
 | `cacheDir` | — (the usual `MOCKLY_CACHE_DIR` / user cache, shared with the CLI) | A host directory bind-mounted as the pack cache (`MOCKLY_CACHE_DIR=/cache`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
-| exposed ports | — | Expose the ports a pack's own servers listen on. |
+| exposed ports | — | Expose the ports a pack's own servers listen on: the pack's port plus its `portOffset`. |
 | `startupTimeout` | How long a start attempt waits for the management API. It must be positive (zero or less is an error, except Go's zero value, which means the default). A start that times out fails; only port conflicts are retried. | — (each module's own readiness wait; .NET's `WithOptions` takes `StartupTimeout`) |
 
 The startup timeout defaults differ per driver:
@@ -73,28 +74,62 @@ Go takes the options as `Options` fields, Rust as a `PackOptions` passed to
 `create_with_packs` / `ensure_with_packs`, and the Elixir Testcontainers
 module as `with_packs/2` and friends — see each client's page.
 
+### Pack entries and pack ids
+
+Besides a plain reference, every client takes a pack **entry** with the
+[remaps](../packs/using-packs.md#remaps-path_prefix-and-port_offset) and
+[capabilities](../packs/using-packs.md#capabilities-allow) of a `packs:`
+entry in `mockly.yaml`:
+
+| Field | Meaning |
+|---|---|
+| `ref` | The pack reference. |
+| `portOffset` | Added to every port the pack binds, 0–65534. |
+| `pathPrefix` | Confines the pack's paths to a prefix such as `/orders` or `/api/v2`. |
+| `allow` | Capabilities: `webhooks`, `snmp-traps`, `local-network` (only with one of the first two), `global-faults`. |
+
+The clients check an entry with mockly's own rules (the offset range, the
+prefix grammar, the capability names) before anything starts, and quote
+every value they write. Each client spells it its own way:
+
+| Client | Pack entry | Pack id |
+|---|---|---|
+| Go | `Options.PackEntries: []PackEntry{{Ref, PortOffset, PathPrefix, Allow}}`; Testcontainers `WithPackEntries(...)` | `PackID(ref)` |
+| Node.js | an item of `packs`: `{ ref, portOffset, pathPrefix, allow }` | `packId(ref)` |
+| Python | an item of `packs`: `PackEntry(ref, port_offset=, path_prefix=, allow=)` | `pack_id(ref)` |
+| Java | `pack(PackEntry.of(ref).withPortOffset(..).withPathPrefix(..).withAllow(..))`; Testcontainers `withPackEntries(...)` | `PackEntry.packId(ref)`; Testcontainers `MocklyContainer.packId(ref)` |
+| Kotlin | `pack(ref) { portOffset = ..; pathPrefix = ..; allow(..) }` | `packId(ref)` |
+| .NET | `PackEntries = [new PackEntry(ref) { PortOffset, PathPrefix, Allow }]`; Testcontainers `WithPackEntries(...)` | `PackEntry.PackId(ref)`; Testcontainers `MocklyBuilder.PackId(ref)` |
+| Rust | `PackOptions.pack_entries: vec![PackEntry::new(ref).port_offset(..).path_prefix(..).allow([..])]`; Testcontainers `with_pack_entry(...)` | `pack_id(ref)` |
+| PHP | an item of `packs`: `new PackEntry($ref, portOffset:, pathPrefix:, allow:)`; Testcontainers `withPackEntries(...)` | `PackEntry::packId($ref)` |
+| Elixir | `with_pack(config, ref, port_offset:, path_prefix:, allow:)` or a keyword list in `with_packs/2` | `pack_id(ref)` |
+
+The **pack id** helper turns a reference such as `acme/api:^1.0.0` or
+`registry.example.com/acme/api:1.2.0` into the `host/namespace/name`
+(`mockly-packs.dever.dk/acme/api`, `registry.example.com/acme/api`) that the
+`pack` option of the helpers above takes, reading it exactly as mockly does:
+a first segment is the registry only if it contains a `.` or `:` or is
+`localhost`, and the tag is dropped. A reference without a host resolves
+against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`, in the
+drivers (the mockly they start sees the same environment); the
+Testcontainers modules use `mockly-packs.dever.dk`, since the container does
+not see your environment — each takes the default host as an argument too.
+
+```ts
+const ref = 'registry.example.com/acme/hooks:^1.0.0'
+const server = await MocklyServer.create({
+  packs: [{ ref, portOffset: 100, allow: ['webhooks'] }], // the pack's 8080 is served on 8180
+})
+await server.waitForCalls('hook', 1, '5s', { pack: packId(ref) })
+```
+
 ### Limitations
 
-- **Pack entries are references only.** The clients write `- ref: <ref>`
-  and nothing else: there is no `port_offset`, `path_prefix` or `allow` yet
-  (see [Declare packs](../packs/using-packs.md#declare-packs-in-mocklyyaml)).
-  A pack's servers bind the ports the pack declares, so parallel tests that
-  start the same pack, or a port that is already in use, collide.
-- **`allow:`-gated features stay off.** Without `allow`, a pack's webhooks,
-  SNMP traps and global faults are disabled (see
-  [Capabilities](../packs/using-packs.md#capabilities-allow)).
-- **Workaround:** use a Testcontainers module with an inline config that
-  declares the packs itself — each container has its own ports, and the
-  entries can carry `port_offset`, `path_prefix` and `allow`. Don't also pass
-  the packs option then: a second `packs:` block is an error.
-
-  ```yaml
-  packs:
-    - ref: registry.example.com/acme/payments:^1.0.0
-      port_offset: 100
-      allow: [webhooks]
-  ```
-
+- **A pack's ports are fixed for a run.** A pack's servers bind the ports
+  the pack declares, plus its `portOffset`, so parallel tests that start the
+  same pack with the same offset, or a port that is already in use,
+  collide. Give each parallel run its own `portOffset`, or use a
+  Testcontainers module (each container has its own ports).
 - **Minimum Mockly version.** `offline` and `denyYanked` need a Mockly that
   has `mockly start --offline` / `--deny-yanked`: the release after
   v0.18.0. The drivers download their own default version (v0.18.0 today,

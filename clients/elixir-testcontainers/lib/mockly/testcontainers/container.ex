@@ -26,6 +26,7 @@ defmodule Mockly.Testcontainers.Container do
   alias Testcontainers.ContainerBuilder
   alias Testcontainers.HttpWaitStrategy
   alias Mockly.Testcontainers.Container, as: MocklyContainer
+  alias Mockly.Testcontainers.Pack
   alias Mockly.Testcontainers.RegistryTokens
 
   @default_image "ghcr.io/dever-labs/mockly:latest"
@@ -97,11 +98,45 @@ defmodule Mockly.Testcontainers.Container do
   the config — the default one or `with_inline_config/2`'s — as a top-level
   `packs:` block. Building the container raises when the inline config has a
   `packs:` block of its own: list every pack in one place. A pack's mocks are
-  served on the ports the pack declares: expose them with `with_exposed_port/2`.
+  served on the ports the pack declares (plus its port offset): expose them
+  with `with_exposed_port/2`.
+
+  An item can also be a pack entry with remaps and capabilities — a keyword
+  list or map with `:ref` and any of `:port_offset`, `:path_prefix` and
+  `:allow` (see `Mockly.Testcontainers.Pack` and `with_pack/3`). Raises
+  `ArgumentError` for an entry mockly would refuse.
   """
   def with_packs(%__MODULE__{} = config, refs) when is_list(refs) do
-    %{config | packs: config.packs ++ refs}
+    %{config | packs: config.packs ++ Enum.map(refs, &Pack.normalize!/1)}
   end
+
+  @doc """
+  Declares one mock pack, with `opts` as its remaps and capabilities:
+  `:port_offset` (0–65534, added to every port the pack binds),
+  `:path_prefix` (such as `"/orders"`) and `:allow` (`"webhooks"`,
+  `"snmp-traps"`, `"local-network"`, `"global-faults"`). The pack's ports move
+  by its offset, so expose the moved port: a pack on 8080 with
+  `port_offset: 100` is served on 8180.
+
+      Container.new()
+      |> Container.with_pack("registry.example.com/acme/hooks:^1.0.0",
+        port_offset: 100,
+        allow: ["webhooks"]
+      )
+      |> Container.with_exposed_port(8180)
+
+  Raises `ArgumentError` for an entry mockly would refuse.
+  """
+  def with_pack(%__MODULE__{} = config, ref, opts \\ []) when is_binary(ref) and is_list(opts) do
+    with_packs(config, [Keyword.put(opts, :ref, ref)])
+  end
+
+  @doc """
+  The `"host/namespace/name"` id of a pack reference, for the `pack:` option of
+  the client helpers. See `Mockly.Testcontainers.Pack.pack_id/2`.
+  """
+  defdelegate pack_id(ref), to: Pack
+  defdelegate pack_id(ref, default_host), to: Pack
 
   @doc """
   Copies the project's `mockly.lock` (a host path) to `#{@lock_path}`, next to
@@ -151,7 +186,10 @@ defmodule Mockly.Testcontainers.Container do
     }
   end
 
-  @doc "Exposes another container port, e.g. one a pack's own server listens on."
+  @doc """
+  Exposes another container port, e.g. one a pack's own server listens on: the
+  port the pack declares plus its entry's `:port_offset`.
+  """
   def with_exposed_port(%__MODULE__{} = config, port) when is_integer(port) do
     %{config | exposed_ports: config.exposed_ports ++ [port]}
   end
@@ -167,7 +205,7 @@ defmodule Mockly.Testcontainers.Container do
     end
 
     sep = if yaml == "" or String.ends_with?(yaml, "\n"), do: "", else: "\n"
-    yaml <> sep <> "packs:\n" <> Enum.map_join(packs, &"  - ref: #{Jason.encode!(&1)}\n")
+    yaml <> sep <> "packs:\n" <> Enum.map_join(packs, &Pack.to_yaml/1)
   end
 
   @doc false

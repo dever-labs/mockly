@@ -1,8 +1,10 @@
 package mocklydriver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -178,6 +180,65 @@ func TestOptionsPrintWithoutTokens(t *testing.T) {
 	var plain map[string]string = opts.RegistryTokens // still a plain map
 	if plain["localhost:5055"] != "s3cr3t" {
 		t.Error("token lost")
+	}
+}
+
+func TestOptionsJSONAndSlogWithoutTokens(t *testing.T) {
+	opts := Options{Packs: []string{"a/b:1.0.0"}, RegistryTokens: map[string]string{"localhost:5055": "s3cr3t"}}
+	data, err := json.Marshal(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "s3cr3t") || !strings.Contains(string(data), `"localhost:5055":"REDACTED"`) {
+		t.Errorf("json.Marshal = %s", data)
+	}
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	logger.Info("starting", "opts", opts, "tokens", opts.RegistryTokens)
+	if strings.Contains(buf.String(), "s3cr3t") || !strings.Contains(buf.String(), "localhost:5055") {
+		t.Errorf("slog = %s", buf.String())
+	}
+	buf.Reset()
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("starting", "tokens", opts.RegistryTokens)
+	if strings.Contains(buf.String(), "s3cr3t") || !strings.Contains(buf.String(), "tokens.localhost:5055=REDACTED") {
+		t.Errorf("slog text = %s", buf.String())
+	}
+}
+
+func TestRegistryTokenEnvVarsRejectsTheSameRegistryTwice(t *testing.T) {
+	_, err := RegistryTokenEnvVars(map[string]string{"localhost:5000": "a", "LocalHost:05000": "s3cr3t"})
+	if err == nil || !strings.Contains(err.Error(), "same registry") || strings.Contains(err.Error(), "s3cr3t") {
+		t.Errorf("err = %v", err)
+	}
+	env, err := RegistryTokenEnvVars(map[string]string{"localhost:5000": "a"})
+	if err != nil || env["MOCKLY_REGISTRY_TOKEN_LOCALHOST___5000"] != "a" {
+		t.Errorf("env = %v, %v", env, err)
+	}
+}
+
+func TestNegativeStartupTimeoutIsRejected(t *testing.T) {
+	t.Setenv("MOCKLY_BINARY_PATH", "/nonexistent/mockly")
+	if _, err := Create(Options{StartupTimeout: -time.Second}); err == nil || !strings.Contains(err.Error(), "must not be negative") {
+		t.Errorf("Create error = %v", err)
+	}
+}
+
+func TestMissingLockFileFailsFastWithoutUpdateLock(t *testing.T) {
+	t.Setenv("MOCKLY_BINARY_PATH", "/nonexistent/mockly")
+	lock := filepath.Join(t.TempDir(), "missing.lock")
+	want := "lockFile " + lock + " does not exist"
+	if _, err := Create(Options{Packs: []string{"a/b:1.0.0"}, LockFile: lock}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Create error = %v", err)
+	}
+	if _, err := Ensure(Options{LockFile: lock}, InstallOptions{}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Ensure error = %v", err)
+	}
+}
+
+func TestUpdateLockWithoutLockFileIsRejected(t *testing.T) {
+	t.Setenv("MOCKLY_BINARY_PATH", "/nonexistent/mockly")
+	if _, err := Create(Options{UpdateLock: true}); err == nil || !strings.Contains(err.Error(), "UpdateLock needs a LockFile") {
+		t.Errorf("Create error = %v", err)
 	}
 }
 

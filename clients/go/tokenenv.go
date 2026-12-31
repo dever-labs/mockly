@@ -1,7 +1,9 @@
 package mocklydriver
 
 import (
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -71,8 +73,8 @@ func RegistryTokenEnvVar(host string) (string, error) {
 
 // RegistryTokens maps a registry host ("host[:port]") to a bearer token.
 // It is a plain map, so a map[string]string literal or variable can be
-// used where it is expected; fmt prints its hosts with every token
-// replaced by REDACTED.
+// used where it is expected; fmt, encoding/json and log/slog print its
+// hosts with every token replaced by REDACTED.
 type RegistryTokens map[string]string
 
 // Format prints the hosts and "REDACTED" in place of each token, for every
@@ -112,12 +114,51 @@ func (t RegistryTokens) Format(f fmt.State, verb rune) {
 // String is the %v form of t: its hosts, with the tokens redacted.
 func (t RegistryTokens) String() string { return fmt.Sprintf("%v", t) }
 
-// registryTokenEnv turns Options.RegistryTokens into "NAME=token" entries,
-// sorted by name. Errors name the host, never the token.
-func registryTokenEnv(tokens map[string]string) ([]string, error) {
-	env := make([]string, 0, len(tokens))
+// redacted is t with every token replaced by "REDACTED".
+func (t RegistryTokens) redacted() map[string]string {
+	if t == nil {
+		return nil
+	}
+	out := make(map[string]string, len(t))
+	for host := range t {
+		out[host] = "REDACTED"
+	}
+	return out
+}
+
+// MarshalJSON encodes the hosts with every token replaced by "REDACTED", so
+// json-encoding Options (for a log line, say) does not leak the tokens.
+func (t RegistryTokens) MarshalJSON() ([]byte, error) { return json.Marshal(t.redacted()) }
+
+// LogValue makes log/slog log the hosts with every token replaced by
+// "REDACTED".
+func (t RegistryTokens) LogValue() slog.Value {
+	hosts := make([]string, 0, len(t))
+	for host := range t {
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+	attrs := make([]slog.Attr, 0, len(hosts))
+	for _, host := range hosts {
+		attrs = append(attrs, slog.String(host, "REDACTED"))
+	}
+	return slog.GroupValue(attrs...)
+}
+
+// RegistryTokenEnvVars maps each token's environment variable name (see
+// [RegistryTokenEnvVar]) to the token. It fails on an invalid host, or on
+// two hosts that are the same registry (such as "localhost:5000" and
+// "LocalHost:05000"), which would otherwise overwrite one another. Errors
+// name the hosts, never the tokens.
+func RegistryTokenEnvVars(tokens map[string]string) (map[string]string, error) {
+	env := make(map[string]string, len(tokens))
 	seen := map[string]string{}
-	for host, token := range tokens {
+	hosts := make([]string, 0, len(tokens))
+	for host := range tokens {
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts) // a stable error for duplicates
+	for _, host := range hosts {
 		name, err := RegistryTokenEnvVar(host)
 		if err != nil {
 			return nil, err
@@ -126,6 +167,20 @@ func registryTokenEnv(tokens map[string]string) ([]string, error) {
 			return nil, fmt.Errorf("mocklydriver: registry hosts %q and %q are the same registry", other, host)
 		}
 		seen[name] = host
+		env[name] = tokens[host]
+	}
+	return env, nil
+}
+
+// registryTokenEnv turns Options.RegistryTokens into "NAME=token" entries,
+// sorted by name. Errors name the host, never the token.
+func registryTokenEnv(tokens map[string]string) ([]string, error) {
+	vars, err := RegistryTokenEnvVars(tokens)
+	if err != nil {
+		return nil, err
+	}
+	env := make([]string, 0, len(vars))
+	for name, token := range vars {
 		env = append(env, name+"="+token)
 	}
 	sort.Strings(env)

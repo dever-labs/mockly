@@ -574,6 +574,14 @@ func checkOptions(opts Options) error {
 	if opts.StartupTimeout < 0 {
 		return errors.New("mocklydriver: StartupTimeout must not be negative")
 	}
+	if opts.UpdateLock && opts.LockFile == "" {
+		return errors.New("mocklydriver: UpdateLock needs a LockFile to write the lock back to")
+	}
+	if opts.LockFile != "" && !opts.UpdateLock {
+		if _, err := os.Stat(opts.LockFile); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("mocklydriver: lockFile %s does not exist", opts.LockFile)
+		}
+	}
 	_, err := registryTokenEnv(opts.RegistryTokens)
 	return err
 }

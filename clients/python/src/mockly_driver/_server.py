@@ -30,12 +30,25 @@ DEFAULT_STARTUP_TIMEOUT_MS = 10000
 """How long each start attempt waits for the management API by default."""
 
 
-def _check_pack_flags(offline: bool, deny_yanked: bool) -> None:
+def _check_pack_options(
+    offline: bool,
+    deny_yanked: bool,
+    lock_file: "str | os.PathLike[str] | None",
+    update_lock: bool,
+    startup_timeout_ms: float,
+) -> None:
+    """Reject options mockly refuses together, or that can't work, before starting anything."""
     if offline and deny_yanked:
         raise ValueError(
             "deny_yanked can't be combined with offline: "
             "--deny-yanked reads each pack's yank state from the registry"
         )
+    if not startup_timeout_ms > 0:  # also NaN
+        raise ValueError(f"startup_timeout_ms must be positive, got {startup_timeout_ms}")
+    if update_lock and lock_file is None:
+        raise ValueError("update_lock needs a lock_file to write the lock back to")
+    if lock_file is not None and not update_lock and not os.path.exists(lock_file):
+        raise ValueError(f"lock_file {os.fspath(lock_file)} does not exist")
 
 
 def _get_free_port() -> int:
@@ -187,12 +200,17 @@ class MocklyServer:
         ``offline``). ``registry_tokens`` maps
         a registry host to a token, set as ``MOCKLY_REGISTRY_TOKEN_<HOST>``
         in the mockly process's environment only. ``startup_timeout_ms``
-        bounds each attempt's wait for the management API.
+        bounds the wait for the management API and must be positive.
 
-        Raises RuntimeError if the binary cannot be found.
+        A ``lock_file`` that does not exist is an error unless ``update_lock``
+        is set (the write-back then creates it); ``update_lock`` needs a
+        ``lock_file``.
+
+        Raises RuntimeError if the binary cannot be found, TimeoutError if
+        mockly is still not ready after ``startup_timeout_ms``.
         Retries up to 3 times on port conflicts.
         """
-        _check_pack_flags(offline, deny_yanked)
+        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms)
         tokens = registry_token_env(registry_tokens)
         binary = get_binary_path()
         if not binary:
@@ -228,7 +246,7 @@ class MocklyServer:
         **install_kwargs,
     ) -> "MocklyServer":
         """Install the binary if necessary, then start Mockly (see create())."""
-        _check_pack_flags(offline, deny_yanked)
+        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms)
         install(**install_kwargs)
         return cls.create(
             scenarios=scenarios,
@@ -258,7 +276,7 @@ class MocklyServer:
         tokens: dict[str, str] | None = None,
         startup_timeout_ms: int = DEFAULT_STARTUP_TIMEOUT_MS,
     ) -> "MocklyServer":
-        _check_pack_flags(offline, deny_yanked)
+        _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms)
         last_error: Exception | None = None
         env = {**os.environ, **tokens} if tokens else None
         for _ in range(attempts):
@@ -299,10 +317,10 @@ class MocklyServer:
             except TimeoutError as exc:
                 process.poll()
                 if process.returncode is None:
-                    # Still starting: kill and reap it before the next attempt.
+                    # Still starting: a slow start, not a port conflict, so
+                    # don't retry. Kill and reap it.
                     server.stop()
-                    last_error = exc
-                    continue
+                    raise
                 stderr_text = ""
                 if process.stderr:
                     stderr_text = process.stderr.read().decode(errors="replace")

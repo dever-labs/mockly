@@ -78,7 +78,7 @@ def test_deny_yanked_with_offline_is_rejected_before_starting(fake):
         MocklyServer.ensure(offline=True, deny_yanked=True)
 
 
-def test_startup_timeout_kills_each_attempt(fake, monkeypatch):
+def test_startup_timeout_fails_after_one_attempt(fake, monkeypatch):
     (fake.dir / "hang").write_text("")
     started = []
     real_popen = subprocess.Popen
@@ -89,12 +89,30 @@ def test_startup_timeout_kills_each_attempt(fake, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", popen)
     t = time.monotonic()
-    with pytest.raises(RuntimeError, match="after 3 attempts") as exc:
+    with pytest.raises(TimeoutError, match="within 200ms"):
         fake.start(startup_timeout_ms=200)
-    assert "within 200ms" in str(exc.value.__cause__)
-    assert time.monotonic() - t < 10
-    assert len(started) == 3
-    assert all(p.returncode is not None for p in started)  # killed and reaped
+    assert time.monotonic() - t < 5
+    assert len(started) == 1
+    assert started[0].returncode is not None  # killed and reaped
+
+
+@pytest.mark.parametrize("ms", [0, -1, float("nan")])
+def test_non_positive_startup_timeout_is_rejected(fake, ms):
+    with pytest.raises(ValueError, match="startup_timeout_ms must be positive"):
+        fake.start(startup_timeout_ms=ms)
+    assert not (fake.dir / "record.json").exists()
+
+
+def test_missing_lock_file_fails_fast_without_update_lock(fake):
+    lock = fake.dir / "missing.lock"
+    with pytest.raises(ValueError, match=f"lock_file {lock} does not exist"):
+        fake.start(packs=["a/b:1.0.0"], lock_file=lock)
+    assert not (fake.dir / "record.json").exists()
+
+
+def test_update_lock_without_lock_file_is_rejected(fake):
+    with pytest.raises(ValueError, match="update_lock needs a lock_file"):
+        fake.start(packs=["a/b:1.0.0"], update_lock=True)
 
 
 def test_lock_is_copied_in_and_not_written_back_by_default(fake):

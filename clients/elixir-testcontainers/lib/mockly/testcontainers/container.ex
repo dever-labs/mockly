@@ -191,8 +191,15 @@ defmodule Mockly.Testcontainers.Container do
     if flag in config.flags, do: config, else: %{config | flags: config.flags ++ [flag]}
   end
 
-  @doc "Overrides the wait timeout (ms) used while waiting for the management API."
+  @doc """
+  Overrides the wait timeout (ms) used while waiting for the management API.
+  Raises `ArgumentError` unless it is positive.
+  """
   def with_wait_timeout(%__MODULE__{} = config, timeout) when is_integer(timeout) do
+    if timeout <= 0 do
+      raise ArgumentError, "wait timeout must be positive, got #{timeout}"
+    end
+
     %{config | wait_timeout: timeout}
   end
 

@@ -34,6 +34,17 @@ defmodule Mockly.Testcontainers.ContainerTest do
     assert config.config_yaml == yaml
   end
 
+  test "with_wait_timeout/2 rejects a non-positive timeout" do
+    for timeout <- [0, -1] do
+      error =
+        assert_raise ArgumentError, fn ->
+          Container.with_wait_timeout(Container.new(), timeout)
+        end
+
+      assert error.message =~ "wait timeout must be positive"
+    end
+  end
+
   test "with_wait_timeout/2 overrides the wait timeout" do
     config = Container.new() |> Container.with_wait_timeout(5_000)
     assert config.wait_timeout == 5_000

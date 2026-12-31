@@ -12,6 +12,7 @@ Mockly ships official clients for both native-process and Docker-backed test set
 | **Python** | `mockly-driver` | `mockly-testcontainers` | `pip install mockly-driver` or `pip install mockly-testcontainers` |
 | **PHP** | `dever-labs/mockly-driver` | `dever-labs/mockly-testcontainers` | `composer require --dev dever-labs/mockly-driver` or `composer require --dev dever-labs/mockly-testcontainers` |
 | **Rust** | `mockly-driver` | `mockly-testcontainers` | `mockly-driver = "0.15.0"` <!-- x-release-please-version --> or `mockly-testcontainers = "0.13.1"` <!-- x-release-please-version --> in `[dev-dependencies]` |
+| **Elixir** | — | `mockly_testcontainers` (a spike, not published to Hex) | See [Elixir](elixir.md) |
 
 Driver clients:
 - Automatically find or install the Mockly binary for the current platform
@@ -42,13 +43,22 @@ Every driver and Testcontainers module can start Mockly with
 
 | Option | Driver | Testcontainers |
 |---|---|---|
-| `packs` | Pack references (the `ref` of a `packs:` entry), written to the generated config. | Appended to the config — the default one or an inline one — as a top-level `packs:` block. |
-| `lockFile` | The project's `mockly.lock`, copied next to the generated config before start so its pins are used. | Copied to `/config/mockly.lock`. |
-| `updateLock` | Write the lock Mockly ended up with back to `lockFile`, only if it changed. **Off by default**: a test run never rewrites a committed lock on its own. | — |
+| `packs` | Pack references (the `ref` of a `packs:` entry), written to the generated config. | Appended to the config — the default one or an inline one — as a top-level `packs:` block. An inline config with a `packs:` block of its own is an error: list every pack in one place. |
+| `lockFile` | The project's `mockly.lock`, copied next to the generated config before start so its pins are used. Starting fails when it does not exist, unless `updateLock` is set (the write-back then creates it). | Copied to `/config/mockly.lock`; starting fails when it does not exist. |
+| `updateLock` | Write the lock Mockly ended up with back to `lockFile`, only if it changed; it needs a `lockFile`. **Off by default**: a test run never rewrites a committed lock on its own. | — (the lock Mockly writes stays in the container; run `mockly fetch`) |
 | `frozenLockfile`, `offline`, `denyYanked` | `mockly start --frozen-lockfile` / `--offline` / `--deny-yanked`. | The same flags on the container's command. |
 | `registryTokens` | Registry host → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only. Each client exports the name encoding (`registryTokenEnvVar` and friends). | Set in the container's environment. |
 | `cacheDir` | — (the usual `MOCKLY_CACHE_DIR` / user cache, shared with the CLI) | A host directory bind-mounted as the pack cache (`MOCKLY_CACHE_DIR=/cache`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 | exposed ports | — | Expose the ports a pack's own servers listen on. |
+| `startupTimeout` | How long a start attempt waits for the management API. It must be positive (zero or less is an error, except Go's zero value, which means the default). A start that times out fails; only port conflicts are retried. | — (each module's own readiness wait; .NET's `WithOptions` takes `StartupTimeout`) |
+
+The startup timeout defaults differ per driver:
+
+| Driver | Default startup timeout |
+|---|---|
+| Go | 15 s (`DefaultStartupTimeout`) |
+| Rust | 5 s |
+| Node.js, Java, Kotlin, .NET, Python, PHP | 10 s |
 
 Drivers write the generated config to a temporary directory of their own,
 since `mockly start` reads and writes `mockly.lock` next to the config. A
@@ -62,6 +72,41 @@ registry. Run `mockly fetch` (or set `updateLock` once) to pin new packs.
 Go takes the options as `Options` fields, Rust as a `PackOptions` passed to
 `create_with_packs` / `ensure_with_packs`, and the Elixir Testcontainers
 module as `with_packs/2` and friends — see each client's page.
+
+### Limitations
+
+- **Pack entries are references only.** The clients write `- ref: <ref>`
+  and nothing else: there is no `port_offset`, `path_prefix` or `allow` yet
+  (see [Declare packs](../packs/using-packs.md#declare-packs-in-mocklyyaml)).
+  A pack's servers bind the ports the pack declares, so parallel tests that
+  start the same pack, or a port that is already in use, collide.
+- **`allow:`-gated features stay off.** Without `allow`, a pack's webhooks,
+  SNMP traps and global faults are disabled (see
+  [Capabilities](../packs/using-packs.md#capabilities-allow)).
+- **Workaround:** use a Testcontainers module with an inline config that
+  declares the packs itself — each container has its own ports, and the
+  entries can carry `port_offset`, `path_prefix` and `allow`. Don't also pass
+  the packs option then: a second `packs:` block is an error.
+
+  ```yaml
+  packs:
+    - ref: registry.example.com/acme/payments:^1.0.0
+      port_offset: 100
+      allow: [webhooks]
+  ```
+
+- **Minimum Mockly version.** `offline` and `denyYanked` need a Mockly that
+  has `mockly start --offline` / `--deny-yanked`: the release after
+  v0.18.0. The drivers download their own default version (v0.18.0 for Go,
+  Node.js, Java, Kotlin, Python, PHP and Rust; v0.1.0 for .NET), so set the
+  version (or `MOCKLY_VERSION`) to a newer one to use them. The
+  Testcontainers modules run `ghcr.io/dever-labs/mockly:latest` by default.
+- **The Testcontainers cache dir must be writable by UID 65532**, the user
+  the image runs as, for downloads and `--frozen-lockfile`:
+
+  ```sh
+  mkdir -p .mockly-cache && sudo chown 65532:65532 .mockly-cache
+  ```
 
 ## Go
 
@@ -332,6 +377,19 @@ container.add_mock(&Mock {
 let response = reqwest::blocking::get(format!("{}/ping", container.http_base()))?;
 ```
 
+### Elixir
+
+```elixir
+config = Mockly.Testcontainers.Container.new()
+{:ok, container} = Testcontainers.start_container(config)
+api = Mockly.Testcontainers.Container.api_base_url(container)
+{:ok, _} = Mockly.Testcontainers.Client.add_mock(api, %{
+  "id" => "ping",
+  "request" => %{"method" => "GET", "path" => "/ping"},
+  "response" => %{"status" => 200, "body" => ~s({"ok":true})}
+})
+```
+
 Full references:
 - [Go](go.md)
 - [Node.js / TypeScript](node.md)
@@ -341,5 +399,6 @@ Full references:
 - [Python](python.md)
 - [PHP](php.md)
 - [Rust](rust.md)
+- [Elixir](elixir.md)
 
 ---

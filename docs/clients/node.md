@@ -93,12 +93,12 @@ const server = await MocklyServer.create({
 | Option | Description |
 |---|---|
 | `packs` | Pack references, written to the generated config's `packs:` list. |
-| `lockFile` | The project's `mockly.lock`. Copied next to the generated config before start (when it exists), so the versions it pins are used. |
+| `lockFile` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `updateLock` is set (the write-back then creates it). |
 | `updateLock` | After a successful start, write the lock Mockly ended up with back to `lockFile` if it changed. Default `false`, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozenLockfile` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `offline` | `mockly start --offline`: take packs from the lock and the local cache only. |
 | `denyYanked` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
-| `startupTimeoutMs` | How long each start attempt waits for the management API (default 10000). |
+| `startupTimeoutMs` | How long each start attempt waits for the management API (default 10000; must be positive). |
 | `registryTokens` | Registry host (`host[:port]`) → token, set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`registryTokenEnvVar(host)` gives the name). |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache

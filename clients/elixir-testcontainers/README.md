@@ -77,8 +77,8 @@ dependency.
 | `with_inline_config/2` | Replace the inline `mockly.yaml` written into the container. |
 | `with_wait_timeout/2` | Override the readiness-wait timeout (ms). |
 | `with_reuse/2` | Reuse an already-running container (testcontainers "reuse" mode). |
-| `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`) to the config's top-level `packs:` block (default or inline config). |
-| `with_lock_file/2` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
+| `with_packs/2` | Append mock packs (references as in a `packs:` entry's `ref`) to the config as a top-level `packs:` block (default or inline config). Building raises when the inline config has a `packs:` block of its own. |
+| `with_lock_file/2` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. Building raises when the file can't be read. |
 | `with_frozen_lockfile/1`, `with_offline/1`, `with_deny_yanked/1` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `with_registry_token/3` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment (raises `ArgumentError` for an invalid host; `inspect/1` of the struct leaves the environment out). |
 | `with_cache_dir/2` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
@@ -142,9 +142,10 @@ down from full client parity:
 - A CI workflow of its own running this package's unit tests. (Its
   integration tests run in `ci.yml`'s `test-testcontainers` job, against an
   image built from the checkout, with the other testcontainers modules'.)
-- `mkdocs` / `docs/` entries and a "driver" (non-Docker) Elixir package —
-  see the issue for the open question of whether a standalone driver is
-  wanted in addition to this testcontainers module.
+- A "driver" (non-Docker) Elixir package — see the issue for the open
+  question of whether a standalone driver is wanted in addition to this
+  testcontainers module. (The docs site has a page for this module:
+  `docs/clients/elixir.md`.)
 - Wiring the version into release-please.
 
 See [dever-labs/mockly#371](https://github.com/dever-labs/mockly/issues/371)

@@ -89,7 +89,7 @@ MocklyServer server = MocklyServer.create(MocklyConfig.builder()
 | Builder method | Description |
 |---|---|
 | `pack(ref)` / `packs(list)` | Pack references, written to the generated config's `packs:` list. |
-| `lockFile(path)` | The project's `mockly.lock`. Copied next to the generated config before start (when it exists), so the versions it pins are used. |
+| `lockFile(path)` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `updateLock(true)` is set (the write-back then creates it). |
 | `updateLock(boolean)` | After a successful start, write the lock Mockly ended up with back to the lock file if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozenLockfile(boolean)` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `offline(boolean)` | `mockly start --offline`: take packs from the lock and the local cache only. |

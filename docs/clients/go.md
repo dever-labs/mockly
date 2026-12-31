@@ -97,12 +97,12 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 | Field | Description |
 |---|---|
 | `Packs []string` | Pack references, written to the generated config's `packs:` list. |
-| `LockFile string` | The project's `mockly.lock`. Copied next to the generated config before start (when it exists), so the versions it pins are used. |
+| `LockFile string` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `UpdateLock` is set (the write-back then creates it). |
 | `UpdateLock bool` | After a successful start, write the lock Mockly ended up with back to `LockFile` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `FrozenLockfile bool` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
 | `Offline bool` | `mockly start --offline`: take packs from the lock and the local cache only. |
 | `DenyYanked bool` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
-| `StartupTimeout time.Duration` | How long each start attempt waits for the management API (zero: 15s). |
+| `StartupTimeout time.Duration` | How long each start attempt waits for the management API (zero, the zero value: 15s; negative is an error). |
 | `RegistryTokens RegistryTokens` | Registry host (`host[:port]`) → token (a `map[string]string`), set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`mocklydriver.RegistryTokenEnvVar(host)` gives the name). Printing it with `fmt` shows the hosts, not the tokens. |
 
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache

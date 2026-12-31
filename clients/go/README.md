@@ -112,7 +112,22 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 })
 ```
 
-A pack's mocks are served on the ports the pack declares. The Testcontainers module has `WithPacks`, `WithLockFile`, `WithFrozenLockfile`, `WithOffline`, `WithDenyYanked`, `WithRegistryTokens`, `WithCacheDir` and `WithExposedPorts`. See [Using packs](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md).
+`Options.PackEntries` takes packs with remaps and capabilities (`PortOffset`, `PathPrefix`, `Allow`), checked with mockly's own rules before anything starts, and `PackID(ref)` turns a reference into the `host/namespace/name` id `InPack` takes (a host-less ref resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`):
+
+```go
+server, err := mocklydriver.Create(mocklydriver.Options{
+    PackEntries: []mocklydriver.PackEntry{{
+        Ref:        "registry.example.com/acme/hooks:^1.0.0",
+        PortOffset: 100, // the pack's port 8080 is served on 8180
+        PathPrefix: "/hooks",
+        Allow:      []string{mocklydriver.AllowWebhooks},
+    }},
+})
+id, _ := mocklydriver.PackID("registry.example.com/acme/hooks:^1.0.0") // "registry.example.com/acme/hooks"
+calls, err := server.GetCalls("hook", mocklydriver.InPack(id))
+```
+
+A pack's mocks are served on the ports the pack declares, plus its `PortOffset`. The Testcontainers module has `WithPacks`, `WithPackEntries`, `PackID`, `WithLockFile`, `WithFrozenLockfile`, `WithOffline`, `WithDenyYanked`, `WithRegistryTokens`, `WithCacheDir` and `WithExposedPorts`. See [Using packs](https://github.com/dever-labs/mockly/blob/main/docs/packs/using-packs.md).
 
 ### `Server` fields
 
@@ -155,6 +170,7 @@ type FaultConfig struct {
 type Options struct {
     Scenarios      []Scenario
     Packs          []string          // mock pack refs for the config's packs:
+    PackEntries    []PackEntry       // packs with PortOffset, PathPrefix, Allow
     LockFile       string            // project mockly.lock, copied in before start
     UpdateLock     bool              // write a changed lock back to LockFile
     FrozenLockfile bool              // --frozen-lockfile

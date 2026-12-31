@@ -582,8 +582,22 @@ func checkOptions(opts Options) error {
 			return fmt.Errorf("mocklydriver: lockFile %s does not exist", opts.LockFile)
 		}
 	}
+	for _, e := range opts.packEntries() {
+		if err := e.Validate(); err != nil {
+			return fmt.Errorf("mocklydriver: %w", err)
+		}
+	}
 	_, err := registryTokenEnv(opts.RegistryTokens)
 	return err
+}
+
+// packEntries is Packs followed by PackEntries, in the order they are written.
+func (o Options) packEntries() []PackEntry {
+	out := make([]PackEntry, 0, len(o.Packs)+len(o.PackEntries))
+	for _, ref := range o.Packs {
+		out = append(out, PackEntry{Ref: ref})
+	}
+	return append(out, o.PackEntries...)
 }
 
 // start writes a config file (and the project's mockly.lock, if any) to a
@@ -761,10 +775,10 @@ func (s *Server) writeConfig(dir string, opts Options) (string, error) {
 		}
 	}
 
-	if len(opts.Packs) > 0 {
+	if entries := opts.packEntries(); len(entries) > 0 {
 		sb.WriteString("packs:\n")
-		for _, ref := range opts.Packs {
-			sb.WriteString(fmt.Sprintf("  - ref: %s\n", yamlStr(ref)))
+		for _, e := range entries {
+			sb.WriteString(e.yaml())
 		}
 	}
 

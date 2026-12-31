@@ -96,6 +96,9 @@ type Options struct {
 	// Packs are mock pack references ("[host/]namespace/name[:tag]", the
 	// ref of a mockly.yaml packs: entry) merged into the server at startup.
 	Packs []string
+	// PackEntries are packs with remaps or capabilities (port offset, path
+	// prefix, allow), written after Packs.
+	PackEntries []PackEntry
 	// LockFile is the path of the project's mockly.lock. It is copied next
 	// to the generated config before start, so the versions it pins are
 	// used. Create fails when the file does not exist, unless UpdateLock is

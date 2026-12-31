@@ -97,6 +97,7 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 | Field | Description |
 |---|---|
 | `Packs []string` | Pack references, written to the generated config's `packs:` list. |
+| `PackEntries []PackEntry` | Packs with [remaps](../packs/using-packs.md#remaps-path_prefix-and-port_offset) and [capabilities](../packs/using-packs.md#capabilities-allow), written after `Packs`: `Ref`, `PortOffset` (0–65534), `PathPrefix` (`/orders`, `/api/v2`) and `Allow` (`AllowWebhooks`, `AllowSNMPTraps`, `AllowLocalNetwork`, `AllowGlobalFaults`). `Create` checks them with mockly's own rules (`PackEntry.Validate`) before anything starts. |
 | `LockFile string` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `UpdateLock` is set (the write-back then creates it). |
 | `UpdateLock bool` | After a successful start, write the lock Mockly ended up with back to `LockFile` if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `FrozenLockfile bool` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
@@ -105,9 +106,31 @@ server, err := mocklydriver.Create(mocklydriver.Options{
 | `StartupTimeout time.Duration` | How long each start attempt waits for the management API (zero, the zero value: 15s; negative is an error). |
 | `RegistryTokens RegistryTokens` | Registry host (`host[:port]`) → token (a `map[string]string`), set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`mocklydriver.RegistryTokenEnvVar(host)` gives the name). Printing it with `fmt`, `encoding/json` or `log/slog` shows the hosts, not the tokens. Two hosts that are the same registry are an error (`RegistryTokenEnvVars` does the mapping and the check). |
 
+A pack that needs a port of its own and may fire its webhooks:
+
+```go
+const ref = "mockly-registry.acme.internal/orders-team/orders-api:^1.4.0"
+server, err := mocklydriver.Create(mocklydriver.Options{
+    PackEntries: []mocklydriver.PackEntry{{
+        Ref:        ref,
+        PortOffset: 100,    // the pack's HTTP port 8080 becomes 8180
+        PathPrefix: "/orders",
+        Allow:      []string{mocklydriver.AllowWebhooks, mocklydriver.AllowLocalNetwork},
+    }},
+})
+// http://127.0.0.1:8180/orders/... now answers with the pack's mocks.
+pack, err := mocklydriver.PackID(ref) // "mockly-registry.acme.internal/orders-team/orders-api"
+calls, err := server.GetCalls("create-order", mocklydriver.InPack(pack))
+```
+
+`PackID(ref)` gives the `host/namespace/name` id that `InPack` takes, reading
+the reference as mockly does: a reference without a host resolves against
+`MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`
+(`PackIDWithDefaultHost` takes the host explicitly).
+
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
 directory), shared with the `mockly` CLI. A pack's mocks are served on the
-ports the pack declares — an HTTP pack on its own port is reachable at
+ports the pack declares, plus its `PortOffset` — an HTTP pack on its own port is reachable at
 `http://127.0.0.1:<that port>`, not at `server.HTTPBase`. Address a pack's
 mocks, scenarios and state with `mocklydriver.InPack(...)`.
 
@@ -487,11 +510,17 @@ func TestReturnsUserFromContainer(t *testing.T) {
 - `Run(ctx, opts...)` to start the container
 - `WithImage(image)` and `WithInlineConfig(yaml)` startup options
 - Mock packs: `WithPacks(refs...)` (appended to the config as `packs:`),
+  `WithPackEntries(entries...)` (packs with `PortOffset`, `PathPrefix` and
+  `Allow`; see `mocklydriver.PackEntry`), `PackID(ref)` (the id `InPack`
+  takes; a host-less ref resolves against `mockly-packs.dever.dk`, since the
+  container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`),
   `WithLockFile(hostPath)` (copied to `/config/mockly.lock`),
   `WithFrozenLockfile()`, `WithOffline()`, `WithDenyYanked()`, `WithRegistryTokens(map)` (container
   environment), `WithCacheDir(hostDir)` (bind-mounted as `MOCKLY_CACHE_DIR`;
   must be writable by UID 65532 for downloads and `--frozen-lockfile`) and
-  `WithExposedPorts(ports...)` for ports a pack's own servers listen on
+  `WithExposedPorts(ports...)` for ports a pack's own servers listen on —
+  the pack's port plus its `PortOffset`, e.g. `WithExposedPorts("8180/tcp")`
+  for a pack on 8080 with `PortOffset: 100`
 - `HTTPBase(ctx)` / `APIBase(ctx)`
 - `AddMock`, `DeleteMock`, `Reset`
 - `ActivateScenario`, `DeactivateScenario`

@@ -195,6 +195,12 @@ public class MocklyConfig {
             return this;
         }
 
+        /**
+         * How long to wait for the server to be ready, in milliseconds (default 10000). It must
+         * be positive: {@link #build()} fails otherwise.
+         * @param startupTimeoutMs startup timeout in milliseconds
+         * @return this builder
+         */
         public Builder startupTimeoutMs(int startupTimeoutMs) {
             this.startupTimeoutMs = startupTimeoutMs;
             return this;
@@ -232,8 +238,9 @@ public class MocklyConfig {
         }
 
         /**
-         * The project's {@code mockly.lock}: when it exists it is copied next to the
-         * generated config before start, so the versions it pins are used.
+         * The project's {@code mockly.lock}: copied next to the generated config before
+         * start, so the versions it pins are used. Starting fails when it does not exist,
+         * unless {@link #updateLock(boolean)} is set (the write-back then creates it).
          * @param lockFile lock file path
          * @return this builder
          */
@@ -247,8 +254,8 @@ public class MocklyConfig {
         }
 
         /**
-         * Write the lock Mockly ended up with back to the lock file (only when it changed).
-         * Off by default, so tests never rewrite a committed lock on their own.
+         * Write the lock Mockly ended up with back to the lock file (only when it changed),
+         * which {@link #build()} requires. Off by default, so tests never rewrite a committed lock on their own.
          * @param updateLock true to write the lock back
          * @return this builder
          */
@@ -309,12 +316,20 @@ public class MocklyConfig {
         /**
          * Builds the config.
          * @return the config
-         * @throws IllegalStateException for {@code offline} with {@code denyYanked}, which mockly refuses
+         * @throws IllegalStateException for {@code offline} with {@code denyYanked}, which mockly
+         *     refuses, a non-positive {@code startupTimeoutMs}, or {@code updateLock} without a
+         *     {@code lockFile}
          */
         public MocklyConfig build() {
             if (offline && denyYanked) {
                 throw new IllegalStateException("denyYanked can't be combined with offline: "
                         + "--deny-yanked reads each pack's yank state from the registry");
+            }
+            if (startupTimeoutMs <= 0) {
+                throw new IllegalStateException("startupTimeoutMs must be positive, got " + startupTimeoutMs);
+            }
+            if (updateLock && lockFile == null) {
+                throw new IllegalStateException("updateLock needs a lockFile to write the lock back to");
             }
             return new MocklyConfig(this);
         }

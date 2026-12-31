@@ -90,6 +90,33 @@ class MocklyPacksTest {
     }
 
     @Test
+    void nonPositiveStartupTimeoutIsRejectedAtBuild() {
+        for (int ms : new int[] {0, -1}) {
+            IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> MocklyConfig.builder().startupTimeoutMs(ms).build());
+            assertTrue(e.getMessage().contains("startupTimeoutMs must be positive"), e.getMessage());
+        }
+    }
+
+    @Test
+    void updateLockWithoutLockFileIsRejectedAtBuild() {
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> MocklyConfig.builder().updateLock(true).build());
+        assertTrue(e.getMessage().contains("updateLock needs a lockFile"), e.getMessage());
+    }
+
+    @Test
+    void missingLockFileFailsFastWithoutUpdateLock() {
+        Path lock = dir.resolve("missing.lock");
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> start(MocklyConfig.builder().pack("a/b:1.0.0").lockFile(lock)));
+        assertEquals("lockFile " + lock + " does not exist", e.getMessage());
+        assertFalse(Files.exists(dir.resolve("record.json")));
+        assertThrows(IllegalArgumentException.class,
+                () -> MocklyServer.ensure(MocklyConfig.builder().binaryPath(fake.toString()).lockFile(lock).build()));
+    }
+
+    @Test
     void lockIsCopiedInAndNotWrittenBackByDefault() throws Exception {
         Path lock = dir.resolve("project.lock");
         Files.writeString(lock, "version: 1\nend: true\n");

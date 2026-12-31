@@ -61,14 +61,23 @@ public class MocklyServer implements AutoCloseable {
     // Factory methods
     // -------------------------------------------------------------------------
 
+    /**
+     * Starts Mockly using an already-installed binary.
+     * @param config the config
+     * @return the running server
+     * @throws IllegalArgumentException for an invalid registry host, or a lock file that does not
+     *     exist without {@code updateLock}
+     * @throws IOException if Mockly can't be started
+     * @throws InterruptedException if interrupted while waiting for Mockly
+     */
     public static MocklyServer create(MocklyConfig config) throws IOException, InterruptedException {
-        RegistryTokens.toEnv(config.getRegistryTokens()); // fail fast on an invalid host
+        checkConfig(config);
         String binaryPath = resolveBinaryPath(config);
         return startWithRetry(binaryPath, config, 3);
     }
 
     public static MocklyServer ensure(MocklyConfig config) throws IOException, InterruptedException {
-        RegistryTokens.toEnv(config.getRegistryTokens()); // fail fast on an invalid host
+        checkConfig(config);
         String binaryPath = config.getBinaryPath();
         if (binaryPath == null) {
             MocklyInstaller.InstallOptions opts = MocklyInstaller.InstallOptions.builder()
@@ -78,6 +87,15 @@ public class MocklyServer implements AutoCloseable {
             binaryPath = MocklyInstaller.install(opts);
         }
         return startWithRetry(binaryPath, config, 3);
+    }
+
+    /** Rejects a config that can't start, before anything is installed or started. */
+    private static void checkConfig(MocklyConfig config) {
+        RegistryTokens.toEnv(config.getRegistryTokens()); // fail fast on an invalid host
+        Path lock = config.getLockFile();
+        if (lock != null && !config.isUpdateLock() && !Files.exists(lock)) {
+            throw new IllegalArgumentException("lockFile " + lock + " does not exist");
+        }
     }
 
     // -------------------------------------------------------------------------

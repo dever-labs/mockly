@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
 
 /**
  * Manages a Mockly server process lifecycle and exposes the Management REST API.
@@ -448,7 +449,7 @@ public class MocklyServer implements AutoCloseable {
         Path dir = Files.createTempDirectory("mockly-");
         Path configFile;
         try {
-            configFile = writeConfig(dir, httpPort, apiPort, config.getScenarios(), config.getPacks());
+            configFile = writeConfig(dir, httpPort, apiPort, config.getScenarios(), config.getPackEntries());
             if (config.getLockFile() != null && Files.exists(config.getLockFile())) {
                 Files.copy(config.getLockFile(), dir.resolve("mockly.lock"));
             }
@@ -530,7 +531,7 @@ public class MocklyServer implements AutoCloseable {
         return writeConfig(Files.createTempDirectory("mockly-"), httpPort, apiPort, scenarios, List.of());
     }
 
-    private static Path writeConfig(Path dir, int httpPort, int apiPort, List<Scenario> scenarios, List<String> packs)
+    private static Path writeConfig(Path dir, int httpPort, int apiPort, List<Scenario> scenarios, List<PackEntry> packs)
             throws IOException {
         StringBuilder yaml = new StringBuilder();
         yaml.append("mockly:\n  api:\n    port: ").append(apiPort)
@@ -577,8 +578,21 @@ public class MocklyServer implements AutoCloseable {
 
         if (packs != null && !packs.isEmpty()) {
             yaml.append("packs:\n");
-            for (String ref : packs) {
-                yaml.append("  - ref: ").append(yamlStr(ref)).append("\n");
+            for (PackEntry p : packs) {
+                yaml.append("  - ref: ").append(yamlStr(p.getRef())).append("\n");
+                if (p.getPathPrefix() != null && !p.getPathPrefix().isEmpty()) {
+                    yaml.append("    path_prefix: ").append(yamlStr(p.getPathPrefix())).append("\n");
+                }
+                if (p.getPortOffset() != 0) {
+                    yaml.append("    port_offset: ").append(p.getPortOffset()).append("\n");
+                }
+                if (!p.getAllow().isEmpty()) {
+                    StringJoiner allow = new StringJoiner(", ", "[", "]");
+                    for (String a : p.getAllow()) {
+                        allow.add(yamlStr(a));
+                    }
+                    yaml.append("    allow: ").append(allow).append("\n");
+                }
             }
         }
 

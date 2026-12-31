@@ -63,6 +63,18 @@ class MocklyPacksTest {
     }
 
     @Test
+    void packEntriesAreWrittenToTheConfig() throws Exception {
+        MocklyConfig.Builder b = MocklyConfig.builder().pack("a/plain:1.0.0")
+                .pack(PackEntry.of("localhost:5000/acme/hooks:1.0.0").withPortOffset(100).withPathPrefix("/hooks")
+                        .withAllow(PackEntry.WEBHOOKS, PackEntry.LOCAL_NETWORK));
+        assertEquals(java.util.List.of("a/plain:1.0.0", "localhost:5000/acme/hooks:1.0.0"), b.build().getPacks());
+        start(b);
+        String rec = record();
+        assertTrue(rec.contains("packs:\\n  - ref: 'a/plain:1.0.0'\\n  - ref: 'localhost:5000/acme/hooks:1.0.0'\\n"
+                + "    path_prefix: '/hooks'\\n    port_offset: 100\\n    allow: ['webhooks', 'local-network']\\n"), rec);
+    }
+
+    @Test
     void noPacksNoPacksBlock() throws Exception {
         start(MocklyConfig.builder());
         assertFalse(record().contains("packs:"));

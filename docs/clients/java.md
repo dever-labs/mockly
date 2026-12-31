@@ -89,6 +89,7 @@ MocklyServer server = MocklyServer.create(MocklyConfig.builder()
 | Builder method | Description |
 |---|---|
 | `pack(ref)` / `packs(list)` | Pack references, written to the generated config's `packs:` list. |
+| `pack(PackEntry)` / `packEntries(list)` | Packs with [remaps](../packs/using-packs.md#remaps-path_prefix-and-port_offset) and [capabilities](../packs/using-packs.md#capabilities-allow): `PackEntry.of(ref)` with `withPortOffset(int)` (0–65534), `withPathPrefix(String)` (`/orders`, `/api/v2`) and `withAllow(String...)` (`PackEntry.WEBHOOKS`, `SNMP_TRAPS`, `LOCAL_NETWORK`, `GLOBAL_FAULTS`). Checked with mockly's own rules (`PackEntry.validate()`) when added. |
 | `lockFile(path)` | The project's `mockly.lock`. Copied next to the generated config before start, so the versions it pins are used. Starting fails when it does not exist, unless `updateLock(true)` is set (the write-back then creates it). |
 | `updateLock(boolean)` | After a successful start, write the lock Mockly ended up with back to the lock file if it changed. Off by default, so tests never rewrite a committed lock on their own; turn it on (or run `mockly fetch`) to pin new packs. |
 | `frozenLockfile(boolean)` | `mockly start --frozen-lockfile`: fail unless the lock pins exactly the declared packs, and verify every pack against it. |
@@ -96,9 +97,28 @@ MocklyServer server = MocklyServer.create(MocklyConfig.builder()
 | `denyYanked(boolean)` | `mockly start --deny-yanked`: fail instead of warning when a pack version in use was [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Needs the network: combined with offline, starting fails before mockly runs. |
 | `registryToken(host, token)` / `registryTokens(map)` | Set as `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only (`RegistryTokens.envVarName(host)` gives the name). |
 
+A pack that needs a port of its own and may fire its webhooks:
+
+```java
+String ref = "mockly-registry.acme.internal/orders-team/orders-api:^1.4.0";
+MocklyServer server = MocklyServer.create(MocklyConfig.builder()
+    .pack(PackEntry.of(ref)
+        .withPortOffset(100)          // the pack's HTTP port 8080 becomes 8180
+        .withPathPrefix("/orders")
+        .withAllow(PackEntry.WEBHOOKS, PackEntry.LOCAL_NETWORK))
+    .build());
+CallSummary calls = server.getCalls("create-order", PackEntry.packId(ref));
+```
+
+`PackEntry.packId(ref)` returns the `host/namespace/name` id the `pack`
+overloads take, reading the reference as mockly does: a reference without a
+host resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else
+`mockly-packs.dever.dk` (`PackEntry.packId(ref, defaultHost)` names it
+explicitly).
+
 The pack cache is the usual one (`MOCKLY_CACHE_DIR`, or the user cache
 directory), shared with the `mockly` CLI. A pack's mocks are served on the
-ports the pack declares — an HTTP pack on its own port is reachable at
+ports the pack declares, plus its port offset — an HTTP pack on its own port is reachable at
 `http://127.0.0.1:<that port>`, not at the server's HTTP base.
 
 ## API reference
@@ -413,11 +433,15 @@ class PaymentServiceTest {
 
 - `new MocklyContainer()` / `withInlineConfig(yaml)`
 - Mock packs: `withPacks(refs...)` (appended to the config as `packs:`),
+  `withPackEntries(entries...)` (`PackEntry` with a port offset, path prefix
+  and allow list), `MocklyContainer.packId(ref)` (the id the `pack` overloads
+  take; a host-less ref resolves against `mockly-packs.dever.dk`, since the
+  container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST`),
   `withLockFile(path)` (copied to `/config/mockly.lock`), `withFrozenLockfile()`,
   `withOffline()`, `withDenyYanked()`, `withRegistryToken(host, token)` (container environment),
   `withCacheDir(path)` (bind-mounted as `MOCKLY_CACHE_DIR`; writable by UID
   65532 for downloads and `--frozen-lockfile`); expose the ports a pack's own
-  servers listen on with `addExposedPort(port)`
+  servers listen on — the pack's port plus its port offset — with `addExposedPort(port)`
 - `getHttpBase()` / `getApiBase()`
 - `addMock`, `deleteMock`, `reset`
 - `activateScenario`, `deactivateScenario`

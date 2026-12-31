@@ -96,12 +96,24 @@ Use the driver client when you prefer starting the Mockly binary directly in the
 | API | Description |
 |---|---|
 | `withPacks(String... refs)` | Append a top-level `packs:` block to the config (default or inline). |
+| `withPackEntries(PackEntry... entries)` | The same for packs with remaps and capabilities (`io.mockly.driver.PackEntry`: `withPortOffset`, `withPathPrefix`, `withAllow`), checked with mockly's own rules. |
+| `MocklyContainer.packId(ref)` | The `host/namespace/name` the `pack` overloads take. A host-less ref resolves against `mockly-packs.dever.dk`: the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST` (use `PackEntry.packId(ref, host)` if you set it in the container). |
 | `withLockFile(Path)` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. |
 | `withFrozenLockfile()` / `withOffline()` / `withDenyYanked()` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. |
 | `withRegistryToken(host, token)` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
 | `withCacheDir(Path)` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
 
-A pack's mocks are served on the ports the pack declares; expose them with `addExposedPort(port)` and read them with `getMappedPort(port)`.
+A pack's mocks are served on the ports the pack declares, plus its port offset; expose them with `addExposedPort(port)` and read them with `getMappedPort(port)`:
+
+```java
+String ref = "registry.example.com/acme/hooks:^1.0.0";
+MocklyContainer mockly = new MocklyContainer()
+    .withPackEntries(PackEntry.of(ref).withPortOffset(100).withAllow(PackEntry.WEBHOOKS));
+mockly.addExposedPort(8180); // the pack's 8080 + 100
+mockly.start();
+String hooksBase = "http://" + mockly.getHost() + ":" + mockly.getMappedPort(8180);
+mockly.waitForCalls("hook", 1, Duration.ofSeconds(5), MocklyContainer.packId(ref));
+```
 
 ### Custom YAML config
 

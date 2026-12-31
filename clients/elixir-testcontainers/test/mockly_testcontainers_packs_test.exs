@@ -67,7 +67,6 @@ defmodule Mockly.Testcontainers.PacksTest do
       |> Container.with_frozen_lockfile()
       |> Container.with_offline()
       |> Container.with_offline()
-      |> Container.with_deny_yanked()
       |> Container.with_registry_token("localhost:5055", "tok")
       |> Container.with_cache_dir("/host/cache")
       |> Container.with_exposed_port(8080)
@@ -79,8 +78,7 @@ defmodule Mockly.Testcontainers.PacksTest do
              "-c",
              "/config/mockly.yaml",
              "--frozen-lockfile",
-             "--offline",
-             "--deny-yanked"
+             "--offline"
            ]
 
     assert built.environment["MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055"] == "tok"
@@ -90,6 +88,18 @@ defmodule Mockly.Testcontainers.PacksTest do
 
     assert {8080, nil} in built.exposed_ports
     refute inspect(config) =~ "tok"
+  end
+
+  test "deny-yanked adds its flag" do
+    built = Container.new() |> Container.with_deny_yanked() |> ContainerBuilder.build()
+    assert built.cmd == ["start", "-c", "/config/mockly.yaml", "--deny-yanked"]
+  end
+
+  test "deny-yanked with offline raises when building" do
+    config = Container.new() |> Container.with_offline() |> Container.with_deny_yanked()
+
+    error = assert_raise ArgumentError, fn -> ContainerBuilder.build(config) end
+    assert error.message =~ "can't be combined with with_offline/1"
   end
 
   test "an invalid registry host raises, naming the host and not the token" do

@@ -118,7 +118,11 @@ defmodule Mockly.Testcontainers.Container do
   @doc "Passes `--offline` to `mockly start`: packs come from the lock and the pack cache only."
   def with_offline(%__MODULE__{} = config), do: add_flag(config, "--offline")
 
-  @doc "Passes `--deny-yanked` to `mockly start`: fail instead of warning when a pack version in use was yanked."
+  @doc """
+  Passes `--deny-yanked` to `mockly start`: fail instead of warning when a pack
+  version in use was yanked. It needs the network, so building the container
+  raises when it is combined with `with_offline/1`.
+  """
   def with_deny_yanked(%__MODULE__{} = config), do: add_flag(config, "--deny-yanked")
 
   @doc """
@@ -161,7 +165,15 @@ defmodule Mockly.Testcontainers.Container do
   end
 
   @doc false
-  def start_command(%__MODULE__{flags: flags}), do: ["start", "-c", @config_path | flags]
+  def start_command(%__MODULE__{flags: flags}) do
+    if "--offline" in flags and "--deny-yanked" in flags do
+      raise ArgumentError,
+            "with_deny_yanked/1 can't be combined with with_offline/1: " <>
+              "--deny-yanked reads each pack's yank state from the registry"
+    end
+
+    ["start", "-c", @config_path | flags]
+  end
 
   @doc false
   def lock_path, do: @lock_path

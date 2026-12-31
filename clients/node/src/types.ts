@@ -139,13 +139,14 @@ export interface MocklyServerOptions {
    */
   packs?: string[]
   /**
-   * Path of the project's `mockly.lock`. When it exists it is copied next to
-   * the generated config before start, so the versions it pins are used.
+   * Path of the project's `mockly.lock`. It is copied next to the generated
+   * config before start, so the versions it pins are used. Starting fails when
+   * it does not exist, unless `updateLock` is set (the write-back creates it).
    */
   lockFile?: string
   /**
    * Write the lock Mockly ended up with back to `lockFile` (only when it
-   * changed). Default `false`: tests never rewrite a committed lock on their own.
+   * changed), which it needs. Default `false`: tests never rewrite a committed lock on their own.
    */
   updateLock?: boolean
   /** Pass `--frozen-lockfile`: fail unless the lock pins exactly the declared packs. */
@@ -162,6 +163,6 @@ export interface MocklyServerOptions {
    * `MOCKLY_REGISTRY_TOKEN_<HOST>` on the mockly process only.
    */
   registryTokens?: Record<string, string>
-  /** How long each start attempt waits for the management API, in milliseconds (default 10000). */
+  /** How long each start attempt waits for the management API, in milliseconds (default 10000); must be positive. */
   startupTimeoutMs?: number
 }

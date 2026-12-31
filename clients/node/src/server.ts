@@ -499,6 +499,15 @@ function checkOptions(opts: MocklyServerOptions): void {
       "denyYanked can't be combined with offline: --deny-yanked reads each pack's yank state from the registry",
     )
   }
+  if (opts.startupTimeoutMs !== undefined && !(opts.startupTimeoutMs > 0)) {
+    throw new Error(`startupTimeoutMs must be positive, got ${opts.startupTimeoutMs}`)
+  }
+  if (opts.updateLock && !opts.lockFile) {
+    throw new Error('updateLock needs a lockFile to write the lock back to')
+  }
+  if (opts.lockFile && !opts.updateLock && !existsSync(opts.lockFile)) {
+    throw new Error(`lockFile ${opts.lockFile} does not exist`)
+  }
   registryTokenEnv(opts.registryTokens) // fail fast on an invalid host
 }
 

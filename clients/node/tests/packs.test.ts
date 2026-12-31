@@ -79,6 +79,27 @@ describe.skipIf(process.platform === 'win32')('starting with packs', () => {
     expect(Date.now() - t).toBeLessThan(5_000)
   })
 
+  it('rejects a non-positive startupTimeoutMs before starting', async () => {
+    for (const ms of [0, -1, Number.NaN]) {
+      await expect(MocklyServer.create({ startupTimeoutMs: ms })).rejects.toThrow('startupTimeoutMs must be positive')
+    }
+    expect(existsSync(join(dir, 'record.json'))).toBe(false)
+  })
+
+  it('rejects a lockFile that does not exist unless updateLock is set', async () => {
+    const lock = join(dir, 'missing.lock')
+    for (const start of [MocklyServer.create, MocklyServer.ensure]) {
+      await expect(start({ packs: ['a/b:1.0.0'], lockFile: lock }))
+        .rejects.toThrow(`lockFile ${lock} does not exist`)
+    }
+    expect(existsSync(join(dir, 'record.json'))).toBe(false)
+  })
+
+  it('rejects updateLock without a lockFile', async () => {
+    await expect(MocklyServer.create({ packs: ['a/b:1.0.0'], updateLock: true }))
+      .rejects.toThrow('updateLock needs a lockFile')
+  })
+
   it('removes its temporary lock when the write-back fails', async () => {
     const lock = join(dir, 'lock-is-a-dir')
     mkdirSync(lock) // renaming a file onto a directory fails

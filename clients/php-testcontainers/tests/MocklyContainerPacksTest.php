@@ -42,6 +42,36 @@ final class MocklyContainerPacksTest extends TestCase
         self::assertSame($want, (new MocklyContainer())->withInlineConfig('protocols: {}')->withPacks('a/b:1.0.0')->renderedConfig());
     }
 
+    public function testPacksWithAnInlineConfigThatHasPacksAreRejected(): void
+    {
+        $c = (new MocklyContainer())->withInlineConfig("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")->withPacks('a/b:1.0.0');
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('already has a top-level packs: block');
+        $c->renderedConfig();
+    }
+
+    public function testAnInlineConfigWithPacksAloneIsKept(): void
+    {
+        $yaml = "packs:\n  - ref: x/y:1.0.0\n";
+        self::assertSame($yaml, (new MocklyContainer())->withInlineConfig($yaml)->renderedConfig());
+    }
+
+    public function testMissingLockFileFailsAtStart(): void
+    {
+        $lock = sys_get_temp_dir() . '/mockly-missing-' . bin2hex(random_bytes(6)) . '.lock';
+        $c = (new MocklyContainer())->withPacks('a/b:1.0.0')->withLockFile($lock);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage("lockFile {$lock} does not exist");
+        $c->start(); // fails before reaching Docker
+    }
+
+    public function testRelativeMissingCacheDirIsMadeAbsolute(): void
+    {
+        $c = (new MocklyContainer())->withCacheDir('no-such-cache-dir');
+        $mounts = self::genericProperty($c, 'mounts');
+        self::assertSame(getcwd() . DIRECTORY_SEPARATOR . 'no-such-cache-dir', $mounts[0]->getSource());
+    }
+
     public function testNoPacksLeavesTheConfigAlone(): void
     {
         self::assertStringNotContainsString('packs:', (new MocklyContainer())->renderedConfig());
@@ -98,6 +128,8 @@ final class MocklyContainerPacksTest extends TestCase
         } catch (\InvalidArgumentException $e) {
             self::assertStringContainsString('bad host', $e->getMessage());
             self::assertStringNotContainsString('s3cr3t', $e->getMessage());
+            self::assertStringNotContainsString('s3cr3t', $e->getTraceAsString());
+            self::assertStringNotContainsString('s3cr3t', print_r($e->getTrace(), true));
         }
     }
 

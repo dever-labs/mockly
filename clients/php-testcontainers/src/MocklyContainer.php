@@ -87,7 +87,8 @@ final class MocklyContainer
     /**
      * Declares mock packs (references as in a `packs:` entry's `ref`), appended to the config —
      * the default one, withInlineConfig()'s or withScenarios()'s — as a top-level `packs:` block.
-     * A pack's mocks are served on the ports the pack declares: expose them with withExposedPort().
+     * An inline config with a `packs:` block of its own can't be combined with this: list every
+     * pack in one place. A pack's mocks are served on the ports the pack declares: expose them with withExposedPort().
      */
     public function withPacks(string ...$references): self
     {
@@ -98,8 +99,7 @@ final class MocklyContainer
 
     /**
      * Copies the project's mockly.lock (a host path) to CONTAINER_LOCK_PATH so the versions it
-     * pins are used. A file that does not exist when the container starts is skipped (with
-     * withFrozenLockfile() Mockly then fails).
+     * pins are used. start() fails when the file does not exist.
      */
     public function withLockFile(string $hostPath): self
     {
@@ -141,7 +141,7 @@ final class MocklyContainer
      *
      * @throws \InvalidArgumentException for an invalid host (the message names the host only)
      */
-    public function withRegistryToken(string $host, string $token): self
+    public function withRegistryToken(string $host, #[\SensitiveParameter] string $token): self
     {
         $this->container->withEnvironment([RegistryTokens::envVarName($host) => $token]);
 
@@ -151,15 +151,30 @@ final class MocklyContainer
     /**
      * Bind-mounts a host directory as the pack cache (MOCKLY_CACHE_DIR), so packs are not
      * downloaded on every run. The container runs as UID 65532, which must be able to write to
-     * it for downloads and --frozen-lockfile.
+     * it for downloads and --frozen-lockfile. A relative path is resolved against the working
+     * directory.
      */
     public function withCacheDir(string $hostDir): self
     {
         $this->container
             ->withEnvironment(['MOCKLY_CACHE_DIR' => self::CONTAINER_CACHE_DIR])
-            ->withMount(realpath($hostDir) ?: $hostDir, self::CONTAINER_CACHE_DIR);
+            ->withMount(realpath($hostDir) ?: self::absolutePath($hostDir), self::CONTAINER_CACHE_DIR);
 
         return $this;
+    }
+
+    /** $path made absolute against the working directory (Docker needs an absolute bind source). */
+    private static function absolutePath(string $path): string
+    {
+        if (str_starts_with($path, '/') || str_starts_with($path, '\\') || preg_match('~^[A-Za-z]:[\\\\/]~', $path) === 1) {
+            return $path;
+        }
+        $cwd = getcwd();
+        if ($cwd === false) {
+            throw new RuntimeException("Can't resolve the relative cache dir {$path}: the working directory is unknown");
+        }
+
+        return rtrim($cwd, '/\\') . DIRECTORY_SEPARATOR . $path;
     }
 
     /** Exposes another container port, e.g. one a pack's own server listens on (see getMappedPort()). */
@@ -177,7 +192,10 @@ final class MocklyContainer
             ?? throw new RuntimeException('MocklyContainer has not been started; call start() first.');
     }
 
-    /** @internal The config copied to the container: the configured YAML plus the packs: block. */
+    /**
+     * @internal The config copied to the container: the configured YAML plus the packs: block.
+     * @throws \InvalidArgumentException when withPacks() meets an inline config's own packs: block
+     */
     public function renderedConfig(): string
     {
         return ConfigRenderer::appendPacks($this->configYaml, $this->packs);
@@ -203,7 +221,10 @@ final class MocklyContainer
     {
         $command = $this->startCommand();
         $contents = [['content' => $this->renderedConfig(), 'target' => self::CONTAINER_CONFIG_PATH, 'mode' => 0o644]];
-        if ($this->lockFile !== null && is_file($this->lockFile)) {
+        if ($this->lockFile !== null) {
+            if (!is_file($this->lockFile)) {
+                throw new \InvalidArgumentException("lockFile {$this->lockFile} does not exist");
+            }
             $contents[] = ['content' => (string) file_get_contents($this->lockFile), 'target' => self::CONTAINER_LOCK_PATH, 'mode' => 0o644];
         }
         $this->container

@@ -82,11 +82,18 @@ final class ConfigRenderer
      * Appends a top-level packs: block for $packs to a config.
      *
      * @param list<string> $packs
+     * @throws \InvalidArgumentException when $yaml has a top-level packs: key already (YAML forbids
+     *     a duplicate key, and Mockly would see only one of the two lists)
      */
     public static function appendPacks(string $yaml, array $packs): string
     {
         if ($packs === []) {
             return $yaml;
+        }
+        if (preg_match('/^packs[ \t]*:/m', $yaml) === 1) {
+            throw new \InvalidArgumentException(
+                'the inline config already has a top-level packs: block; list every pack there or with withPacks(), not both'
+            );
         }
         if ($yaml !== '' && !str_ends_with($yaml, "\n")) {
             $yaml .= "\n";

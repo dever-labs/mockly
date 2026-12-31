@@ -77,4 +77,25 @@ final class ConfigRenderer
 
         return "\"{$escaped}\"";
     }
+
+    /**
+     * Appends a top-level packs: block for $packs to a config.
+     *
+     * @param list<string> $packs
+     */
+    public static function appendPacks(string $yaml, array $packs): string
+    {
+        if ($packs === []) {
+            return $yaml;
+        }
+        if ($yaml !== '' && !str_ends_with($yaml, "\n")) {
+            $yaml .= "\n";
+        }
+        $yaml .= "packs:\n";
+        foreach ($packs as $ref) {
+            $yaml .= '  - ref: ' . self::yamlStr($ref) . "\n";
+        }
+
+        return $yaml;
+    }
 }

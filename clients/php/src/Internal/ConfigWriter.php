@@ -18,8 +18,11 @@ final class ConfigWriter
     {
     }
 
-    /** @param list<Scenario>|null $scenarios */
-    public static function render(int $httpPort, int $apiPort, ?array $scenarios): string
+    /**
+     * @param list<Scenario>|null $scenarios
+     * @param list<string>|null $packs mock pack references for a top-level packs: block
+     */
+    public static function render(int $httpPort, int $apiPort, ?array $scenarios, ?array $packs = null): string
     {
         $lines = [
             'mockly:',
@@ -66,7 +69,70 @@ final class ConfigWriter
             }
         }
 
+        if (!empty($packs)) {
+            $lines[] = 'packs:';
+            foreach ($packs as $ref) {
+                $lines[] = '  - ref: ' . self::yamlStr($ref);
+            }
+        }
+
         return implode("\n", $lines) . "\n";
+    }
+
+    /**
+     * Writes mockly.yaml into a new temporary directory of its own (`mockly start`
+     * reads and writes mockly.lock next to the config) and returns its path.
+     *
+     * @param list<Scenario>|null $scenarios
+     * @param list<string>|null $packs
+     */
+    public static function writeToTempDir(int $httpPort, int $apiPort, ?array $scenarios, ?array $packs = null): string
+    {
+        $base = tempnam(sys_get_temp_dir(), 'mockly-');
+        if ($base === false) {
+            throw new \RuntimeException('Failed to create temporary config directory');
+        }
+        // tempnam() created a file; the directory takes its place.
+        unlink($base);
+        if (!mkdir($base, 0700)) {
+            throw new \RuntimeException('Failed to create temporary config directory');
+        }
+        $path = $base . DIRECTORY_SEPARATOR . 'mockly.yaml';
+        file_put_contents($path, self::render($httpPort, $apiPort, $scenarios, $packs));
+
+        return $path;
+    }
+
+    /** Removes a directory made by writeToTempDir(). */
+    public static function removeDir(string $dir): void
+    {
+        foreach (glob($dir . DIRECTORY_SEPARATOR . '{,.}[!.]*', GLOB_BRACE) ?: [] as $file) {
+            @unlink($file);
+        }
+        @rmdir($dir);
+    }
+
+    /** Writes the lock mockly used ($src) back to the project's lock ($dst) when it differs. */
+    public static function copyBackLock(string $src, string $dst): void
+    {
+        if (!is_file($src)) {
+            return; // no packs: mockly never wrote one
+        }
+        $data = (string) file_get_contents($src);
+        if (is_file($dst) && file_get_contents($dst) === $data) {
+            return;
+        }
+        $dir = dirname($dst);
+        $tmp = tempnam($dir === '' ? '.' : $dir, '.mockly.lock-');
+        if ($tmp === false) {
+            throw new \RuntimeException("Failed to write {$dst}");
+        }
+        file_put_contents($tmp, $data);
+        chmod($tmp, 0644);
+        if (!rename($tmp, $dst)) {
+            @unlink($tmp);
+            throw new \RuntimeException("Failed to write {$dst}");
+        }
     }
 
     /** @param list<Scenario>|null $scenarios */

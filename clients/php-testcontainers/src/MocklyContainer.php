@@ -31,12 +31,21 @@ final class MocklyContainer
     private const HTTP_PORT = 8090;
     private const API_PORT = 9091;
     private const CONTAINER_CONFIG_PATH = '/config/mockly.yaml';
+    /** Where withLockFile() puts the project's mockly.lock, next to the config. */
+    public const CONTAINER_LOCK_PATH = '/config/mockly.lock';
+    /** Where withCacheDir() mounts the pack cache. */
+    public const CONTAINER_CACHE_DIR = '/cache';
 
     private readonly GenericContainer $container;
     private ?StartedGenericContainer $started = null;
     private ?string $httpBase = null;
     private ?string $apiBase = null;
     private string $configYaml;
+    /** @var list<string> */
+    private array $packs = [];
+    private ?string $lockFile = null;
+    /** @var list<string> */
+    private array $flags = [];
 
     public function __construct(string $image = self::DEFAULT_IMAGE)
     {
@@ -61,13 +70,112 @@ final class MocklyContainer
         return $this;
     }
 
-    public function start(): self
+    /**
+     * Declares mock packs (references as in a `packs:` entry's `ref`), appended to the config —
+     * the default one, withInlineConfig()'s or withScenarios()'s — as a top-level `packs:` block.
+     * A pack's mocks are served on the ports the pack declares: expose them with withExposedPort().
+     */
+    public function withPacks(string ...$references): self
+    {
+        array_push($this->packs, ...$references);
+
+        return $this;
+    }
+
+    /**
+     * Copies the project's mockly.lock (a host path) to CONTAINER_LOCK_PATH so the versions it
+     * pins are used. A file that does not exist when the container starts is skipped (with
+     * withFrozenLockfile() Mockly then fails).
+     */
+    public function withLockFile(string $hostPath): self
+    {
+        $this->lockFile = $hostPath;
+
+        return $this;
+    }
+
+    /** Passes --frozen-lockfile to `mockly start`. */
+    public function withFrozenLockfile(): self
+    {
+        $this->flags = array_values(array_unique([...$this->flags, '--frozen-lockfile']));
+
+        return $this;
+    }
+
+    /** Passes --offline to `mockly start`: packs come from the lock and the pack cache only. */
+    public function withOffline(): self
+    {
+        $this->flags = array_values(array_unique([...$this->flags, '--offline']));
+
+        return $this;
+    }
+
+    /**
+     * Sets a registry's bearer token as MOCKLY_REGISTRY_TOKEN_<HOST> in the container's
+     * environment (see RegistryTokens::envVarName()).
+     *
+     * @throws \InvalidArgumentException for an invalid host (the message names the host only)
+     */
+    public function withRegistryToken(string $host, string $token): self
+    {
+        $this->container->withEnvironment([RegistryTokens::envVarName($host) => $token]);
+
+        return $this;
+    }
+
+    /**
+     * Bind-mounts a host directory as the pack cache (MOCKLY_CACHE_DIR), so packs are not
+     * downloaded on every run. The container runs as UID 65532, which must be able to write to
+     * it for downloads and --frozen-lockfile.
+     */
+    public function withCacheDir(string $hostDir): self
     {
         $this->container
-            ->withCopyContentToContainer([
-                ['content' => $this->configYaml, 'target' => self::CONTAINER_CONFIG_PATH, 'mode' => 0o644],
-            ])
-            ->withCommand(['start', '-c', self::CONTAINER_CONFIG_PATH])
+            ->withEnvironment(['MOCKLY_CACHE_DIR' => self::CONTAINER_CACHE_DIR])
+            ->withMount(realpath($hostDir) ?: $hostDir, self::CONTAINER_CACHE_DIR);
+
+        return $this;
+    }
+
+    /** Exposes another container port, e.g. one a pack's own server listens on (see getMappedPort()). */
+    public function withExposedPort(int $port): self
+    {
+        $this->container->withExposedPorts($port);
+
+        return $this;
+    }
+
+    /** The host port a container port is mapped to, once started. */
+    public function getMappedPort(int $port): int
+    {
+        return $this->started?->getMappedPort($port)
+            ?? throw new RuntimeException('MocklyContainer has not been started; call start() first.');
+    }
+
+    /** @internal The config copied to the container: the configured YAML plus the packs: block. */
+    public function renderedConfig(): string
+    {
+        return ConfigRenderer::appendPacks($this->configYaml, $this->packs);
+    }
+
+    /**
+     * @internal
+     * @return list<string>
+     */
+    public function startCommand(): array
+    {
+        return ['start', '-c', self::CONTAINER_CONFIG_PATH, ...$this->flags];
+    }
+
+    public function start(): self
+    {
+        $contents = [['content' => $this->renderedConfig(), 'target' => self::CONTAINER_CONFIG_PATH, 'mode' => 0o644]];
+        if ($this->lockFile !== null && is_file($this->lockFile)) {
+            $contents[] = ['content' => (string) file_get_contents($this->lockFile), 'target' => self::CONTAINER_LOCK_PATH, 'mode' => 0o644];
+        }
+        $this->container
+            ->withCopyContentToContainer($contents)
+            ->withCommand($this->startCommand())
             ->withWait((new WaitForHttp(self::API_PORT))->withPath('/api/protocols'));
 
         $this->started = $this->container->start();

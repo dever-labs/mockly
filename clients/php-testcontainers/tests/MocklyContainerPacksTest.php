@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mockly\Testcontainers\Tests;
+
+use Mockly\Testcontainers\MocklyContainer;
+use Mockly\Testcontainers\RegistryTokens;
+use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
+use Testcontainers\Container\GenericContainer;
+
+/** The pack options' effect on the container request, without starting Docker. */
+final class MocklyContainerPacksTest extends TestCase
+{
+    private static function generic(MocklyContainer $c): GenericContainer
+    {
+        return (new ReflectionProperty(MocklyContainer::class, 'container'))->getValue($c);
+    }
+
+    /** @return mixed */
+    private static function genericProperty(MocklyContainer $c, string $name)
+    {
+        return (new ReflectionProperty(GenericContainer::class, $name))->getValue(self::generic($c));
+    }
+
+    public function testPacksAreAppendedToTheDefaultConfig(): void
+    {
+        $c = (new MocklyContainer())->withPacks('localhost:5000/acme/pay:^1.0.0', 'team/o"neil');
+        self::assertStringEndsWith(
+            "packs:\n  - ref: \"localhost:5000/acme/pay:^1.0.0\"\n  - ref: \"team/o\\\"neil\"\n",
+            $c->renderedConfig(),
+        );
+        self::assertStringStartsWith("mockly:\n", $c->renderedConfig());
+        self::assertSame(['start', '-c', '/config/mockly.yaml'], $c->startCommand());
+    }
+
+    public function testPacksAreAppendedToAnInlineConfigInEitherOrder(): void
+    {
+        $want = "protocols: {}\npacks:\n  - ref: \"a/b:1.0.0\"\n";
+        self::assertSame($want, (new MocklyContainer())->withPacks('a/b:1.0.0')->withInlineConfig('protocols: {}')->renderedConfig());
+        self::assertSame($want, (new MocklyContainer())->withInlineConfig('protocols: {}')->withPacks('a/b:1.0.0')->renderedConfig());
+    }
+
+    public function testNoPacksLeavesTheConfigAlone(): void
+    {
+        self::assertStringNotContainsString('packs:', (new MocklyContainer())->renderedConfig());
+    }
+
+    public function testFlagsAreAddedOnce(): void
+    {
+        $c = (new MocklyContainer())->withFrozenLockfile()->withOffline()->withOffline();
+        self::assertSame(['start', '-c', '/config/mockly.yaml', '--frozen-lockfile', '--offline'], $c->startCommand());
+    }
+
+    public function testTokensCacheDirAndPortsReachTheContainerRequest(): void
+    {
+        $c = (new MocklyContainer())
+            ->withRegistryToken('localhost:5055', 'tok')
+            ->withCacheDir('/host/cache')
+            ->withExposedPort(8080);
+        $env = self::genericProperty($c, 'env');
+        self::assertSame('tok', $env['MOCKLY_REGISTRY_TOKEN_LOCALHOST___5055']);
+        self::assertSame(MocklyContainer::CONTAINER_CACHE_DIR, $env['MOCKLY_CACHE_DIR']);
+        $mounts = self::genericProperty($c, 'mounts');
+        self::assertCount(1, $mounts);
+        self::assertSame('/host/cache', $mounts[0]->getSource());
+        self::assertSame(MocklyContainer::CONTAINER_CACHE_DIR, $mounts[0]->getTarget());
+        self::assertStringNotContainsString('tok', $c->renderedConfig());
+    }
+
+    public function testInvalidRegistryHostNamesHostNotToken(): void
+    {
+        try {
+            (new MocklyContainer())->withRegistryToken('bad host', 's3cr3t');
+            self::fail('accepted an invalid host');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('bad host', $e->getMessage());
+            self::assertStringNotContainsString('s3cr3t', $e->getMessage());
+        }
+    }
+
+    public function testEnvVarNameMatchesMockly(): void
+    {
+        self::assertSame('MOCKLY_REGISTRY_TOKEN_MOCKLY__REGISTRY_ACME_INTERNAL___5000', RegistryTokens::envVarName('mockly-registry.acme.internal:5000'));
+        self::assertSame('MOCKLY_REGISTRY_TOKEN__00000000000000000000000000000001', RegistryTokens::envVarName('[::1]'));
+    }
+}

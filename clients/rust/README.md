@@ -106,6 +106,26 @@ let server = MocklyServer::create_with_packs(
 )?;
 ```
 
+`pack_entries` takes packs with remaps and capabilities — `PackEntry::new(ref).port_offset(..).path_prefix(..).allow([..])` (`ALLOW_WEBHOOKS`, `ALLOW_SNMP_TRAPS`, `ALLOW_LOCAL_NETWORK`, `ALLOW_GLOBAL_FAULTS`) — written after `packs` and checked with mockly's own rules before anything starts. `pack_id(ref)` turns a reference into the `host/namespace/name` the `*_in_pack` helpers take (a host-less ref resolves against `MOCKLY_DEFAULT_REGISTRY_HOST`, else `mockly-packs.dever.dk`):
+
+```rust
+use mockly_driver::{pack_id, PackEntry, ALLOW_WEBHOOKS};
+
+let reference = "registry.example.com/acme/hooks:^1.0.0";
+let server = MocklyServer::create_with_packs(
+    ServerOptions::default(),
+    PackOptions {
+        pack_entries: vec![PackEntry::new(reference)
+            .port_offset(100) // the pack's port 8080 is served on 8180
+            .path_prefix("/hooks")
+            .allow([ALLOW_WEBHOOKS])],
+        ..Default::default()
+    },
+)?;
+let pack = pack_id(reference)?; // "registry.example.com/acme/hooks"
+let calls = server.get_calls_in_pack(Some(&pack), "hook")?;
+```
+
 `MocklyServer` also implements `Drop`, so the process is killed automatically when it goes out of scope.
 
 ### `install(opts) -> Result<PathBuf>`

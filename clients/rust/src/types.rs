@@ -133,6 +133,10 @@ pub struct PackOptions {
     /// Pack references as in a `packs:` entry's `ref` (`[host/]namespace/name[:tag]`),
     /// written to the generated config. A pack's mocks are served on the ports the pack declares.
     pub packs: Vec<String>,
+    /// Packs with remaps or capabilities ([`PackEntry`](crate::PackEntry): port offset, path
+    /// prefix, allow), written after `packs` and checked with mockly's own rules before
+    /// anything starts. A pack's mocks are served on the ports it declares plus its offset.
+    pub pack_entries: Vec<crate::PackEntry>,
     /// The project's `mockly.lock`: copied next to the generated config before start, so
     /// the versions it pins are used. Starting fails when it does not exist, unless
     /// `update_lock` is set (the write-back then creates it).
@@ -162,6 +166,7 @@ impl std::fmt::Debug for PackOptions {
         let hosts: Vec<&String> = self.registry_tokens.keys().collect();
         f.debug_struct("PackOptions")
             .field("packs", &self.packs)
+            .field("pack_entries", &self.pack_entries)
             .field("lock_file", &self.lock_file)
             .field("update_lock", &self.update_lock)
             .field("frozen_lockfile", &self.frozen_lockfile)

@@ -499,8 +499,21 @@ fn check_pack_options(packs: &PackOptions) -> Result<(), Box<dyn std::error::Err
         }
         _ => {}
     }
+    for entry in &packs.pack_entries {
+        entry.validate()?;
+    }
     crate::registry_token::registry_token_env(&packs.registry_tokens)?;
     Ok(())
+}
+
+/// `packs` followed by `pack_entries`, in the order they are written.
+fn all_pack_entries(packs: &PackOptions) -> Vec<crate::PackEntry> {
+    packs
+        .packs
+        .iter()
+        .map(|r| crate::PackEntry::new(r.as_str()))
+        .chain(packs.pack_entries.iter().cloned())
+        .collect()
 }
 
 fn start_with_retries(
@@ -538,7 +551,13 @@ fn start(
     let env = crate::registry_token::registry_token_env(&packs.registry_tokens)?;
     // A directory of its own: `mockly start` reads and writes mockly.lock next to the config.
     let config_dir = tempfile::Builder::new().prefix("mockly-").tempdir()?;
-    let config_path = write_config_in(config_dir.path(), http_port, api_port, scenarios, &packs.packs)?;
+    let config_path = write_config_in(
+        config_dir.path(),
+        http_port,
+        api_port,
+        scenarios,
+        &all_pack_entries(packs),
+    )?;
     let lock_path = config_dir.path().join("mockly.lock");
     if let Some(lock_file) = &packs.lock_file {
         if lock_file.exists() {
@@ -624,13 +643,13 @@ fn write_config_in(
     http_port: u16,
     api_port: u16,
     scenarios: &[Scenario],
-    packs: &[String],
+    packs: &[crate::PackEntry],
 ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let mut yaml = render_config(http_port, api_port, scenarios);
     if !packs.is_empty() {
         yaml.push_str("packs:\n");
-        for r in packs {
-            yaml.push_str(&format!("  - ref: {}\n", yaml_str(r)));
+        for entry in packs {
+            yaml.push_str(&entry.to_yaml());
         }
     }
     let path = dir.join("mockly.yaml");

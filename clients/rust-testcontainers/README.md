@@ -61,11 +61,13 @@ Use `MocklyImage` to configure how the Docker image is started.
 | `with_tag(tag)` | Override the image tag. |
 | `with_inline_config(yaml)` | Replace `/config/mockly.yaml` with inline YAML. |
 | `with_pack(ref)` | Append a mock pack to the config as a top-level `packs:` block (default or inline config). Panics if the inline config has a `packs:` block of its own: list every pack in one place. |
+| `with_pack_entry(PackEntry)` | The same for a pack with remaps and capabilities (`PackEntry::new(ref).port_offset(100).path_prefix("/hooks").allow([ALLOW_WEBHOOKS])`). Panics on an entry mockly would refuse (`PackEntry::validate`). |
+| `pack_id(ref)?` | The `host/namespace/name` the `*_in_pack` helpers take. A host-less ref resolves against `mockly-packs.dever.dk`: the container does not see your `MOCKLY_DEFAULT_REGISTRY_HOST` (use `pack_id_with_default_host` if you set it in the container). |
 | `with_lock_file(path)` / `try_with_lock_file(path)?` | Copy the project's `mockly.lock` to `/config/mockly.lock`, next to the config. A file that can't be read (e.g. does not exist) panics, or is an `Err` with the `try_` form. |
 | `with_frozen_lockfile()` / `with_offline()` / `with_deny_yanked()` | Pass `--frozen-lockfile` / `--offline` / `--deny-yanked` to `mockly start`. Offline with deny-yanked panics; `try_with_offline()?` / `try_with_deny_yanked()?` return an `Err` instead. |
 | `with_registry_token(host, token)?` | Set `MOCKLY_REGISTRY_TOKEN_<HOST>` in the container's environment. |
 | `with_cache_dir(path)` | Bind-mount a host directory as the pack cache (`MOCKLY_CACHE_DIR`); the container's UID 65532 must be able to write to it for downloads and `--frozen-lockfile`. |
-| `with_exposed_port(port)` | Expose a port a pack's own server listens on (`inner().get_host_port_ipv4(port)`). |
+| `with_exposed_port(port)` | Expose a port a pack's own server listens on — the pack's port plus its `port_offset`, e.g. `8180` for a pack on 8080 with `.port_offset(100)` (`inner().get_host_port_ipv4(port)`). |
 
 ### `MocklyContainer`
 

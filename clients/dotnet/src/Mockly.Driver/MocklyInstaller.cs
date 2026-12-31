@@ -5,7 +5,7 @@ namespace Mockly.Driver;
 
 public static class MocklyInstaller
 {
-    public const string DefaultVersion = "v0.1.0";
+    public const string DefaultVersion = "v0.18.0"; // x-release-please-version
 
     public static string? GetBinaryPath(string? binDir = null)
         => GetBinaryPath(binDir, null);
@@ -108,7 +108,7 @@ public static class MocklyInstaller
     private static async Task DownloadFileAsync(string url, string dest)
     {
         using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true });
-        client.DefaultRequestHeaders.Add("User-Agent", "Mockly.Driver/0.1.0");
+        client.DefaultRequestHeaders.Add("User-Agent", $"Mockly.Driver/{DefaultVersion.TrimStart('v')}");
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
         response.EnsureSuccessStatusCode();
         using var fs = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None);

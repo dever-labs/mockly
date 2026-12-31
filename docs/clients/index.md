@@ -97,9 +97,9 @@ module as `with_packs/2` and friends — see each client's page.
 
 - **Minimum Mockly version.** `offline` and `denyYanked` need a Mockly that
   has `mockly start --offline` / `--deny-yanked`: the release after
-  v0.18.0. The drivers download their own default version (v0.18.0 for Go,
-  Node.js, Java, Kotlin, Python, PHP and Rust; v0.1.0 for .NET), so set the
-  version (or `MOCKLY_VERSION`) to a newer one to use them. The
+  v0.18.0. The drivers download their own default version (v0.18.0 today,
+  moved up with each release), so until that release set the version (or
+  `MOCKLY_VERSION`) to a newer one to use them. The
   Testcontainers modules run `ghcr.io/dever-labs/mockly:latest` by default.
 - **The Testcontainers cache dir must be writable by UID 65532**, the user
   the image runs as, for downloads and `--frozen-lockfile`:

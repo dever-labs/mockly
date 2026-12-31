@@ -53,13 +53,34 @@ func TestWithPacks_AndInlineConfigInEitherOrder(t *testing.T) {
 	}
 }
 
-func TestWithLockFile_CopiesExistingLockOnly(t *testing.T) {
+func TestWithPacks_AndAnInlineConfigWithPacksFailRun(t *testing.T) {
+	for _, order := range [][]Option{
+		{WithPacks("a/b:1.0.0"), WithInlineConfig("protocols: {}\npacks:\n  - ref: x/y:1.0.0\n")},
+		{WithInlineConfig("packs: [{ref: x/y:1.0.0}]"), WithPacks("a/b:1.0.0")},
+	} {
+		_, err := Run(context.Background(), order...)
+		if err == nil || !strings.Contains(err.Error(), "already has a top-level packs: block") {
+			t.Errorf("Run error = %v", err)
+		}
+	}
+	req := defaultContainerRequest()
+	WithInlineConfig("packs:\n  - ref: x/y:1.0.0\n")(&req) // alone: kept as is
+	if err := checkRequest(&req); err != nil {
+		t.Errorf("checkRequest = %v", err)
+	}
+}
+
+func TestWithLockFile_MissingFailsRun(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "missing.lock")
+	_, err := Run(context.Background(), WithLockFile(lock))
+	if err == nil || !strings.Contains(err.Error(), "lockFile "+lock+" does not exist") {
+		t.Errorf("Run error = %v", err)
+	}
+}
+
+func TestWithLockFile_CopiesTheLock(t *testing.T) {
 	lock := filepath.Join(t.TempDir(), "mockly.lock")
 	req := defaultContainerRequest()
-	WithLockFile(lock)(&req) // missing: skipped
-	if len(req.Files) != 1 {
-		t.Fatalf("files = %v", req.Files)
-	}
 	if err := os.WriteFile(lock, []byte("version: 1\nend: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +136,24 @@ func TestWithRegistryTokens_InvalidHostFailsRunWithoutToken(t *testing.T) {
 	_, err := Run(context.Background(), WithRegistryTokens(map[string]string{"bad host": "s3cr3t"}))
 	if err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "bad host") {
 		t.Errorf("Run error = %v", err)
+	}
+}
+
+func TestWithRegistryTokens_SameRegistryTwiceFailsRun(t *testing.T) {
+	for _, opts := range [][]Option{
+		{WithRegistryTokens(map[string]string{"localhost:5000": "a", "LocalHost:05000": "s3cr3t"})},
+		{WithRegistryTokens(map[string]string{"localhost:5000": "a"}), WithRegistryTokens(map[string]string{"LOCALHOST:5000": "s3cr3t"})},
+	} {
+		_, err := Run(context.Background(), opts...)
+		if err == nil || !strings.Contains(err.Error(), "same registry") || strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("Run error = %v", err)
+		}
+	}
+	req := defaultContainerRequest() // the same host again just replaces its token
+	WithRegistryTokens(map[string]string{"localhost:5000": "a"})(&req)
+	WithRegistryTokens(map[string]string{"localhost:5000": "b"})(&req)
+	if err := checkRequest(&req); err != nil || req.Env["MOCKLY_REGISTRY_TOKEN_LOCALHOST___5000"] != "b" {
+		t.Errorf("checkRequest = %v, env %v", err, req.Env)
 	}
 }
 

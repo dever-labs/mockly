@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -66,8 +67,8 @@ func WithInlineConfig(yaml string) Option {
 
 // WithPacks declares mock packs ("[host/]namespace/name[:tag]", the ref of
 // a mockly.yaml packs: entry), appended to the config as a top-level
-// packs: block. Don't also declare packs: in a config given to
-// [WithInlineConfig]. A pack's own servers listen on the ports the pack
+// packs: block. [Run] fails when a config given to [WithInlineConfig] has
+// a packs: block of its own: list every pack in one place. A pack's own servers listen on the ports the pack
 // declares; expose those with your own Option if the test needs them.
 func WithPacks(refs ...string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
@@ -77,11 +78,15 @@ func WithPacks(refs ...string) Option {
 }
 
 // WithLockFile copies the project's mockly.lock (a host path) next to the
-// config in the container, so the versions it pins are used. A file that
-// does not exist is skipped (with [WithFrozenLockfile] Mockly then fails).
+// config in the container, so the versions it pins are used. [Run] fails
+// when the file does not exist.
 func WithLockFile(hostPath string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
 		if _, err := os.Stat(hostPath); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				err = fmt.Errorf("lockFile %s does not exist", hostPath)
+			}
+			configSourceOf(req).fail(err)
 			return
 		}
 		req.Files = append(withoutFile(req.Files, ContainerLockPath), testcontainers.ContainerFile{
@@ -118,19 +123,32 @@ func WithDenyYanked() Option {
 
 // WithRegistryTokens sets a bearer token per registry host ("host[:port]")
 // as the MOCKLY_REGISTRY_TOKEN_<HOST> variable in the container's
-// environment (see [mocklydriver.RegistryTokenEnvVar]). An invalid host
-// makes [Run] fail, naming the host.
+// environment (see [mocklydriver.RegistryTokenEnvVar]). An invalid host,
+// or two hosts that are the same registry (in one call or across calls),
+// makes [Run] fail, naming the hosts.
 func WithRegistryTokens(tokens map[string]string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
-		for host, token := range tokens {
-			name, err := mocklydriver.RegistryTokenEnvVar(host)
-			if err != nil {
-				configSourceOf(req).err = err
+		src := configSourceOf(req)
+		env, err := mocklydriver.RegistryTokenEnvVars(tokens)
+		if err != nil {
+			src.fail(err)
+			return
+		}
+		if src.tokenHosts == nil {
+			src.tokenHosts = map[string]string{}
+		}
+		for host := range tokens {
+			name, _ := mocklydriver.RegistryTokenEnvVar(host) // valid: checked above
+			if other, dup := src.tokenHosts[name]; dup && other != host {
+				src.fail(fmt.Errorf("registry hosts %q and %q are the same registry", other, host))
 				return
 			}
-			if req.Env == nil {
-				req.Env = map[string]string{}
-			}
+			src.tokenHosts[name] = host
+		}
+		if req.Env == nil {
+			req.Env = map[string]string{}
+		}
+		for name, token := range env {
 			req.Env[name] = token
 		}
 	}
@@ -147,7 +165,7 @@ func WithCacheDir(hostDir string) Option {
 	return func(req *testcontainers.GenericContainerRequest) {
 		abs, err := filepath.Abs(hostDir)
 		if err != nil {
-			configSourceOf(req).err = fmt.Errorf("cache dir: %w", err)
+			configSourceOf(req).fail(fmt.Errorf("cache dir: %w", err))
 			return
 		}
 		hostDir = abs
@@ -198,8 +216,20 @@ type configSource struct {
 	yaml  string
 	packs []string
 	err   error
-	r     *strings.Reader
+	// tokenHosts maps a token's env var to the host [WithRegistryTokens] got it for.
+	tokenHosts map[string]string
+	r          *strings.Reader
 }
+
+// fail records the first option error, which [Run] returns.
+func (c *configSource) fail(err error) {
+	if c.err == nil {
+		c.err = err
+	}
+}
+
+// topLevelPacks matches a top-level packs: key.
+var topLevelPacks = regexp.MustCompile(`(?m)^packs[ \t]*:`)
 
 func (c *configSource) render() string {
 	if len(c.packs) == 0 {
@@ -250,8 +280,12 @@ func configSourceOf(req *testcontainers.GenericContainerRequest) *configSource {
 
 // checkRequest reports an option error, or flags mockly refuses together.
 func checkRequest(req *testcontainers.GenericContainerRequest) error {
-	if err := configSourceOf(req).err; err != nil {
-		return err
+	src := configSourceOf(req)
+	if src.err != nil {
+		return src.err
+	}
+	if len(src.packs) > 0 && topLevelPacks.MatchString(src.yaml) {
+		return errors.New("the inline config already has a top-level packs: block; list every pack there or with WithPacks, not both")
 	}
 	if slices.Contains(req.Cmd, "--offline") && slices.Contains(req.Cmd, "--deny-yanked") {
 		return errors.New("WithDenyYanked can't be combined with WithOffline: --deny-yanked reads each pack's yank state from the registry")

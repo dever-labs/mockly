@@ -21,10 +21,13 @@ PACK_ID_CASES = [
     ("a.io/my.ns/my-name_v2", "a.io/my.ns/my-name_v2"),
     ("[::1]:5000/ns/name:1.0.0", "[::1]:5000/ns/name"),
     ("  acme/api:^1.0.0  ", "mockly-packs.dever.dk/acme/api"),
+    ("[::1]/ns/n", "[::1]/ns/n"),
+    ("a/b#frag", "mockly-packs.dever.dk/a/b"),
+    ("A.Example.COM/ns/name:1.0.0", "A.Example.COM/ns/name"),
 ]
 PACK_ID_ERRORS = [
     "", "   ", "just-a-name", "a.io/too/many/segments", "a.io/ns/name:",
-    "a.io/UPPER/name", "a.io/ns/Name", "a.io/ns/-bad", "a.io/ns/bad-",
+    "a.io/UPPER/name", "a.io/ns/Name", "a.io/ns/-bad", "a.io/ns/bad-", "acme/api\n:1.0.0",
 ]
 
 
@@ -59,6 +62,7 @@ def test_pack_id_default_host_override(monkeypatch):
         (PackEntry("a/b", path_prefix="/a//b"), "path_prefix"),
         (PackEntry("a/b", path_prefix="/a/.."), "path_prefix"),
         (PackEntry("a/b", path_prefix="/{id}"), "path_prefix"),
+        (PackEntry("a/b", path_prefix="/orders\n"), "path_prefix"),
         (PackEntry("a/b", allow=("webhook",)), "unknown capability 'webhook'"),
         (PackEntry("a/b", allow="webhooks"), "not a string"),
         (PackEntry("a/b", allow=("local-network",)), "needs"),
@@ -74,6 +78,7 @@ def test_valid_edges():
         PackEntry("a/b", port_offset=65534, path_prefix="/api/v2.1~x_y-z", allow=["snmp-traps", "local-network", "global-faults"])
     )
     validate_pack_entry("a/b")
+    validate_pack_entry(PackEntry("a/b", allow=("webhooks", "webhooks")))  # duplicates are fine, as in mockly
 
 
 def test_pack_yaml():

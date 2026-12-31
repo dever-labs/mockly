@@ -135,7 +135,13 @@ def test_pack_entries_are_written_with_remaps_and_allow():
 
 @pytest.mark.parametrize(
     "entry",
-    [PackEntry("a/b", port_offset=65535), PackEntry("a/b", path_prefix="/x/"), PackEntry("a/b", allow=("local-network",))],
+    [
+        PackEntry("a/b", port_offset=65535),
+        PackEntry("a/b", path_prefix="/x/"),
+        PackEntry("a/b", path_prefix="/x\n"),
+        PackEntry("a/b", allow=("local-network",)),
+        " ",
+    ],
 )
 def test_invalid_pack_entries_are_rejected(entry):
     with pytest.raises(ValueError):
@@ -147,5 +153,9 @@ def test_pack_id_ignores_the_hosts_default_registry_env(monkeypatch):
     assert pack_id("acme/api:^1.0.0") == "mockly-packs.dever.dk/acme/api"
     assert pack_id("registry.example.com/acme/api:1.2.0") == "registry.example.com/acme/api"
     assert pack_id("acme/api", default_host="packs.acme.internal") == "packs.acme.internal/acme/api"
-    with pytest.raises(ValueError):
-        pack_id("a.io/too/many/segments")
+    assert pack_id("[::1]/ns/n") == "[::1]/ns/n"
+    assert pack_id("a/b#frag") == "mockly-packs.dever.dk/a/b"
+    assert pack_id("A.Example.COM/ns/name:1.0.0") == "A.Example.COM/ns/name"
+    for bad in ("a.io/too/many/segments", "acme/api\n:1.0.0"):
+        with pytest.raises(ValueError):
+            pack_id(bad)

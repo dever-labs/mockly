@@ -70,10 +70,23 @@ class MocklyPacksTest {
 
     @Test
     void frozenLockfileAndOfflineFlags() throws Exception {
-        start(MocklyConfig.builder().pack("a/b:1.0.0").frozenLockfile(true).offline(true).denyYanked(true));
+        start(MocklyConfig.builder().pack("a/b:1.0.0").frozenLockfile(true).offline(true));
         String rec = record();
-        assertTrue(rec.contains("\"--frozen-lockfile\"") && rec.contains("\"--offline\"")
-                && rec.contains("\"--deny-yanked\""), rec);
+        assertTrue(rec.contains("\"--frozen-lockfile\"") && rec.contains("\"--offline\""), rec);
+        assertFalse(rec.contains("--deny-yanked"), rec);
+    }
+
+    @Test
+    void denyYankedFlag() throws Exception {
+        start(MocklyConfig.builder().pack("a/b:1.0.0").denyYanked(true));
+        assertTrue(record().contains("\"--deny-yanked\""));
+    }
+
+    @Test
+    void denyYankedWithOfflineIsRejectedAtBuild() {
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> MocklyConfig.builder().offline(true).denyYanked(true).build());
+        assertTrue(e.getMessage().contains("can't be combined with offline"), e.getMessage());
     }
 
     @Test

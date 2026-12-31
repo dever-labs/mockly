@@ -279,7 +279,8 @@ public class MocklyConfig {
 
         /**
          * Pass {@code --deny-yanked}: fail instead of warning when a pack version in use was
-         * yanked (needs the network, so not with {@link #offline(boolean)}).
+         * yanked. It needs the network, so {@link #build()} fails when it is combined with
+         * {@link #offline(boolean)}.
          * @param denyYanked true for {@code --deny-yanked}
          * @return this builder
          */
@@ -305,7 +306,16 @@ public class MocklyConfig {
             return this;
         }
 
+        /**
+         * Builds the config.
+         * @return the config
+         * @throws IllegalStateException for {@code offline} with {@code denyYanked}, which mockly refuses
+         */
         public MocklyConfig build() {
+            if (offline && denyYanked) {
+                throw new IllegalStateException("denyYanked can't be combined with offline: "
+                        + "--deny-yanked reads each pack's yank state from the registry");
+            }
             return new MocklyConfig(this);
         }
     }

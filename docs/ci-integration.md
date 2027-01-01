@@ -92,8 +92,11 @@ export MOCKLY_VERSION=v0.18.0 # x-release-please-version
 curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
 
 # Or install from a mirror of the GitHub release assets (e.g. Artifactory);
-# assets are fetched from $MOCKLY_DOWNLOAD_BASE_URL/<version>/<asset>, with the
-# same checksum check. Pin the version: "latest" is resolved on GitHub.
+# assets are fetched from $MOCKLY_DOWNLOAD_BASE_URL/<version>/<asset>. Pin the
+# version: "latest" is resolved on GitHub. The URL must be https://
+# (MOCKLY_ALLOW_INSECURE_DOWNLOAD=1 overrides that). checksums.txt comes from
+# the mirror too, so the checksum check catches a corrupted download, not a
+# mirror serving a different binary: trust the mirror as you would GitHub.
 export MOCKLY_DOWNLOAD_BASE_URL=https://artifactory.example.com/artifactory/github-releases/dever-labs/mockly/releases/download
 curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
 

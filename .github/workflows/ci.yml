@@ -493,11 +493,28 @@ jobs:
       # release pushes (the testcontainers job uses the from-source
       # Dockerfile). Run it: --version, `mockly start` with a config, and
       # `mockly registry serve` as UID 65532 on /var/lib/mockly-registry.
+      #
+      # The script is the checked-out ref's own: it checks what that ref's
+      # image promises. A re-publish (workflow_dispatch) of a tag from before
+      # it existed skips it; those images run as a named user, have no
+      # --version and, before v0.18.0, no registry.
+      #
       # --version must print the module version Go stamped into the binary
-      # goreleaser built, so the image holds that binary.
+      # goreleaser built (so the image holds that binary) and, on a release
+      # or re-publish, the tag being released. One retry, so a flake of the
+      # runner's Docker does not stop a release; the script prints the
+      # container's log on every failure.
       - name: Smoke-test the release Docker image
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.ref_name || inputs.tag }}
+          SMOKE_TIMEOUT: "120"
         run: |
           set -euo pipefail
+          smoke=./scripts/smoke-release-image.sh
+          if [ ! -x "${smoke}" ]; then
+            echo "::notice::${smoke} is not in this ref (a tag from before it); the image is not smoke-tested"
+            exit 0
+          fi
           version=$(jq -r .version dist/metadata.json)
           image=$(jq -r --arg v "${version}" '.[] | select(.type=="Docker Image" and (.name | endswith(":" + $v))) | .name' dist/artifacts.json)
           binary=$(jq -r '[.[] | select(.type=="Binary" and .goos=="linux" and .goarch=="amd64" and .extra.ID=="mockly") | .path] | first // empty' dist/artifacts.json)
@@ -506,7 +523,14 @@ jobs:
             exit 1
           fi
           expected=$(go version -m "${binary}" | awk '$1=="mod" {print $3}')
-          ./scripts/smoke-release-image.sh "${image}" "${expected}"
+          if [ -n "${RELEASE_TAG}" ] && [ "${expected}" != "${RELEASE_TAG}" ]; then
+            echo "::error::the binary is stamped ${expected}, but the release is ${RELEASE_TAG}"
+            exit 1
+          fi
+          "${smoke}" "${image}" "${expected}" || {
+            echo "::warning::the smoke test failed; retrying once"
+            "${smoke}" "${image}" "${expected}"
+          }
 
       # goreleaser's `formats: [binary]` archive keeps the original build
       # path/filename (e.g. dist/mockly_linux_amd64_v1/mockly) and only

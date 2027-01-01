@@ -6,7 +6,9 @@ name: Install scripts
 #   - against a published release on GitHub, then runs the installed mockly
 #   - against a local server (MOCKLY_DOWNLOAD_BASE_URL) with a good
 #     checksums.txt, one with a tampered checksum and one without an entry for
-#     the binary: only the first may install anything
+#     the binary: only the first may install anything. The local server is
+#     http://, which the scripts refuse without MOCKLY_ALLOW_INSECURE_DOWNLOAD=1
+#     (checked too).
 #
 # Not a required check: it runs on pull requests that change the scripts or
 # this workflow, on main, and weekly (GitHub or the release assets can change
@@ -147,6 +149,16 @@ jobs:
             sleep 0.2
           done
           base="http://127.0.0.1:$(cat "${work}/port")"
+
+          # Plain http is refused unless allowed.
+          if install file vgood "${work}/insecure" "${base}" >"${work}/insecure.log" 2>&1; then
+            cat "${work}/insecure.log"
+            fail "an http:// MOCKLY_DOWNLOAD_BASE_URL was used without MOCKLY_ALLOW_INSECURE_DOWNLOAD=1"
+          fi
+          cat "${work}/insecure.log"
+          grep -qi "must be an https:// URL" "${work}/insecure.log" || fail "the http:// base URL was refused for another reason"
+          [ ! -e "${work}/insecure/${exe}" ] || fail "a binary was installed from an http:// base URL without the opt-in"
+          export MOCKLY_ALLOW_INSECURE_DOWNLOAD=1
 
           install file vgood "${work}/good" "${base}/"
           [ "$(sha256 "${work}/good/${exe}")" = "${good}" ] || fail "the mirror's binary was not installed"

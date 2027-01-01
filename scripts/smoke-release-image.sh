@@ -2,7 +2,8 @@
 # Starts the release Docker image (Dockerfile.release, as goreleaser builds it)
 # the way it is run, and checks it works (ci.yml, job "Build (goreleaser)"):
 #
-#   1. `mockly --version` prints the version the binary was built as
+#   1. `mockly --version` prints <expected-version> (skipped without one: a
+#      mockly from before --version existed)
 #   2. `mockly start` (the image's default command) with a config in /config
 #      serves an HTTP mock on 8080 and /api/health on the API port
 #   3. `mockly registry serve` as UID 65532 with a fresh volume at
@@ -54,10 +55,10 @@ echo "── ${IMAGE}: user"
 user=$(docker image inspect -f '{{.Config.User}}' "${IMAGE}")
 [ "${user}" = "65532:65532" ] || fail "the image runs as '${user}', expected 65532:65532"
 
-echo "── ${IMAGE}: --version"
-version=$(docker run --rm "${IMAGE}" --version)
-echo "${version}"
 if [ -n "${EXPECTED_VERSION}" ]; then
+  echo "── ${IMAGE}: --version"
+  version=$(docker run --rm "${IMAGE}" --version)
+  echo "${version}"
   [ "${version}" = "mockly version ${EXPECTED_VERSION}" ] \
     || fail "--version printed '${version}', expected 'mockly version ${EXPECTED_VERSION}'"
 fi

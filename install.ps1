@@ -21,7 +21,9 @@
   GitHub releases (default: https://github.com/dever-labs/mockly/releases/download).
   Assets are fetched from <BaseUrl>/<Version>/<asset>, as the SDKs do. Can
   also be set via the MOCKLY_DOWNLOAD_BASE_URL environment variable. "latest"
-  is still resolved on GitHub, so set the version with a mirror.
+  is still resolved on GitHub, so set the version with a mirror. Must be
+  https:// unless the MOCKLY_ALLOW_INSECURE_DOWNLOAD environment variable
+  is 1.
 
 .EXAMPLE
   irm https://raw.githubusercontent.com/dever-labs/mockly/main/install.ps1 | iex
@@ -67,6 +69,14 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 # ── Download ───────────────────────────────────────────────────────────────
 $BinaryName = "mockly-windows-$Arch.exe"
 $BaseUrl = $BaseUrl.TrimEnd("/")
+# checksums.txt comes from the same place as the binary, so it only catches a
+# corrupted download, not a tampered one, over a connection anyone can change.
+if (-not $BaseUrl.StartsWith("https://", [StringComparison]::OrdinalIgnoreCase)) {
+  if ($env:MOCKLY_ALLOW_INSECURE_DOWNLOAD -ne "1") {
+    throw "The download base URL must be an https:// URL: $BaseUrl`nSet `$env:MOCKLY_ALLOW_INSECURE_DOWNLOAD = '1' to download over it anyway."
+  }
+  Write-Warning "Downloading over an insecure connection ($BaseUrl); the checksum does not protect against tampering."
+}
 $DownloadUrl = "$BaseUrl/$Version/$BinaryName"
 $ChecksumsUrl = "$BaseUrl/$Version/checksums.txt"
 $TmpFile = New-TemporaryFile

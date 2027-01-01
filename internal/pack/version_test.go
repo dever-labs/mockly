@@ -101,9 +101,13 @@ func TestPackFileRejectsBadMinVersion(t *testing.T) {
 }
 
 func TestBuildVersion(t *testing.T) {
-	withMocklyVersion(t, "v2.4.9")
-	if got := pack.BuildVersion(); got != "v2.4.9" {
-		t.Errorf("BuildVersion() = %q with MocklyVersion set", got)
+	// Set by -ldflags "-X ...MocklyVersion=...", with or without the "v":
+	// printed one way.
+	for _, set := range []string{"v2.4.9", "2.4.9", " 2.4.9 "} {
+		withMocklyVersion(t, set)
+		if got := pack.BuildVersion(); got != "v2.4.9" {
+			t.Errorf("BuildVersion() = %q with MocklyVersion %q", got, set)
+		}
 	}
 	// A test binary has no module version of its own.
 	withMocklyVersion(t, "")

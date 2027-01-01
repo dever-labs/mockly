@@ -36,12 +36,16 @@ mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [
 
 ---
 
-## Global flags
+## Global flag
 
 | Flag | Default | Description |
 |---|---|---|
 | `-c, --config <path>` | `mockly.yaml` | Config file path, or a directory containing a `mockly.yaml` plus additional `*.yaml` mock files. Accepted by every command except `mockly registry serve`, which has its own `--config`. |
-| `-v, --version` | | Print the version (`mockly version v0.18.0`) and exit. A build from a checkout between releases prints its Go pseudo-version, one without version information `(devel)`. |
+
+`mockly --version` (or `-v`, on `mockly` itself, not on a command) prints the
+version, as `mockly version v0.18.0`, and exits. A build from a checkout
+between releases prints its Go pseudo-version, one without version
+information `(devel)`.
 
 On failure a command prints `Error: <message>` once to stderr and exits with
 status 1 (`mockly auth status` uses 1 and 2, see below). The usage text follows

@@ -7,7 +7,8 @@ name: macOS
 #
 # Not a required check, and macOS minutes are dear: it runs on main, weekly,
 # and on pull requests that touch the code with per-OS paths (the pack cache,
-# file locks, the registry's storage and the CLI around them) or the module.
+# file locks, the registry's storage and the CLI around them), the protocol
+# servers (whose tests bind sockets, where macOS differs) or the module.
 
 on:
   pull_request:
@@ -16,6 +17,7 @@ on:
       - "internal/pack/**"
       - "internal/registry/**"
       - "cmd/mockly/**"
+      - "internal/protocols/**"
       - "**/*_darwin.go"
       - "**/*_unix.go"
       - "**/*_other.go"

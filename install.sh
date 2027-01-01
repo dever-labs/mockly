@@ -13,6 +13,8 @@
 #                              assets are fetched from <base>/<version>/<asset>,
 #                              as the SDKs do. "latest" is still resolved on
 #                              GitHub, so set MOCKLY_VERSION with a mirror.
+#                              Must be https:// unless
+#                              MOCKLY_ALLOW_INSECURE_DOWNLOAD=1.
 #
 set -euo pipefail
 
@@ -21,6 +23,20 @@ VERSION="${MOCKLY_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 BASE_URL="${MOCKLY_DOWNLOAD_BASE_URL:-https://github.com/${REPO}/releases/download}"
 BASE_URL="${BASE_URL%/}"
+
+# checksums.txt comes from the same place as the binary, so it only catches a
+# corrupted download, not a tampered one, over a connection anyone can change.
+case "$BASE_URL" in
+  https://*) ;;
+  *)
+    if [ "${MOCKLY_ALLOW_INSECURE_DOWNLOAD:-}" != 1 ]; then
+      echo "MOCKLY_DOWNLOAD_BASE_URL must be an https:// URL: ${BASE_URL}" >&2
+      echo "Set MOCKLY_ALLOW_INSECURE_DOWNLOAD=1 to download over it anyway." >&2
+      exit 1
+    fi
+    echo "WARNING: downloading over an insecure connection (${BASE_URL}); the checksum does not protect against tampering." >&2
+    ;;
+esac
 
 # ── Detect OS ────────────────────────────────────────────────────────────────
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')

@@ -31,16 +31,23 @@ var pseudoVersionRe = regexp.MustCompile(`(^|[.-])\d{14}-[0-9a-f]{12}$`)
 // BuildVersion is the version this binary says it is, for `mockly --version`:
 // MocklyVersion when set, else the version the Go toolchain stamped into it
 // (v0.18.0 for a release; a pseudo-version, possibly "+dirty", between tags),
-// else "(devel)". Unlike runningVersion it does not judge whether that is a
-// release.
+// else "(devel)". A version is always written with its "v" (MocklyVersion
+// may be set as 1.4.0 or v1.4.0). Unlike runningVersion it does not judge
+// whether that is a release.
 func BuildVersion() string {
-	if v := strings.TrimSpace(MocklyVersion); v != "" {
-		return v
+	v := strings.TrimSpace(MocklyVersion)
+	if v == "" {
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			v = bi.Main.Version
+		}
 	}
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
-		return bi.Main.Version
+	switch {
+	case v == "" || v == "(devel)":
+		return "(devel)"
+	case v[0] >= '0' && v[0] <= '9':
+		return "v" + v
 	}
-	return "(devel)"
+	return v
 }
 
 // runningVersion returns the release version of this binary, or false if it

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -157,6 +158,9 @@ func (s *Server) unknownServiceHandler(_ interface{}, stream grpc.ServerStream) 
 			msg = "fault injected"
 		}
 		code := codes.Unavailable
+		if n, err := strconv.Atoi(fault.Code); err == nil && n >= 1 && n <= 16 {
+			code = codes.Code(n) // a numeric status code
+		}
 		switch strings.ToUpper(fault.Code) {
 		case "NOT_FOUND":
 			code = codes.NotFound

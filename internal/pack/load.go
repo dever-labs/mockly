@@ -28,7 +28,10 @@ import (
 //   - settings that write to the user's disk are dropped: HTTP record mode
 //     and a NATS JetStream store_dir;
 //   - a pack can't declare packs: of its own (no transitive packs);
-//   - it must be a valid config in its own right (config.Validate), and its
+//   - a key of its config files that this Mockly does not know is a
+//     warning (the pack may come from a newer Mockly);
+//   - it must be a valid config in its own right (config.ValidateStructure;
+//     a value config.ValidateValues rejects is only a warning), and its
 //     HTTP mocks may only name listeners the pack itself declares — checked
 //     here so a defective pack is reported as such, by name, rather than as
 //     a validation error in the user's own config after the merge.
@@ -48,6 +51,15 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 	}
 
 	var warnings []string
+	// Warned about, not refused: a pack built by a newer Mockly may use a
+	// setting this one does not know yet. `mockly pack` refuses them (see
+	// Build), so it is never a pack's own typo.
+	for _, k := range cfg.UnknownKeys() {
+		if rel, err := filepath.Rel(p.Dir, k.File); err == nil {
+			k.File = filepath.ToSlash(rel)
+		}
+		warnings = append(warnings, fmt.Sprintf("pack %s: %s", label, k))
+	}
 	if h := cfg.Protocols.HTTP; h != nil && h.Record != nil {
 		if h.Record.Enabled {
 			warnings = append(warnings, fmt.Sprintf("pack %s: ignoring http.record (a pack can't enable record mode)", label))
@@ -106,7 +118,13 @@ func LoadPackConfig(p *CachedPack, label string) (*config.Config, []string, erro
 			}
 		}
 	}
-	if errs := config.Validate(cfg); len(errs) > 0 {
+	// A value a server does not implement (an enum typo) is a warning in a
+	// pack, as an unknown key is: the person using the pack can't fix it.
+	// `mockly pack` refuses both (see Build).
+	for _, err := range config.ValidateValues(cfg) {
+		warnings = append(warnings, fmt.Sprintf("pack %s: %v", label, err))
+	}
+	if errs := config.ValidateStructure(cfg); len(errs) > 0 {
 		msg := fmt.Sprintf("pack %s is not a valid mockly config (%d validation error(s)):", label, len(errs))
 		for _, e := range errs {
 			msg += "\n  - " + e.Error()

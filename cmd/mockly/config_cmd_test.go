@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -193,6 +194,92 @@ func TestMissingConfigIsOnlyAnErrorWhenItWasNamed(t *testing.T) {
 		code, _, stderr := runCLI(t, args...)
 		if code != 1 || !strings.Contains(stderr, "no such file") && !strings.Contains(stderr, "cannot find") {
 			t.Errorf("%v: code = %d, stderr = %q, want the missing config reported", args, code, stderr)
+		}
+	}
+}
+
+// TestConfigValidateUnknownKeys: a key Mockly does not read is a warning
+// with its file and line, and fails `config validate --strict`.
+func TestConfigValidateUnknownKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mockly.yaml")
+	writeTestFile(t, path, "protocols:\n  redis:\n    enabled: true\n    mocks:\n      - id: get\n        command: GET\n        response: { type: bulk, value: x, delay: 5ms }\n")
+	want := path + `:7: unknown key "protocols.redis.mocks[0].response.delay" is ignored`
+
+	code, stdout, stderr := runCLI(t, "config", "validate", path)
+	if code != 0 || !strings.Contains(stdout, "valid") || !strings.Contains(stderr, "warn: "+want) {
+		t.Fatalf("validate: code %d, stdout %q, stderr %q; want valid with the warning %q", code, stdout, stderr, want)
+	}
+	// The same keys as the previous load are not repeated (see warnPrinter).
+	code, _, stderr = runCLI(t, "config", "validate", "--strict", path)
+	if code == 0 || !strings.Contains(stderr, "1 unknown key(s) found (--strict)") || strings.Contains(stderr, want) {
+		t.Fatalf("validate --strict: code %d, stderr %q; want a failure, the key not printed again", code, stderr)
+	}
+}
+
+// TestStartScenarioForAnAPIAddedMock is what every SDK does: its config has
+// scenarios but no mocks, the mocks are added through the management API
+// once the server runs, then a scenario is activated. A scenario patch of a
+// mock the config lacks is a warning, printed once — not again on a --watch
+// reload — and the patch applies to the mock added later.
+func TestStartScenarioForAnAPIAddedMock(t *testing.T) {
+	attempt := func(t *testing.T) bool {
+		ports := freePorts(t, 2)
+		api, httpPort := ports[0], ports[1]
+		path := filepath.Join(t.TempDir(), "mockly.yaml")
+		// The shape clients/go/mocklydriver.go writeConfig emits.
+		writeTestFile(t, path, fmt.Sprintf(`mockly:
+  ui: {enabled: false}
+  api:
+    port: %d
+protocols:
+  http:
+    enabled: true
+    port: %d
+scenarios:
+  - id: "outage"
+    name: "Outage"
+    patches:
+      - mock_id: "get-user"
+        status: 503
+        body: "down"
+`, api, httpPort))
+		p := startChildCLI(t, "--config", path, "start", "--watch")
+		if !p.waitFor("Watching config") {
+			if strings.Contains(readFile(t, p.stderr), "address already in use") {
+				return false
+			}
+			t.Fatalf("mockly did not start\nstdout: %s\nstderr: %s", readFile(t, p.stdout), readFile(t, p.stderr))
+		}
+		const warning = `scenario "outage" patches mock "get-user", which no HTTP or GraphQL mock of the config has`
+		if n := strings.Count(readFile(t, p.stderr), warning); n != 1 {
+			t.Fatalf("warning printed %d times at start, want 1\nstderr: %s", n, readFile(t, p.stderr))
+		}
+
+		apiURL := fmt.Sprintf("http://127.0.0.1:%d", api)
+		if err := postJSON(apiURL+"/api/mocks/http", map[string]any{
+			"id":       "get-user",
+			"request":  map[string]any{"method": "GET", "path": "/users/1"},
+			"response": map[string]any{"status": 200, "body": "alice"},
+		}); err != nil {
+			t.Fatalf("adding the mock: %v", err)
+		}
+		wantHTTP(t, httpPort, "GET", "/users/1", 200, "alice")
+		if err := postJSON(apiURL+"/api/scenarios/outage/activate", nil); err != nil {
+			t.Fatalf("activating the scenario: %v", err)
+		}
+		wantHTTP(t, httpPort, "GET", "/users/1", 503, "down")
+
+		// A reload with nothing new to warn about warns about nothing.
+		writeTestFile(t, path, readFile(t, path)+"# edited\n")
+		p.waitForCount("Config reloaded", 1)
+		if n := strings.Count(readFile(t, p.stderr), warning); n != 1 {
+			t.Fatalf("warning printed %d times after a reload, want still 1\nstderr: %s", n, readFile(t, p.stderr))
+		}
+		return true
+	}
+	for try := 1; !attempt(t); try++ {
+		if try == 5 {
+			t.Fatal("no free ports for mockly to start on, five times in a row")
 		}
 	}
 }

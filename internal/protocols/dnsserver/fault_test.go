@@ -96,3 +96,19 @@ func TestDNSServer_DNSFault_NXDOMAIN(t *testing.T) {
 		t.Fatalf("fault rcode = %d, want %d", resp.Rcode, dns.RcodeNameError)
 	}
 }
+
+func TestDNSServer_DNSFault_NumericRcode(t *testing.T) {
+	port := freePort(t)
+	sc := scenarios.New(nil)
+	srv := dnsserver.New(&config.DNSConfig{
+		Enabled: true,
+		Port:    port,
+	}, state.New(), sc, logger.New(100))
+	startServer(t, srv)
+
+	sc.SetDirectFaults(config.ProtocolFaults{DNS: &config.DNSFault{Rcode: "5", ErrorRate: 0}})
+	resp := queryDNS(t, fmt.Sprintf("127.0.0.1:%d", port))
+	if resp.Rcode != dns.RcodeRefused {
+		t.Fatalf("fault rcode = %d, want %d (REFUSED)", resp.Rcode, dns.RcodeRefused)
+	}
+}

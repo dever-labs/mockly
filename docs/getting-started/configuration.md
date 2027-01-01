@@ -110,6 +110,28 @@ scenarios:
         body: '{"error":"auth unavailable"}'
 ```
 
+### Unknown keys and invalid values
+
+A key Mockly does not read — a misspelling like `reponse:`, or a setting at
+the wrong level — is ignored, and reported as a warning with its file, line
+and place in the config, in every file `include:` or directory mode merges in
+too (top-level `x-...` keys, which hold YAML anchors, are left alone):
+
+```
+warn: mockly.yaml:17: unknown key "protocols.http.mocks[0].reponse" is ignored (did you mean "response"?)
+```
+
+`mockly config validate --strict` turns these warnings into a failure, for CI.
+
+Settings that take one of a fixed set of values (a DNS record `type`, a Redis
+`response.type`, an SNMP `type`, an HTTP `auth.type`, `sequence_exhausted`, an
+MQTT `qos`, a fault's `rcode`/`code`, ...) are checked when the config is
+loaded by `mockly start` and `mockly config validate`: an unsupported value is
+an error that lists the valid ones. (In a [pack](../packs/index.md) they are
+only warnings, as you can't fix someone else's published pack; `mockly pack`
+refuses them.) A scenario patch whose `mock_id` no HTTP or GraphQL mock has is
+a warning: the mock may still be added through the management API.
+
 ## Path matching
 
 | Pattern | Matches |

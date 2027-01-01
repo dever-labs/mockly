@@ -351,3 +351,15 @@ func TestE2EPackSNMPTrapsNeedSNMPTraps(t *testing.T) {
 		}
 	})
 }
+
+// TestE2EPackWithUnsupportedValueStartsWithAWarning: a published pack with a
+// value its server does not implement (here a sequence_exhausted typo, and a
+// misspelt key) starts, with warnings naming the pack — the consumer can't
+// fix it. Only the local config's own values are errors.
+func TestE2EPackWithUnsupportedValueStartsWithAWarning(t *testing.T) {
+	p := e2ePorts(t, 1)[0]
+	f := newPackFixture(t, e2eHTTP(p, "mine GET /mine mine")+"packs:\n"+packEntry("team/typo:1.0.0"))
+	f.publishRaw("team/typo:1.0.0", e2eHTTP(p, "theirs GET /theirs theirs\n        sequence_exhausted: notfound\n        reponse_typo: 1"), nil)
+	st := f.mustLoad()
+	wantAll(t, "stderr", st.stderr, "team/typo:1.0.0", `sequence_exhausted "notfound" is not supported`, `unknown key "protocols.http.mocks[0].reponse_typo"`)
+}

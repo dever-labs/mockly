@@ -356,9 +356,13 @@ include:
   - orders.yaml
   - users.yaml
 `
+	// orders.yaml also names a port and enabled for HTTP, which main
+	// already configures: both are ignored.
 	orders := `
 protocols:
   http:
+    enabled: false
+    port: 9999
     mocks:
       - id: get-order
         request: { method: GET, path: /orders/1 }
@@ -388,8 +392,8 @@ protocols:
 	if cfg.Protocols.HTTP == nil || len(cfg.Protocols.HTTP.Mocks) != 2 {
 		t.Fatalf("HTTP mocks = %+v, want 2 (health from main, get-order from include)", cfg.Protocols.HTTP)
 	}
-	if cfg.Protocols.HTTP.Port != 8080 {
-		t.Errorf("HTTP port = %d, want 8080 (from main file, not overwritten by include)", cfg.Protocols.HTTP.Port)
+	if cfg.Protocols.HTTP.Port != 8080 || !cfg.Protocols.HTTP.Enabled {
+		t.Errorf("HTTP = port %d enabled %v, want port 8080 enabled (from main file, not overwritten by include)", cfg.Protocols.HTTP.Port, cfg.Protocols.HTTP.Enabled)
 	}
 
 	if cfg.Protocols.LDAP == nil {
@@ -645,5 +649,101 @@ func TestSave_RoundTrip(t *testing.T) {
 	}
 	if loaded.Mockly.UI.Port != 7777 {
 		t.Errorf("round-trip: want port 7777, got %d", loaded.Mockly.UI.Port)
+	}
+}
+
+// An included file's mockly: section is ignored: the management UI/API
+// settings come from the main file alone (configuration.md, "Splitting mocks
+// across multiple files").
+func TestLoad_IncludeIgnoresMocklySection(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "mockly.yaml", "mockly:\n  api:\n    port: 9191\ninclude: [other.yaml]\n")
+	writeFile(t, dir, "other.yaml", "mockly:\n  api:\n    port: 7777\n  ui:\n    enabled: false\n    port: 7778\n")
+
+	cfg, err := config.Load(filepath.Join(dir, "mockly.yaml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Mockly.API.Port != 9191 {
+		t.Errorf("API port = %d, want 9191 from the main file", cfg.Mockly.API.Port)
+	}
+	if !cfg.Mockly.UI.Enabled || cfg.Mockly.UI.Port != 9090 {
+		t.Errorf("UI = %+v, want the defaults (enabled, 9090), not the included file's", cfg.Mockly.UI)
+	}
+}
+
+// The first file to configure a protocol owns its settings, also between two
+// included files.
+func TestLoad_IncludeFirstFileOwnsAProtocol(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "mockly.yaml", "include: [a.yaml, b.yaml]\n")
+	writeFile(t, dir, "a.yaml", "protocols:\n  redis:\n    enabled: true\n    port: 6380\n    mocks:\n      - { id: one, command: GET }\n")
+	writeFile(t, dir, "b.yaml", "protocols:\n  redis:\n    enabled: false\n    port: 6381\n    mode: stateful\n    mocks:\n      - { id: two, command: SET }\n")
+
+	cfg, err := config.Load(filepath.Join(dir, "mockly.yaml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	r := cfg.Protocols.Redis
+	if r == nil || !r.Enabled || r.Port != 6380 || r.Mode != "" {
+		t.Fatalf("redis = %+v, want a.yaml's settings (enabled, port 6380, no mode)", r)
+	}
+	if len(r.Mocks) != 2 || r.Mocks[0].ID != "one" || r.Mocks[1].ID != "two" {
+		t.Errorf("redis mocks = %+v, want one then two", r.Mocks)
+	}
+}
+
+// An included file's own include: is ignored — include chains can't form —
+// even when it names a file that doesn't exist.
+func TestLoad_NestedIncludeIgnored(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "mockly.yaml", "protocols:\n  http:\n    enabled: true\ninclude: [child.yaml]\n")
+	writeFile(t, dir, "child.yaml", `
+include: [grandchild.yaml, missing-*.yaml, does-not-exist.yaml]
+protocols:
+  http:
+    mocks:
+      - { id: child, request: { method: GET, path: /child }, response: { status: 200 } }
+`)
+	writeFile(t, dir, "grandchild.yaml", `
+protocols:
+  http:
+    mocks:
+      - { id: grandchild, request: { method: GET, path: /gc }, response: { status: 200 } }
+`)
+
+	cfg, err := config.Load(filepath.Join(dir, "mockly.yaml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Protocols.HTTP.Mocks; len(got) != 1 || got[0].ID != "child" {
+		t.Errorf("HTTP mocks = %+v, want only child (grandchild.yaml is not included)", got)
+	}
+	if len(cfg.Include) != 1 || cfg.Include[0] != "child.yaml" {
+		t.Errorf("Include = %v, want the main file's own list", cfg.Include)
+	}
+}
+
+// vars: values are not expanded recursively: "${a}" becomes a's value as
+// written, even when that holds a "${...}" reference itself
+// (configuration.md, "Variables").
+func TestLoad_VarsAreNotExpandedRecursively(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "mockly.yaml", `
+vars:
+  a: "${b}"
+  b: real
+protocols:
+  http:
+    enabled: true
+    mocks:
+      - { id: m, request: { method: GET, path: "/x/${a}" }, response: { status: 200 } }
+`)
+	cfg, err := config.Load(filepath.Join(dir, "mockly.yaml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Protocols.HTTP.Mocks[0].Request.Path; got != "/x/${b}" {
+		t.Errorf("path = %q, want %q (a's value, not expanded again)", got, "/x/${b}")
 	}
 }

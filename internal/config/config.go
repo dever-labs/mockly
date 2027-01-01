@@ -73,6 +73,10 @@ type Config struct {
 	// whose block a server of Protocols was taken from, because the local
 	// config does not declare the protocol. Set by the pack merge.
 	PackProtocols map[string]string `yaml:"-" json:"-"`
+
+	// unknownKeys are the keys of the config files that no field reads; see
+	// UnknownKeys.
+	unknownKeys []UnknownKey
 }
 
 // PackSpec is one entry in the top-level packs: list. Ref is a fully-qualified
@@ -92,7 +96,8 @@ type PackSpec struct {
 
 // UnmarshalYAML decodes a packs: entry strictly: a key it does not know
 // ("prefix:" for "path_prefix:") is an error rather than a remap or a
-// permission silently not applied. The rest of a mockly.yaml stays lenient.
+// permission silently not applied. Elsewhere in a mockly.yaml an unknown key
+// is only a warning (see Config.UnknownKeys).
 func (p *PackSpec) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.MappingNode {
 		return fmt.Errorf("line %d: a packs: entry must be a mapping with a ref: key (- ref: namespace/name:tag)", value.Line)
@@ -1498,13 +1503,13 @@ type MockPatch struct {
 
 type DNSFault struct {
 	Delay     Duration `yaml:"delay,omitempty" json:"delay,omitempty"`
-	Rcode     string   `yaml:"rcode,omitempty" json:"rcode,omitempty"` // NXDOMAIN|SERVFAIL|REFUSED|NOTIMP|FORMERR (default SERVFAIL)
+	Rcode     string   `yaml:"rcode,omitempty" json:"rcode,omitempty"` // NXDOMAIN|SERVFAIL|REFUSED|NOTIMP|FORMERR or a number 1-15 (default SERVFAIL)
 	ErrorRate float64  `yaml:"error_rate,omitempty" json:"error_rate,omitempty"`
 }
 
 type GRPCFault struct {
 	Delay     Duration `yaml:"delay,omitempty" json:"delay,omitempty"`
-	Code      string   `yaml:"code,omitempty" json:"code,omitempty"` // gRPC status code: UNAVAILABLE|NOT_FOUND|DEADLINE_EXCEEDED|PERMISSION_DENIED|RESOURCE_EXHAUSTED|INTERNAL (default UNAVAILABLE)
+	Code      string   `yaml:"code,omitempty" json:"code,omitempty"` // gRPC status code: UNAVAILABLE|NOT_FOUND|DEADLINE_EXCEEDED|PERMISSION_DENIED|RESOURCE_EXHAUSTED|INTERNAL or a number 1-16 (default UNAVAILABLE)
 	Message   string   `yaml:"message,omitempty" json:"message,omitempty"`
 	ErrorRate float64  `yaml:"error_rate,omitempty" json:"error_rate,omitempty"`
 }
@@ -1942,6 +1947,7 @@ func loadFile(path string, opts loadOptions) (*Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parsing config %q: %w", path, err)
 	}
+	cfg.unknownKeys = findUnknownKeys(data, path)
 
 	ApplyDefaults(&cfg)
 
@@ -2006,6 +2012,7 @@ func mergeIncludes(cfg *Config, baseDir, mainAbs string, patterns []string, opts
 					m, mainAbs, len(inc.Packs), map[bool]string{true: "y", false: "ies"}[len(inc.Packs) == 1])
 			}
 			mergeIncludedConfig(cfg, inc)
+			cfg.unknownKeys = append(cfg.unknownKeys, inc.unknownKeys...)
 		}
 	}
 	return nil

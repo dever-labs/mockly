@@ -80,6 +80,7 @@ pack that is not pinned or not cached fails validation, which says to run
 | Flag | Description |
 |---|---|
 | `--frozen-lockfile` | Validate the packs as `mockly start --frozen-lockfile` would use them: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, and verify every cached pack against the digests pinned in `mockly.lock`. Never downloads anything. |
+| `--strict` | Fail when your config files have keys Mockly does not read (misspelt, or at the wrong level). Without it they are printed as warnings, with file and line. |
 
 ## `mockly scenario activate|deactivate <id>`
 

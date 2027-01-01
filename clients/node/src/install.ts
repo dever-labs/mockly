@@ -272,7 +272,9 @@ function saveTo(res: IncomingMessage, dest: string): Promise<string> {
     res.on('data', (chunk: Buffer) => hash.update(chunk))
     res.on('error', (err) => fail(new Error(`the download was cut off before the end (${err.message})`)))
     ws.on('error', fail)
-    ws.on('finish', () => {
+    // 'close', not 'finish': the file is closed before it is renamed (Windows).
+    ws.on('close', () => {
+      if (!ws.writableFinished) return // destroyed: already rejected
       if (res.complete) resolve(hash.digest('hex'))
       else reject(new Error('the download was cut off before the end'))
     })

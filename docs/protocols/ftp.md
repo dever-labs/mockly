@@ -36,7 +36,8 @@ protocols:
 `552`. A user restricted by `allowed_files` may only `STOR` over one of its
 allowed files' paths (any other path gets `550`); unrestricted users may
 upload to any path. A client that doesn't open the passive data connection
-within 30 seconds, or stalls a transfer for that long, gets `425`/`426` and
+within 30 seconds, or lets an upload or download sit idle (no data moving)
+for that long, gets `425`/`426` and
 the control connection stays usable. `NLST` lists bare file names, filtered
 by `allowed_files` like `LIST`.
 

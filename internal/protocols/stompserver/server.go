@@ -16,6 +16,7 @@ import (
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
 )
@@ -131,6 +132,7 @@ func (s *Server) handleConn(client *clientConn) {
 		s.removeClient(client)
 		_ = client.conn.Close()
 	}()
+	defer connguard.Recover(s.log, "stomp")
 	reader := bufio.NewReader(client.conn)
 	for {
 		cmd, headers, body, err := readSTOMPFrame(reader)

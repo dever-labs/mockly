@@ -15,6 +15,7 @@ import (
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
 )
@@ -83,6 +84,7 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
+	defer connguard.Recover(s.log, "sip")
 	method, uri, headers, vias, body := parseSIPMessage(data)
 	fault := s.scenarios.EffectiveSIPFault()
 	if fault != nil && fault.Delay.Duration > 0 {

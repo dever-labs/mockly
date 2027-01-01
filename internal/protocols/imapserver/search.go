@@ -14,7 +14,9 @@ import (
 // case-insensitive); KEYWORD/UNKEYWORD; LARGER/SMALLER; NOT, OR and
 // parenthesised groups; a leading CHARSET. The date keys (BEFORE, ON, SINCE,
 // SENTBEFORE, SENTON, SENTSINCE) are accepted but match every message, since
-// message dates are free text. Unknown keys and literals are an error.
+// message dates are free text. Strings may be atoms, quoted strings or
+// literals ({n} followed by CRLF and n bytes, as handleConn assembles them).
+// No criteria at all matches every message. Unknown keys are an error.
 func searchMessages(messages []config.IMAPMessage, args string) ([]config.IMAPMessage, error) {
 	tokens, err := tokenizeSearch(args)
 	if err != nil {
@@ -24,7 +26,7 @@ func searchMessages(messages []config.IMAPMessage, args string) ([]config.IMAPMe
 		tokens = tokens[2:]
 	}
 	if len(tokens) == 0 {
-		return nil, fmt.Errorf("SEARCH needs criteria")
+		return append([]config.IMAPMessage(nil), messages...), nil
 	}
 	p := &searchParser{tokens: tokens}
 	for _, m := range messages {
@@ -85,7 +87,19 @@ func tokenizeSearch(s string) ([]string, error) {
 			i++
 			tokens = append(tokens, "\x00"+b.String()) // marks a quoted string
 		case '{':
-			return nil, fmt.Errorf("literals are not supported in SEARCH")
+			// A literal: {n} or {n+}, CRLF, then n bytes of string.
+			end := strings.IndexByte(s[i:], '}')
+			if end < 0 {
+				return nil, fmt.Errorf("bad literal")
+			}
+			n, err := strconv.Atoi(strings.TrimSuffix(s[i+1:i+end], "+"))
+			start := i + end + 1
+			if err != nil || n < 0 || !strings.HasPrefix(s[start:], "\r\n") || len(s)-start-2 < n {
+				return nil, fmt.Errorf("bad literal")
+			}
+			start += 2
+			tokens = append(tokens, "\x00"+s[start:start+n])
+			i = start + n
 		default:
 			j := i
 			for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '(' && s[j] != ')' {
@@ -103,6 +117,7 @@ type searchParser struct {
 	pos    int
 	maxSeq int
 	maxUID int
+	depth  int
 }
 
 // messageUID is a message's uid, or its sequence number when none is set.
@@ -141,7 +156,19 @@ func messageSize(m config.IMAPMessage) int {
 	return len(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n\r\n%s", m.From, m.To, m.Subject, m.Date, m.Body))
 }
 
+// maxSearchDepth bounds how deeply NOT, OR and parentheses may nest, so a
+// hostile query can't recurse without end.
+const maxSearchDepth = 100
+
 func (p *searchParser) key() (searchPred, error) {
+	if p.done() {
+		return nil, fmt.Errorf("missing SEARCH key")
+	}
+	p.depth++
+	defer func() { p.depth-- }()
+	if p.depth > maxSearchDepth {
+		return nil, fmt.Errorf("SEARCH criteria nest deeper than %d", maxSearchDepth)
+	}
 	raw := p.tokens[p.pos]
 	tok, _ := p.next()
 	if raw == "(" {

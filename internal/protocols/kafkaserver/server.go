@@ -18,6 +18,7 @@ import (
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
 )
@@ -115,6 +116,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close() //nolint:errcheck
+	defer connguard.Recover(s.log, "kafka")
 	reader := bufio.NewReader(conn)
 	for {
 		var size int32
@@ -202,7 +204,10 @@ func buildApiVersionsResponse(apiVersion int16) []byte {
 }
 
 func (s *Server) buildMetadataResponse(r *bytes.Reader) []byte {
-	topics := readKafkaTopics(r)
+	topics, all := readKafkaTopics(r)
+	if all {
+		topics = s.mockedTopicNames()
+	}
 	out := new(bytes.Buffer)
 	_ = binary.Write(out, binary.BigEndian, int32(1))
 	_ = binary.Write(out, binary.BigEndian, int32(1))
@@ -252,15 +257,13 @@ func (s *Server) handleProduce(r *bytes.Reader, fault *config.KafkaFault) []byte
 	var timeout int32
 	_ = binary.Read(r, binary.BigEndian, &requiredAcks)
 	_ = binary.Read(r, binary.BigEndian, &timeout)
-	var numTopics int32
-	_ = binary.Read(r, binary.BigEndian, &numTopics)
+	numTopics := readArrayLen(r)
 	var responses []produceResult
 topics:
-	for i := int32(0); i < numTopics; i++ {
+	for i := 0; i < numTopics; i++ {
 		topic := readKafkaString(r)
-		var numPartitions int32
-		_ = binary.Read(r, binary.BigEndian, &numPartitions)
-		for j := int32(0); j < numPartitions; j++ {
+		numPartitions := readArrayLen(r)
+		for j := 0; j < numPartitions; j++ {
 			var partition int32
 			var recordSetLen int32
 			_ = binary.Read(r, binary.BigEndian, &partition)
@@ -331,17 +334,12 @@ func (s *Server) handleFetch(r *bytes.Reader, apiVersion int16, fault *config.Ka
 		var isolationLevel int8
 		_ = binary.Read(r, binary.BigEndian, &isolationLevel)
 	}
-	var numTopics int32
-	_ = binary.Read(r, binary.BigEndian, &numTopics)
-	if numTopics < 0 || int(numTopics) > r.Len() {
-		numTopics = 0
-	}
+	numTopics := max(readArrayLen(r), 0)
 	requests := make([]fetchPartition, 0, numTopics)
-	for i := int32(0); i < numTopics; i++ {
+	for i := 0; i < numTopics; i++ {
 		req := fetchPartition{topic: readKafkaString(r)}
-		var numPartitions int32
-		_ = binary.Read(r, binary.BigEndian, &numPartitions)
-		for j := int32(0); j < numPartitions && r.Len() > 0; j++ {
+		numPartitions := readArrayLen(r)
+		for j := 0; j < numPartitions && r.Len() > 0; j++ {
 			var partition int32
 			var fetchOffset int64
 			var partitionMaxBytes int32
@@ -354,17 +352,30 @@ func (s *Server) handleFetch(r *bytes.Reader, apiVersion int16, fault *config.Ka
 		}
 		requests = append(requests, req)
 	}
+	// Each topic's records, and the matched mocks' longest delay, which is
+	// waited once for the whole request rather than once per topic.
+	recordsByTopic := make([][]config.KafkaRecord, len(requests))
+	var delay time.Duration
+	for i, req := range requests {
+		if mock, ok := s.matchMock(req.topic); ok {
+			recordsByTopic[i] = mock.Records
+			delay = max(delay, mock.Delay.Duration)
+		}
+	}
+	if delay > 0 {
+		time.Sleep(delay)
+	}
 	out := new(bytes.Buffer)
 	if apiVersion >= 1 {
 		_ = binary.Write(out, binary.BigEndian, int32(0)) // throttle_time_ms
 	}
 	_ = binary.Write(out, binary.BigEndian, int32(len(requests)))
-	for _, req := range requests {
+	for i, req := range requests {
 		writeKafkaString(out, req.topic)
 		_ = binary.Write(out, binary.BigEndian, int32(1))
 		_ = binary.Write(out, binary.BigEndian, int32(0))
 		errorCode := int16(0)
-		records := s.fetchRecords(req.topic)
+		records := recordsByTopic[i]
 		highWatermark := int64(len(records))
 		var recordSet []byte
 		if fault != nil && s.scenarios.RollFault(fault.ErrorRate) {
@@ -394,28 +405,21 @@ func (s *Server) handleFetch(r *bytes.Reader, apiVersion int16, fault *config.Ka
 // single partition's offsets run from 0 to the matching mock's record
 // count; a timestamp lookup answers the earliest offset.
 func (s *Server) handleListOffsets(r *bytes.Reader, apiVersion int16) []byte {
-	var replicaID, numTopics int32
+	var replicaID int32
 	_ = binary.Read(r, binary.BigEndian, &replicaID)
-	_ = binary.Read(r, binary.BigEndian, &numTopics)
-	if numTopics < 0 || int(numTopics) > r.Len() {
-		numTopics = 0
-	}
+	numTopics := max(readArrayLen(r), 0)
 	out := new(bytes.Buffer)
-	_ = binary.Write(out, binary.BigEndian, numTopics)
-	for i := int32(0); i < numTopics; i++ {
+	_ = binary.Write(out, binary.BigEndian, int32(numTopics))
+	for i := 0; i < numTopics; i++ {
 		topic := readKafkaString(r)
-		var numPartitions int32
-		_ = binary.Read(r, binary.BigEndian, &numPartitions)
-		if numPartitions < 0 || int(numPartitions) > r.Len() {
-			numPartitions = 0
-		}
+		numPartitions := max(readArrayLen(r), 0)
 		writeKafkaString(out, topic)
-		_ = binary.Write(out, binary.BigEndian, numPartitions)
+		_ = binary.Write(out, binary.BigEndian, int32(numPartitions))
 		latest := int64(0)
 		if mock, ok := s.matchMock(topic); ok {
 			latest = int64(len(mock.Records))
 		}
-		for j := int32(0); j < numPartitions; j++ {
+		for j := 0; j < numPartitions; j++ {
 			var partition int32
 			var timestamp int64
 			_ = binary.Read(r, binary.BigEndian, &partition)
@@ -449,19 +453,6 @@ func (s *Server) handleListOffsets(r *bytes.Reader, apiVersion int16) []byte {
 // errUnknownTopicOrPartition answers a partition other than the single
 // partition 0 every topic has.
 const errUnknownTopicOrPartition int16 = 3
-
-// fetchRecords returns the records of the mock matching topic (none when no
-// mock matches), after that mock's delay.
-func (s *Server) fetchRecords(topic string) []config.KafkaRecord {
-	mock, ok := s.matchMock(topic)
-	if !ok {
-		return nil
-	}
-	if mock.Delay.Duration > 0 {
-		time.Sleep(mock.Delay.Duration)
-	}
-	return mock.Records
-}
 
 // buildMessageSet encodes records from fromOffset on as a v0 MessageSet
 // (magic 0: key and value only, no timestamp or headers).
@@ -584,6 +575,24 @@ func parseMessageSet(recordSet []byte) (string, string) {
 	return string(key), string(value)
 }
 
+// mockedTopicNames returns the literal topic names of the mocks (not the
+// wildcard or regex patterns, which name no topic), for a Metadata request
+// asking for every topic.
+func (s *Server) mockedTopicNames() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range s.mocks {
+		if m.Topic == "" || strings.Contains(m.Topic, "*") || strings.HasPrefix(m.Topic, "re:") || seen[m.Topic] {
+			continue
+		}
+		seen[m.Topic] = true
+		out = append(out, m.Topic)
+	}
+	return out
+}
+
 func (s *Server) matchMock(topic string) (config.KafkaMock, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -640,6 +649,7 @@ func readKafkaBytes(r *bytes.Reader) []byte {
 	if n < 0 {
 		return nil
 	}
+	n = min(n, int32(r.Len()))
 	buf := make([]byte, n)
 	_, _ = io.ReadFull(r, buf)
 	return buf
@@ -654,14 +664,34 @@ func writeKafkaBytes(w io.Writer, b []byte) {
 	_, _ = w.Write(b)
 }
 
-func readKafkaTopics(r *bytes.Reader) []string {
-	var n int32
-	_ = binary.Read(r, binary.BigEndian, &n)
+// readKafkaTopics reads a Metadata request's topic array. all is true for
+// a null (-1) array, "every topic" in v1+, and for an empty one, which is
+// what "every topic" is in v0.
+func readKafkaTopics(r *bytes.Reader) (topics []string, all bool) {
+	n := readArrayLen(r)
+	if n <= 0 {
+		return nil, true
+	}
 	out := make([]string, 0, n)
-	for i := int32(0); i < n; i++ {
+	for i := 0; i < n; i++ {
 		out = append(out, readKafkaString(r))
 	}
-	return out
+	return out, false
+}
+
+// maxArrayLen caps how many topics or partitions one request may name.
+const maxArrayLen = 1000
+
+// readArrayLen reads an array length and clamps it to what the request can
+// hold: a null (-1) or negative length is -1, and a length over the bytes
+// left or over maxArrayLen is clamped, so a hostile length can neither make
+// the server allocate without bound nor loop over nothing.
+func readArrayLen(r *bytes.Reader) int {
+	var n int32
+	if err := binary.Read(r, binary.BigEndian, &n); err != nil || n < 0 {
+		return -1
+	}
+	return min(int(n), r.Len(), maxArrayLen)
 }
 
 func (s *Server) StatusInfo() map[string]interface{} {

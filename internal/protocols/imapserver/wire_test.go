@@ -142,3 +142,84 @@ func TestIMAP_Wire_LoginRejected(t *testing.T) {
 		t.Errorf("SELECT after LOGIN = %q, want 3 EXISTS", resp)
 	}
 }
+
+// TestIMAP_Wire_SearchMalformedCriteria checks criteria that end too early
+// or nest too deep are answered BAD on a connection that stays usable,
+// instead of crashing the server.
+func TestIMAP_Wire_SearchMalformedCriteria(t *testing.T) {
+	conn, r := dialIMAPWire(t, nil)
+	sendIMAP(t, conn, r, "a1 LOGIN u p\r\n", "a1")
+	sendIMAP(t, conn, r, "a2 SELECT INBOX\r\n", "a2")
+	for i, criteria := range []string{
+		"OR", "NOT", "OR ALL", "FROM", "(", "(ALL", ")", "UID", "HEADER subject",
+		strings.Repeat("(", 150) + "ALL" + strings.Repeat(")", 150),
+		strings.Repeat("NOT ", 150) + "ALL",
+	} {
+		tag := fmt.Sprintf("m%d", i)
+		resp := sendIMAP(t, conn, r, tag+" SEARCH "+criteria+"\r\n", tag)
+		if !strings.HasPrefix(tagged(resp, tag), tag+" BAD") {
+			t.Errorf("SEARCH %.40s -> %q, want BAD", criteria, resp)
+		}
+	}
+	// Moderate nesting is fine.
+	if resp := sendIMAP(t, conn, r, "n1 SEARCH "+strings.Repeat("(", 20)+"FLAGGED"+strings.Repeat(")", 20)+"\r\n", "n1"); !strings.HasPrefix(resp, "* SEARCH 2\r\n") {
+		t.Errorf("nested SEARCH = %q, want * SEARCH 2", resp)
+	}
+}
+
+// TestIMAP_Wire_EmptySearchAndLiteral checks a SEARCH without criteria
+// returns every message, and a string sent as a literal (as go-imap and
+// MailKit do for non-ASCII text) is honoured after a continuation request.
+func TestIMAP_Wire_EmptySearchAndLiteral(t *testing.T) {
+	conn, r := dialIMAPWire(t, nil)
+	sendIMAP(t, conn, r, "a1 LOGIN u p\r\n", "a1")
+	sendIMAP(t, conn, r, "a2 SELECT INBOX\r\n", "a2")
+	if resp := sendIMAP(t, conn, r, "a3 SEARCH\r\n", "a3"); !strings.HasPrefix(resp, "* SEARCH 1 2 3\r\n") {
+		t.Errorf("empty SEARCH = %q, want every message", resp)
+	}
+
+	word := "pizza" // sent as a literal
+	if _, err := fmt.Fprintf(conn, "a4 SEARCH CHARSET UTF-8 BODY {%d}\r\n", len(word)); err != nil {
+		t.Fatal(err)
+	}
+	if cont, err := r.ReadString('\n'); err != nil || !strings.HasPrefix(cont, "+ ") {
+		t.Fatalf("continuation = %q, %v; want a + continuation request", cont, err)
+	}
+	if resp := sendIMAP(t, conn, r, word+" SUBJECT {5+}\r\nlunch\r\n", "a4"); !strings.HasPrefix(resp, "* SEARCH 2\r\n") {
+		t.Errorf("SEARCH with literals = %q, want * SEARCH 2", resp)
+	}
+}
+
+// TestIMAP_Wire_OverlongCommandClosed checks a command line over the limit
+// is refused with BYE and its connection closed, while the server keeps
+// serving others.
+func TestIMAP_Wire_OverlongCommandClosed(t *testing.T) {
+	port := freePort(t)
+	srv := imapserver.New(&config.IMAPConfig{Enabled: true, Port: port, Mailboxes: wireMailboxes()}, scenarios.New(nil), logger.New(100))
+	startServer(t, srv)
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	dial := func() (net.Conn, *bufio.Reader) {
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		r := bufio.NewReader(conn)
+		_, _ = r.ReadString('\n')
+		return conn, r
+	}
+
+	conn, r := dial()
+	go func() {
+		_, _ = conn.Write([]byte("a1 SEARCH " + strings.Repeat("(", 20<<20) + "\r\n"))
+	}()
+	if line, err := r.ReadString('\n'); err != nil || !strings.HasPrefix(line, "* BYE") {
+		t.Fatalf("overlong command -> %q, %v; want * BYE", line, err)
+	}
+
+	other, otherR := dial()
+	if resp := sendIMAP(t, other, otherR, "b1 NOOP\r\n", "b1"); !strings.HasPrefix(tagged(resp, "b1"), "b1 OK") {
+		t.Fatalf("server stopped serving after the overlong command: %q", resp)
+	}
+}

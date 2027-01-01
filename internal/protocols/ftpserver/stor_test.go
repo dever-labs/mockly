@@ -201,3 +201,54 @@ func TestFTPServer_NLST_NamesOnlyAndFiltered(t *testing.T) {
 		t.Fatalf("NLST /reports for restricted user = %q, want only weekly.csv", got)
 	}
 }
+
+// TestFTPServer_RETR_IdleTimeout checks a download is cut off (426) only
+// when the client stops reading for dataIdleTimeout, while a slow download
+// that keeps moving for longer than that completes.
+func TestFTPServer_RETR_IdleTimeout(t *testing.T) {
+	old := dataIdleTimeout
+	dataIdleTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { dataIdleTimeout = old })
+
+	content := strings.Repeat("0123456789abcdef", 1<<19) // 8 MiB: more than the socket buffers
+	addr := startFTPServerWithConfig(t, &config.FTPConfig{Files: []config.FTPFile{{ID: "big", Path: "/big.bin", Content: content}}})
+	conn, r := ftpConn(t, addr)
+	ftpLogin(t, conn, r, "anyone", "x")
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+
+	retr := func() net.Conn {
+		dataConn, err := net.DialTimeout("tcp", parsePASVAddr(t, ftpCmd(t, conn, r, "PASV")), time.Second)
+		if err != nil {
+			t.Fatalf("dial PASV: %v", err)
+		}
+		if resp := ftpCmd(t, conn, r, "RETR /big.bin"); !strings.HasPrefix(resp, "150") {
+			t.Fatalf("RETR = %q, want 150", resp)
+		}
+		return dataConn
+	}
+
+	// Slow but moving: 1 MiB every 100ms, about 0.8s in all (over the
+	// 300ms timeout), never idle for long.
+	dataConn := retr()
+	got := 0
+	buf := make([]byte, 1<<20)
+	for {
+		n, err := io.ReadFull(dataConn, buf)
+		got += n
+		if err != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = dataConn.Close()
+	if final := ftpReadReply(t, r); !strings.HasPrefix(final, "226") || got != len(content) {
+		t.Fatalf("slow download: %q after %d of %d bytes, want 226 and all of it", final, got, len(content))
+	}
+
+	// Stalled: the client never reads.
+	dataConn = retr()
+	defer dataConn.Close() //nolint:errcheck
+	if final := ftpReadReply(t, r); !strings.HasPrefix(final, "426") {
+		t.Fatalf("stalled download final reply = %q, want 426", final)
+	}
+}

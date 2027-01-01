@@ -13,6 +13,7 @@ import (
 
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 )
 
@@ -116,6 +117,7 @@ func (s *Server) listenPassive() (net.Listener, error) {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close() //nolint:errcheck
+	defer connguard.Recover(s.log, "ftp")
 	reader := bufio.NewReader(conn)
 	cwd := "/"
 	var passive net.Listener
@@ -204,14 +206,9 @@ func (s *Server) handleConn(conn net.Conn) {
 				_, _ = conn.Write([]byte("425 Can't open data connection\r\n"))
 				continue
 			}
-			_ = dataConn.SetWriteDeadline(time.Now().Add(dataIdleTimeout))
-			if cmd == "LIST" {
-				_, _ = io.WriteString(dataConn, s.listing(ftpAbsPath(cwd, arg), false, s.allowedFiles(authedUser)))
-			} else {
-				_, _ = io.WriteString(dataConn, s.listing(ftpAbsPath(cwd, arg), true, s.allowedFiles(authedUser)))
-			}
+			err = writeData(dataConn, s.listing(ftpAbsPath(cwd, arg), cmd == "NLST", s.allowedFiles(authedUser)))
 			_ = dataConn.Close()
-			_, _ = conn.Write([]byte("226 Transfer complete\r\n"))
+			replyTransfer(conn, err)
 		case "RETR":
 			if s.maybeInjectFault(conn) {
 				return
@@ -233,10 +230,9 @@ func (s *Server) handleConn(conn net.Conn) {
 				_, _ = conn.Write([]byte("425 Can't open data connection\r\n"))
 				continue
 			}
-			_ = dataConn.SetWriteDeadline(time.Now().Add(dataIdleTimeout))
-			_, _ = io.WriteString(dataConn, file.Content)
+			err = writeData(dataConn, file.Content)
 			_ = dataConn.Close()
-			_, _ = conn.Write([]byte("226 Transfer complete\r\n"))
+			replyTransfer(conn, err)
 		case "STOR":
 			if s.maybeInjectFault(conn) {
 				return
@@ -314,6 +310,31 @@ func acceptData(ln net.Listener) (net.Conn, error) {
 		_ = tl.SetDeadline(time.Now().Add(dataIdleTimeout))
 	}
 	return ln.Accept()
+}
+
+// writeData sends content on a data connection in chunks, failing when
+// one chunk stalls for longer than dataIdleTimeout — an idle timeout, so a
+// slow but moving download of a large file is not cut off.
+func writeData(conn net.Conn, content string) error {
+	const chunk = 32 * 1024
+	for len(content) > 0 {
+		n := min(chunk, len(content))
+		_ = conn.SetWriteDeadline(time.Now().Add(dataIdleTimeout))
+		if _, err := io.WriteString(conn, content[:n]); err != nil {
+			return err
+		}
+		content = content[n:]
+	}
+	return nil
+}
+
+// replyTransfer answers the end of a download on the control connection.
+func replyTransfer(conn net.Conn, err error) {
+	if err != nil {
+		_, _ = conn.Write([]byte("426 Connection closed; transfer aborted\r\n"))
+		return
+	}
+	_, _ = conn.Write([]byte("226 Transfer complete\r\n"))
 }
 
 // idleReader reads from a data connection, failing a read that stalls for

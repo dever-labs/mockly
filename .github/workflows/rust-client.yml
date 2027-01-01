@@ -6,13 +6,23 @@ on:
     paths:
       - 'clients/rust/**'
       - 'clients/rust-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/rust-client.yml'
   pull_request:
     paths:
       - 'clients/rust/**'
       - 'clients/rust-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/rust-client.yml'
   workflow_dispatch:
 
@@ -96,7 +106,7 @@ jobs:
       - name: Test against the real binary
         run: cargo test --test real_binary_tests -- --nocapture
         env:
-          MOCKLY_E2E_BINARY: ${{ runner.temp }}/mockly
+          MOCKLY_BINARY: ${{ runner.temp }}/mockly
 
   ci-testcontainers:
     runs-on: ubuntu-latest

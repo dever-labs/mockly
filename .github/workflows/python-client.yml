@@ -6,13 +6,23 @@ on:
     paths:
       - 'clients/python/**'
       - 'clients/python-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/python-client.yml'
   pull_request:
     paths:
       - 'clients/python/**'
       - 'clients/python-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/python-client.yml'
   workflow_dispatch:
 
@@ -111,7 +121,7 @@ jobs:
       - name: Test against the real binary
         run: pytest tests/test_real_binary.py -v
         env:
-          MOCKLY_E2E_BINARY: ${{ runner.temp }}/mockly
+          MOCKLY_BINARY: ${{ runner.temp }}/mockly
 
   ci-testcontainers:
     runs-on: ubuntu-latest

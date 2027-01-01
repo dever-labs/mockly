@@ -5,12 +5,22 @@ on:
     branches: [main]
     paths:
       - 'clients/go/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/go-client.yml'
   pull_request:
     paths:
       - 'clients/go/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/go-client.yml'
   workflow_dispatch:
 
@@ -95,6 +105,9 @@ jobs:
       - name: Test against the real binary
         run: go test -tags integration -run Integration ./ -timeout 120s
         env:
+          # The smoke test reads MOCKLY_BINARY (as every SDK's does), the
+          # pack end-to-end test MOCKLY_BINARY_PATH.
+          MOCKLY_BINARY: ${{ runner.temp }}/mockly
           MOCKLY_BINARY_PATH: ${{ runner.temp }}/mockly
 
   ci-testcontainers:

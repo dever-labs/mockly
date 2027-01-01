@@ -6,13 +6,23 @@ on:
     paths:
       - 'clients/php/**'
       - 'clients/php-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/php-client.yml'
   pull_request:
     paths:
       - 'clients/php/**'
       - 'clients/php-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/php-client.yml'
   workflow_dispatch:
 
@@ -99,7 +109,7 @@ jobs:
       - name: Test against the real binary
         run: vendor/bin/phpunit tests/MocklyRealBinaryTest.php
         env:
-          MOCKLY_E2E_BINARY: ${{ runner.temp }}/mockly
+          MOCKLY_BINARY: ${{ runner.temp }}/mockly
 
   ci-testcontainers:
     runs-on: ubuntu-latest

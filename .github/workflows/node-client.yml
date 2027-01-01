@@ -9,7 +9,12 @@ on:
       - 'clients/node/**'
       - 'clients/node-cli/**'
       - 'clients/node-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/node-client.yml'
   pull_request:
     paths:
@@ -18,7 +23,12 @@ on:
       - 'clients/node/**'
       - 'clients/node-cli/**'
       - 'clients/node-testcontainers/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/node-client.yml'
   workflow_dispatch:
 
@@ -132,7 +142,7 @@ jobs:
         run: npx vitest run tests/smoke.e2e.test.ts
         working-directory: clients/node
         env:
-          MOCKLY_E2E_BINARY: ${{ runner.temp }}/mockly
+          MOCKLY_BINARY: ${{ runner.temp }}/mockly
 
   ci-cli:
     runs-on: ubuntu-latest

@@ -9,6 +9,11 @@ Base URL: `http://localhost:9091`
 > | [`openapi.yaml`](../openapi.yaml) | OpenAPI 3.1 | Open in [Swagger UI](https://editor.swagger.io/), Redoc, Stoplight, or any OpenAPI-compatible tool |
 > | [`mockly.postly.json`](../mockly.postly.json) | [Postly](https://github.com/dever-labs/postly) collection | Import into Postly and set the `baseUrl` environment variable to your Mockly instance (e.g. `http://localhost:9091`) |
 
+Errors are JSON: `{"error": "..."}`. That includes a path under `/api` that
+no endpoint has (`404`) and an endpoint called with a method it does not take
+(`405`, with an `Allow` header) — also when the web UI is served on the same
+port, which only answers paths outside `/api`.
+
 ## Protocols
 
 | Method | Path | Description |
@@ -34,7 +39,8 @@ Override it by defining a mock with the same id in your own config. The same
 applies to every protocol below, to SNMP traps, and to a pack's scenarios
 (which can still be activated and deactivated).
 
-Similarly for WebSocket (`/api/mocks/websocket`), gRPC (`/api/mocks/grpc`), GraphQL (`/api/mocks/graphql`), TCP (`/api/mocks/tcp`), Redis (`/api/mocks/redis`), SMTP (`/api/mocks/smtp`), MQTT (`/api/mocks/mqtt`), NATS (`/api/mocks/nats`), SNMP (`/api/mocks/snmp`), DNS (`/api/mocks/dns`), AMQP (`/api/mocks/amqp`), Kafka (`/api/mocks/kafka`), LDAP (`/api/mocks/ldap`), IMAP (`/api/mocks/imap`), FTP (`/api/mocks/ftp`), Memcached (`/api/mocks/memcached`), STOMP (`/api/mocks/stomp`), CoAP (`/api/mocks/coap`), and SIP (`/api/mocks/sip`).
+Similarly for WebSocket (`/api/mocks/websocket`), gRPC (`/api/mocks/grpc`), GraphQL (`/api/mocks/graphql`), TCP (`/api/mocks/tcp`), Redis (`/api/mocks/redis`), SMTP (`/api/mocks/smtp`), MQTT (`/api/mocks/mqtt`), NATS (`/api/mocks/nats`), SNMP (`/api/mocks/snmp`), DNS (`/api/mocks/dns`), AMQP (`/api/mocks/amqp`), Kafka (`/api/mocks/kafka`), LDAP (`/api/mocks/ldap`), IMAP (`/api/mocks/imap`), FTP (`/api/mocks/ftp`), Memcached (`/api/mocks/memcached`), STOMP (`/api/mocks/stomp`), CoAP (`/api/mocks/coap`), and SIP (`/api/mocks/sip`). `PATCH` is available for HTTP, WebSocket and gRPC
+mocks only; the others take `GET`, `POST`, `PUT` and `DELETE`.
 
 ## Call Verification (HTTP)
 
@@ -150,7 +156,7 @@ pack. A pack's scenario is read-only (`PUT`/`DELETE` give `409`), and
 | `DELETE` | `/api/fault/{protocol}` | Clear fault for a protocol |
 | `GET` | `/api/fault/{protocol}/effective` | Get the effective fault (direct + active scenario) for a protocol |
 
-`{protocol}` is one of: `http`, `graphql`, `websocket`, `grpc`, `tcp`, `redis`, `mqtt`, `smtp`, `snmp`, `dns`, `amqp`, `kafka`, `ldap`, `imap`, `ftp`, `memcached`, `stomp`, `coap`, `sip`.
+`{protocol}` is one of: `http`, `graphql`, `websocket`, `grpc`, `tcp`, `redis`, `mqtt`, `nats`, `smtp`, `snmp`, `dns`, `amqp`, `kafka`, `ldap`, `imap`, `ftp`, `memcached`, `stomp`, `coap`, `sip`.
 
 ## State Store
 
@@ -189,6 +195,18 @@ delete above to reset just one namespace instead of wiping everything.
 A log entry names the mock it matched in `matched_id` and, for a pack's mock,
 the pack in `matched_source` (absent for a local mock).
 
+`GET /api/logs/stream` answers `Content-Type: text/event-stream` right away
+and then sends each new entry as one `data: <entry JSON>` event. Its CORS
+headers are those of every other endpoint, as configured by `api.cors`.
+
+## Metrics
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/metrics` | Prometheus metrics; only with `api.metrics.enabled: true`, else `404` |
+
+See [Observability](observability.md) for the metrics exposed.
+
 ## Reset
 
 | Method | Path | Description |
@@ -196,9 +214,10 @@ the pack in `matched_source` (absent for a local mock).
 | `POST` | `/api/reset` | Reset all mocks/state/logs/fault/scenarios to config defaults |
 
 Resetting removes dynamically added mocks (startup-config mocks are kept),
-deactivates scenarios, clears fault injection, clears the state store, and
-clears recorded logs — since `/api/calls/*` reads are filtered views over the
-same log store, this also clears recorded calls and call counts. There's no
+deactivates scenarios, clears fault injection, clears the state store,
+restarts every `sequence:` and `{{seq}}` counter, and clears recorded logs —
+since `/api/calls/*` reads are filtered views over the same log store, this
+also clears recorded calls and call counts. There's no
 need to separately call `DELETE /api/calls/http` or `DELETE /api/logs` after a
 reset.
 

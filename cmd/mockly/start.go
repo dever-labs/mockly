@@ -450,6 +450,43 @@ func startServers(ctx context.Context, errCh chan<- error, cfg *config.Config, r
 	return ps, reloaders
 }
 
+// wireMetrics, with api.metrics.enabled, gives apiSrv the registry behind
+// GET /metrics: every HTTP mock request logged until ctx ends is observed,
+// and mockly_active_mocks counts httpSrv's mocks (nil: no HTTP server).
+func wireMetrics(ctx context.Context, cfg *config.Config, apiSrv *api.Server, log *logger.Logger, httpSrv api.HTTPProtocol) {
+	if cfg.Mockly.API.Metrics == nil || !cfg.Mockly.API.Metrics.Enabled {
+		return
+	}
+	metricsReg := metrics.New(func() float64 {
+		if httpSrv == nil {
+			return 0
+		}
+		return float64(len(httpSrv.GetMocks()))
+	})
+	apiSrv.SetMetrics(metricsReg)
+
+	// Observe every completed HTTP mock request (logged with
+	// Protocol == "http") as Prometheus counters/histograms.
+	ch, cancelSub := log.Subscribe("metrics")
+	go func() {
+		defer cancelSub()
+		for {
+			select {
+			case e, ok := <-ch:
+				if !ok {
+					return
+				}
+				if e.Protocol == "http" {
+					// Duration is in milliseconds, the histogram in seconds.
+					metricsReg.ObserveHTTPRequest(e.MatchedID, e.Method, e.Status, float64(e.Duration)/1000.0)
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
 // runServers serves loaded until a signal or a server's error, then stops
 // the servers and closes loaded — and every config a --watch reload
 // replaced it with — once they have stopped (see loadedConfig).
@@ -487,35 +524,7 @@ func runServers(loaded *loadedConfig, watch, frozen bool) error {
 
 	apiSrv := api.New(cfg, store, sc, log, wh, httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv)
 
-	if cfg.Mockly.API.Metrics != nil && cfg.Mockly.API.Metrics.Enabled {
-		metricsReg := metrics.New(func() float64 {
-			if httpSrv == nil {
-				return 0
-			}
-			return float64(len(httpSrv.GetMocks()))
-		})
-		apiSrv.SetMetrics(metricsReg)
-
-		// Observe every completed HTTP mock request (logged with
-		// Protocol == "http") as Prometheus counters/histograms.
-		ch, cancelSub := log.Subscribe("metrics")
-		go func() {
-			defer cancelSub()
-			for {
-				select {
-				case e, ok := <-ch:
-					if !ok {
-						return
-					}
-					if e.Protocol == "http" {
-						metricsReg.ObserveHTTPRequest(e.MatchedID, e.Method, e.Status, float64(e.Duration)/1000.0)
-					}
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-	}
+	wireMetrics(ctx, cfg, apiSrv, log, httpSrv)
 
 	if cfg.Mockly.UI.Enabled {
 		apiSrv.AttachUI(assets.DistFS())

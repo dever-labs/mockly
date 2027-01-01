@@ -62,3 +62,16 @@ def test_does_not_retry_a_binary_that_cannot_be_launched(fake):
     (fake / "mockly").chmod(0o644)
     with pytest.raises(RuntimeError, match="failed to launch mockly"):
         MocklyServer.create()
+
+
+def test_a_chatty_stderr_does_not_block_mockly(fake):
+    # mockly logs request-time errors to stderr; more than a pipe holds must
+    # not hang it.
+    (fake / "log-requests").write_text("")
+    server = MocklyServer.create(startup_timeout_ms=5000)
+    try:
+        for _ in range(2):
+            with urllib.request.urlopen(server.api_base + "/api/protocols", timeout=5) as resp:
+                assert resp.status == 200
+    finally:
+        server.stop()

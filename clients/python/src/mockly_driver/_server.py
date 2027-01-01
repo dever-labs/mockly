@@ -307,13 +307,18 @@ class MocklyServer:
                 args.append("--offline")
             if deny_yanked:
                 args.append("--deny-yanked")
+            # stderr goes to a file, not a pipe: mockly logs request-time
+            # errors there, and a pipe nobody reads blocks it once full.
+            # It is read back if the start fails.
+            stderr_path = os.path.join(directory, "mockly.stderr")
             try:
-                process = subprocess.Popen(
-                    args,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    env=env,
-                )
+                with open(stderr_path, "wb") as stderr_file:
+                    process = subprocess.Popen(
+                        args,
+                        stdout=subprocess.DEVNULL,
+                        stderr=stderr_file,
+                        env=env,
+                    )
             except Exception as exc:
                 shutil.rmtree(directory, ignore_errors=True)
                 raise RuntimeError(f"failed to launch mockly at {binary}: {exc}") from exc
@@ -327,9 +332,8 @@ class MocklyServer:
                     # don't retry. Kill and reap it.
                     server.stop()
                     raise
-                stderr_text = ""
-                if process.stderr:
-                    stderr_text = process.stderr.read().decode(errors="replace")
+                with open(stderr_path, "rb") as f:
+                    stderr_text = f.read().decode(errors="replace")
                 server.stop()
                 if _is_port_conflict(stderr_text):
                     last_error = stderr_text.strip()
@@ -356,8 +360,6 @@ class MocklyServer:
         if self._process.poll() is None:
             self._process.kill()
             self._process.wait()
-        if self._process.stderr:
-            self._process.stderr.close()
         shutil.rmtree(os.path.dirname(self._config_path), ignore_errors=True)
 
     def add_mock(self, mock: Mock) -> None:

@@ -8,7 +8,9 @@
 # with a hang file beside this script, never serves it). Each start appends
 # its API port to attempts beside this script; with a port-conflicts file
 # holding N, the first N starts fail the way mockly does when a port it was
-# given is taken.
+# given is taken. With a log-requests file, every request logs over 128 KiB to
+# stderr first, as mockly logs request-time errors there (more than a pipe
+# holds, so a driver that never reads the pipe hangs the request).
 import http.server
 import json
 import os
@@ -87,8 +89,14 @@ if os.path.exists(os.path.join(here, "hang")):
     time.sleep(60)  # never ready: exercises the startup timeout
 
 
+log_requests = os.path.exists(os.path.join(here, "log-requests"))
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if log_requests:
+            sys.stderr.write("warn: a request-time error\n" * 5000)
+            sys.stderr.flush()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

@@ -68,3 +68,23 @@ fn does_not_retry_another_failure() {
     assert!(err.contains("boom"), "{err}");
     assert_eq!(attempts(dir.path()).len(), 1);
 }
+
+#[test]
+fn a_chatty_stderr_does_not_block_mockly() {
+    // mockly logs request-time errors to stderr; more than a pipe holds must
+    // not hang it.
+    let (dir, bin) = fake();
+    fs::write(dir.path().join("log-requests"), "").unwrap();
+    let server = start(&bin).expect("start");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    for _ in 0..2 {
+        let resp = client
+            .get(format!("{}/api/protocols", server.api_base))
+            .send()
+            .unwrap();
+        assert!(resp.status().is_success());
+    }
+}

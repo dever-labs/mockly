@@ -319,6 +319,9 @@ func (s *Server) buildRouter() http.Handler {
 			AllowedHeaders: headers,
 		}))
 	}
+	// HEAD is answered by the GET route (a monitor's HEAD /api/health),
+	// the body dropped by net/http.
+	r.Use(middleware.GetHead)
 
 	// Registered outside the JSON-content-type group below: Prometheus
 	// scrapers expect the text exposition format's own content type. The
@@ -555,12 +558,15 @@ func isAPIPath(path string) bool {
 }
 
 // allowedMethods lists, for an Allow header, the methods r has a route for
-// at path.
+// at path, and HEAD where it has GET.
 func allowedMethods(r chi.Routes, path string) string {
 	var allowed []string
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		if r.Match(chi.NewRouteContext(), m, path) {
 			allowed = append(allowed, m)
+			if m == http.MethodGet {
+				allowed = append(allowed, http.MethodHead) // middleware.GetHead
+			}
 		}
 	}
 	return strings.Join(allowed, ", ")

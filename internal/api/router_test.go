@@ -126,12 +126,12 @@ func TestAPI_UnknownRoutes(t *testing.T) {
 
 			resp, body = do(t, "DELETE", a.base+"/api/health", nil)
 			wantJSONError(t, "DELETE /api/health", resp, body, http.StatusMethodNotAllowed)
-			if allow := resp.Header.Get("Allow"); allow != "GET" {
-				t.Errorf("DELETE /api/health: Allow %q, want GET", allow)
+			if allow := resp.Header.Get("Allow"); allow != "GET, HEAD" {
+				t.Errorf("DELETE /api/health: Allow %q, want \"GET, HEAD\"", allow)
 			}
 			resp, _ = do(t, "PATCH", a.base+"/api/logs", nil)
-			if allow := resp.Header.Get("Allow"); allow != "GET, DELETE" {
-				t.Errorf("PATCH /api/logs: Allow %q, want \"GET, DELETE\"", allow)
+			if allow := resp.Header.Get("Allow"); allow != "GET, HEAD, DELETE" {
+				t.Errorf("PATCH /api/logs: Allow %q, want \"GET, HEAD, DELETE\"", allow)
 			}
 
 			// The routes themselves are unaffected.
@@ -441,4 +441,26 @@ func TestAPI_TLS(t *testing.T) {
 			t.Error("response not over TLS")
 		}
 	})
+}
+
+// HEAD is answered by the GET route, without a body: a monitor's
+// HEAD /api/health, and the UI's pages.
+func TestAPI_Head(t *testing.T) {
+	a := startRouterAPI(t, &config.Config{}, http.FS(testUI))
+	for _, path := range []string{"/api/health", "/api/mocks/http", "/", "/deep/link", "/assets/app.js", "/api/logs/stream"} {
+		resp, body := do(t, "HEAD", a.base+path, nil)
+		if resp.StatusCode != 200 {
+			t.Errorf("HEAD %s: %d, want 200", path, resp.StatusCode)
+		}
+		if body != "" {
+			t.Errorf("HEAD %s: body %q, want none", path, body)
+		}
+	}
+	if resp, _ := do(t, "HEAD", a.base+"/api/health", nil); resp.Header.Get("Content-Type") != "application/json" {
+		t.Errorf("HEAD /api/health: Content-Type %q, want GET's", resp.Header.Get("Content-Type"))
+	}
+	if resp, _ := do(t, "HEAD", a.base+"/api/nope", nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("HEAD /api/nope: %d, want 404", resp.StatusCode)
+	}
+	waitUntil(t, "no log stream subscribers", func() bool { return a.log.SubscriberCount() == 0 })
 }

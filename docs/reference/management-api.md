@@ -12,7 +12,8 @@ Base URL: `http://localhost:9091`
 Errors are JSON: `{"error": "..."}`. That includes a path under `/api` that
 no endpoint has (`404`) and an endpoint called with a method it does not take
 (`405`, with an `Allow` header) — also when the web UI is served on the same
-port, which only answers paths outside `/api`.
+port, which only answers paths outside `/api`. `HEAD` is answered like `GET`,
+without a body (e.g. `HEAD /api/health` for a monitor).
 
 ## Protocols
 

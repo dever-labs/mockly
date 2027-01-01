@@ -227,6 +227,12 @@ func (l *Logger) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	// No CORS headers here: whoever serves this sets them (the management
 	// API's CORS middleware, as configured by api.cors).
 
+	if r.Method == http.MethodHead {
+		// Only the headers: a HEAD stream would never end.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	subID := fmt.Sprintf("%d", time.Now().UnixNano())
 	ch, cancel := l.Subscribe(subID)
 	defer cancel()

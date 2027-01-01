@@ -70,8 +70,9 @@ describe.skipIf(!['linux', 'darwin', 'win32'].includes(process.platform))('insta
     requested = []
     server = createServer((req, res) => {
       requested.push(req.url ?? '')
-      const route = routes.get(req.url ?? '')
-      if (route) route(res)
+      // Matched by comparison, not looked up by the request's path.
+      const route = [...routes].find(([path]) => path === req.url)
+      if (route) route[1](res)
       else { res.statusCode = 404; res.end('not found') }
     })
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))

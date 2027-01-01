@@ -31,6 +31,22 @@ protocols:
             respond_binary: "yv4="  # base64 for 0xCA 0xFE
 ```
 
+## State conditions
+
+A mock's `state` condition is checked when a client connects. Several mocks may share a `path`: the connection is served by the first of them, in config order, whose condition holds (a mock without `state` always applies). If none applies, the upgrade is refused with `404`. Changing state later does not affect connections that are already open.
+
+```yaml
+      - id: feed-maintenance
+        path: /ws/feed
+        state: { key: mode, value: maintenance }
+        on_connect:
+          send: '{"event":"maintenance"}'
+      - id: feed
+        path: /ws/feed
+        on_connect:
+          send: '{"event":"connected"}'
+```
+
 ## See also
 
 - [Configuration](../getting-started/configuration.md) — matching, templated responses, state conditions, and scenarios shared by every protocol

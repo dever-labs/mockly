@@ -3425,6 +3425,8 @@ components:
           $ref: "#/components/schemas/GRPCError"
         delay:
           $ref: "#/components/schemas/Duration"
+        state:
+          $ref: "#/components/schemas/StateCondition"
 
     GRPCResponsePatch:
       type: object

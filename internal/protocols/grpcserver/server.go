@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
@@ -490,7 +491,7 @@ func (s *Server) findMock(method string) (config.GRPCMock, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
-		if m.Method == method || m.Method == "*" {
+		if (m.Method == method || m.Method == "*") && engine.MatchState(m.State, s.store, m.Source) {
 			return m, true
 		}
 	}

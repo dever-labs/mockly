@@ -2,17 +2,20 @@ package io.mockly.driver;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetSocketAddress;
 import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.EnumSet;
 import java.util.Map;
@@ -81,9 +84,11 @@ public class MocklyInstaller {
     /**
      * Ensures the binary is available. Returns its path.
      * Throws if {@code MOCKLY_NO_INSTALL} is set and the binary is not already staged.
+     * A download is checked against the SHA-256 the release's {@code checksums.txt} lists
+     * for it, and installed only when it matches.
      * @param opts installation options (binary directory, version)
      * @return absolute path to the installed binary
-     * @throws IOException if the binary is not found, {@code MOCKLY_NO_INSTALL} is set, or download fails
+     * @throws IOException if the binary is not found, {@code MOCKLY_NO_INSTALL} is set, or the download fails or doesn't match its checksum
      */
     public static String install(InstallOptions opts) throws IOException {
         return install(opts, System.getenv());
@@ -119,35 +124,42 @@ public class MocklyInstaller {
         String version = env.getOrDefault("MOCKLY_VERSION",
                 opts.getVersion() != null ? opts.getVersion() : DEFAULT_VERSION);
         String baseUrl = env.getOrDefault("MOCKLY_DOWNLOAD_BASE_URL", DEFAULT_DOWNLOAD_BASE);
+        boolean allowInsecure = "1".equals(env.get(ALLOW_INSECURE_ENV));
+        requireSecure(URI.create(baseUrl), allowInsecure);
 
         String asset = getAssetName();
-        String url = baseUrl + "/" + version + "/" + asset;
+        String releaseUrl = baseUrl.replaceAll("/+$", "") + "/" + version;
 
-        // 5. Download.
+        // 5. Download to a temporary file next to the destination, check it against the
+        //    release's checksums.txt, and only then move it into place: a truncated or
+        //    tampered download must never be left where getBinaryPath would find it.
         Path binDir = Paths.get(opts.getBinDir());
         Files.createDirectories(binDir);
 
         String exeName = isWindows() ? "mockly.exe" : "mockly";
         Path dest = binDir.resolve(exeName);
 
-        downloadFile(url, dest);
+        HttpClient client = newHttpClient();
+        String checksums = new String(download(client, releaseUrl + "/" + CHECKSUMS_FILE, CHECKSUMS_FILE, allowInsecure),
+                StandardCharsets.UTF_8);
+        String expected = expectedChecksum(checksums, asset);
+        if (expected == null) {
+            throw new IOException(CHECKSUMS_FILE + " at " + releaseUrl + " has no entry for " + asset);
+        }
 
-        // 6. Make executable on POSIX systems.
-        if (!isWindows()) {
-            try {
-                Set<PosixFilePermission> perms = EnumSet.of(
-                        PosixFilePermission.OWNER_READ,
-                        PosixFilePermission.OWNER_WRITE,
-                        PosixFilePermission.OWNER_EXECUTE,
-                        PosixFilePermission.GROUP_READ,
-                        PosixFilePermission.GROUP_EXECUTE,
-                        PosixFilePermission.OTHERS_READ,
-                        PosixFilePermission.OTHERS_EXECUTE
-                );
-                Files.setPosixFilePermissions(dest, perms);
-            } catch (UnsupportedOperationException ignored) {
-                // Non-POSIX filesystem; skip.
+        Path tmp = Files.createTempFile(binDir, ".mockly-download-", ".tmp");
+        try {
+            String actual = downloadTo(client, releaseUrl + "/" + asset, tmp, allowInsecure);
+            if (!actual.equalsIgnoreCase(expected)) {
+                throw new IOException("Checksum mismatch for " + releaseUrl + "/" + asset
+                        + ": expected sha256 " + expected + ", got " + actual
+                        + " (truncated or corrupt download?)");
             }
+            // 6. Make executable on POSIX systems.
+            makeExecutable(tmp);
+            Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(tmp);
         }
 
         return dest.toAbsolutePath().toString();
@@ -157,9 +169,21 @@ public class MocklyInstaller {
     // Internal helpers
     // -------------------------------------------------------------------------
 
+    /** The name goreleaser gives every release's checksum file (.goreleaser.yaml {@code checksum}). */
+    static final String CHECKSUMS_FILE = "checksums.txt";
+
     static String getAssetName() {
-        String os = System.getProperty("os.name", "").toLowerCase();
-        String arch = System.getProperty("os.arch", "").toLowerCase();
+        return getAssetName(System.getProperty("os.name", ""), System.getProperty("os.arch", ""));
+    }
+
+    /**
+     * The release asset for an {@code os.name}/{@code os.arch} pair, named as .goreleaser.yaml's
+     * {@code mockly-{{ .Os }}-{{ .Arch }}} binary archives are (with {@code .exe} on Windows).
+     * There is no windows/arm64 build, so Windows always gets the amd64 binary.
+     */
+    static String getAssetName(String osName, String osArch) {
+        String os = osName.toLowerCase(java.util.Locale.ROOT);
+        String arch = osArch.toLowerCase(java.util.Locale.ROOT);
 
         boolean isWindows = os.contains("win");
         boolean isMac = os.contains("mac") || os.contains("darwin");
@@ -175,35 +199,131 @@ public class MocklyInstaller {
         }
     }
 
-    private static void downloadFile(String url, Path dest) throws IOException {
-        HttpClient client = HttpClient.newBuilder()
+    /**
+     * The sha256 that a goreleaser {@code checksums.txt} ({@code <hex>  <name>} per line) lists
+     * for {@code asset}, or {@code null} when it lists none.
+     */
+    static String expectedChecksum(String checksums, String asset) {
+        for (String line : checksums.split("\\r?\\n")) {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length == 2 && parts[1].replaceFirst("^\\*", "").equals(asset)) {
+                return parts[0];
+            }
+        }
+        return null;
+    }
+
+    private static void makeExecutable(Path file) throws IOException {
+        if (isWindows()) {
+            return;
+        }
+        try {
+            Set<PosixFilePermission> perms = EnumSet.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE,
+                    PosixFilePermission.GROUP_READ,
+                    PosixFilePermission.GROUP_EXECUTE,
+                    PosixFilePermission.OTHERS_READ,
+                    PosixFilePermission.OTHERS_EXECUTE
+            );
+            Files.setPosixFilePermissions(file, perms);
+        } catch (UnsupportedOperationException ignored) {
+            // Non-POSIX filesystem; skip.
+        }
+    }
+
+    private static HttpClient newHttpClient() {
+        return HttpClient.newBuilder()
                 .proxy(ProxySelector.getDefault())
-                .followRedirects(HttpClient.Redirect.ALWAYS)
+                // Followed by get(), which checks each hop's scheme.
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(30))
                 .build();
+    }
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .GET()
-                .timeout(Duration.ofMinutes(5))
-                .build();
+    /** Set to {@code 1} to download over plain http (a mirror without TLS). */
+    static final String ALLOW_INSECURE_ENV = "MOCKLY_ALLOW_INSECURE_DOWNLOAD";
 
-        try {
-            HttpResponse<InputStream> response =
-                    client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    private static final int MAX_REDIRECTS = 10;
 
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new IOException("Failed to download Mockly binary from " + url
-                        + " — HTTP " + response.statusCode());
-            }
-
-            try (InputStream in = response.body()) {
-                Files.copy(in, dest, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Download interrupted", e);
+    /**
+     * Refuses a URL that isn't https unless {@code MOCKLY_ALLOW_INSECURE_DOWNLOAD=1}: checksums.txt
+     * comes from the same origin as the binary, so over http it proves nothing.
+     */
+    static void requireSecure(URI url, boolean allowInsecure) throws IOException {
+        if (!"https".equalsIgnoreCase(url.getScheme()) && !allowInsecure) {
+            throw new IOException("Refusing to download Mockly from " + url
+                    + ": not https. Use an https mirror, or set " + ALLOW_INSECURE_ENV
+                    + "=1 to allow it (checksums.txt then comes over the same insecure connection).");
         }
+    }
+
+    /** GETs {@code url}, following redirects itself so that an https→http hop is refused too. */
+    private static HttpResponse<InputStream> get(HttpClient client, String url, String what, boolean allowInsecure)
+            throws IOException {
+        URI uri = URI.create(url);
+        for (int hop = 0; ; hop++) {
+            requireSecure(uri, allowInsecure);
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(uri)
+                    .GET()
+                    .timeout(Duration.ofMinutes(5))
+                    .build();
+            HttpResponse<InputStream> response;
+            try {
+                response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Download interrupted", e);
+            }
+            int status = response.statusCode();
+            java.util.Optional<String> location = response.headers().firstValue("Location");
+            if (status >= 300 && status < 400 && location.isPresent()) {
+                response.body().close();
+                if (hop == MAX_REDIRECTS) {
+                    throw new IOException("Too many redirects downloading " + what + " from " + url);
+                }
+                uri = uri.resolve(location.get());
+                continue;
+            }
+            if (status < 200 || status >= 300) {
+                response.body().close();
+                throw new IOException("Failed to download " + what + " from " + uri
+                        + " — HTTP " + status
+                        + (status == 404
+                                ? " (a MOCKLY_DOWNLOAD_BASE_URL mirror must serve " + CHECKSUMS_FILE
+                                        + " alongside the binaries)"
+                                : ""));
+            }
+            return response;
+        }
+    }
+
+    private static byte[] download(HttpClient client, String url, String what, boolean allowInsecure)
+            throws IOException {
+        try (InputStream in = get(client, url, what, allowInsecure).body()) {
+            return in.readAllBytes();
+        }
+    }
+
+    /** Streams {@code url} to {@code dest} and returns the sha256 (hex) of what it wrote. */
+    private static String downloadTo(HttpClient client, String url, Path dest, boolean allowInsecure)
+            throws IOException {
+        MessageDigest sha256;
+        try {
+            sha256 = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e); // every JVM has it
+        }
+        try (InputStream in = new DigestInputStream(get(client, url, "Mockly binary", allowInsecure).body(), sha256)) {
+            Files.copy(in, dest, StandardCopyOption.REPLACE_EXISTING);
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : sha256.digest()) {
+            hex.append(String.format("%02x", b));
+        }
+        return hex.toString();
     }
 
     static boolean isWindows() {

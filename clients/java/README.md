@@ -229,8 +229,9 @@ String path = MocklyInstaller.install(
 |---|---|
 | `MOCKLY_BINARY_PATH` | Absolute path to a pre-staged Mockly binary. Skips all download logic. |
 | `MOCKLY_VERSION` | Binary version to download (overrides `MocklyConfig.version`). |
-| `MOCKLY_DOWNLOAD_BASE_URL` | Base URL override for binary downloads (e.g. an Artifactory mirror). The full URL is `{base}/{version}/{asset}`. |
+| `MOCKLY_DOWNLOAD_BASE_URL` | Base URL override for binary downloads (e.g. an Artifactory mirror). The full URL is `{base}/{version}/{asset}`; the binary is checked against `{base}/{version}/checksums.txt`. |
 | `MOCKLY_NO_INSTALL` | When set to any value, throws instead of attempting a download. Useful in CI where the binary must be pre-staged. |
+| `MOCKLY_ALLOW_INSECURE_DOWNLOAD` | Set to `1` to allow downloading over plain http (an `http://` mirror, or a redirect to one). Refused otherwise. |
 
 ---
 
@@ -274,6 +275,13 @@ export MOCKLY_VERSION=v0.18.0 # x-release-please-version
 ```
 
 The client will download from `{MOCKLY_DOWNLOAD_BASE_URL}/{MOCKLY_VERSION}/{asset}`.
+It also downloads `{MOCKLY_DOWNLOAD_BASE_URL}/{MOCKLY_VERSION}/checksums.txt` and installs the
+binary only when its SHA-256 matches the entry listed there, so mirror that file along with the
+binaries. A download that fails, is cut short or doesn't match is never left in the bin directory.
+
+Downloads must use https, redirects included: an `http://` base URL, or a redirect from https to http,
+is refused unless `MOCKLY_ALLOW_INSECURE_DOWNLOAD=1` is set (over http, `checksums.txt` comes over the
+same unprotected connection, so it proves nothing).
 
 Alternatively, pre-stage the binary and point to it directly:
 

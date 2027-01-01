@@ -180,6 +180,7 @@ await server.ActivateScenarioAsync("payments-down", "registry.example.com/acme/p
 | `MOCKLY_VERSION` | Version to download, e.g. `v0.18.0`<!-- x-release-please-version --> |
 | `MOCKLY_DOWNLOAD_BASE_URL` | Base URL override for binary downloads (Artifactory / mirror) |
 | `MOCKLY_NO_INSTALL` | Set to any value to throw instead of downloading |
+| `MOCKLY_ALLOW_INSECURE_DOWNLOAD` | Set to `1` to allow downloading over plain http (an `http://` mirror, or a redirect to one). Refused otherwise |
 | `HTTPS_PROXY` / `HTTP_PROXY` | Standard proxy variables, honoured automatically by `HttpClient` |
 
 ## Air-Gap / Artifactory
@@ -196,6 +197,15 @@ Or mirror the releases and set `MOCKLY_DOWNLOAD_BASE_URL`:
 ```shell
 MOCKLY_DOWNLOAD_BASE_URL=https://artifactory.corp.com/mockly/releases/download
 ```
+
+The binary is downloaded from `{MOCKLY_DOWNLOAD_BASE_URL}/{version}/{asset}` and installed only when
+its SHA-256 matches the entry in `{MOCKLY_DOWNLOAD_BASE_URL}/{version}/checksums.txt`, so mirror that
+file along with the binaries. A download that fails, is cut short or doesn't match is never left in
+the bin directory.
+
+Downloads must use https, redirects included: an `http://` base URL, or a redirect from https to http,
+is refused unless `MOCKLY_ALLOW_INSECURE_DOWNLOAD=1` is set (over http, `checksums.txt` comes over the
+same unprotected connection, so it proves nothing).
 
 ## Proxy Support
 

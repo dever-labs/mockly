@@ -235,7 +235,7 @@ Every wrapper of a method that takes a pack in the Java client — `getCalls`, `
 ## Environment Variables
 
 Same as [`mockly-driver`](../java/README.md#environment-variables): `MOCKLY_BINARY_PATH`, `MOCKLY_VERSION`,
-`MOCKLY_DOWNLOAD_BASE_URL`, `MOCKLY_NO_INSTALL`.
+`MOCKLY_DOWNLOAD_BASE_URL`, `MOCKLY_NO_INSTALL`, `MOCKLY_ALLOW_INSECURE_DOWNLOAD`.
 
 ---
 

@@ -79,6 +79,22 @@ public sealed class MocklyContainerTests
     }
 
     [Fact]
+    public void MocklyBuilder_WithOptions_WritesEmojiAsIsNotAsSurrogateEscapes()
+    {
+        // YAML rejects a "\ud83c\udf89" surrogate-pair escape; the character itself is fine.
+        var options = new MocklyServerOptions(new[]
+        {
+            new Scenario("party", "Party \U0001F389", new[] { new ScenarioPatch("m1", Body: "{\"msg\":\"\U0001F389\"}\n") }),
+        });
+
+        var config = GetConfiguration(new MocklyBuilder().WithOptions(options)).InlineConfig!;
+
+        Assert.Contains("name: \"Party \U0001F389\"", config);
+        Assert.Contains("body: \"{\\\"msg\\\":\\\"\U0001F389\\\"}\\n\"", config);
+        Assert.DoesNotContain("\\ud83c", config, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void MocklyConfiguration_Merge_PrefersNewInlineConfig()
     {
         var merged = new MocklyConfiguration(
@@ -122,6 +138,15 @@ public sealed class MocklyContainerTests
         var response = json.RootElement.GetProperty("response");
         Assert.False(response.TryGetProperty("headers", out _));
         Assert.False(response.TryGetProperty("delay", out _));
+    }
+
+    [Fact]
+    public async Task MocklyContainer_GetListAsync_ReadsNullAsEmpty()
+    {
+        // mockly answers GET /api/mocks/http with `null` when there are no mocks.
+        using var http = new HttpClient(new FakeHttpHandler { ResponseBody = "null" }) { BaseAddress = new Uri("http://127.0.0.1:9091") };
+
+        Assert.Empty(await MocklyContainer.GetListAsync<Mock>(http, "/api/mocks/http", default));
     }
 
     [Fact]

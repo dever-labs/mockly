@@ -164,15 +164,11 @@ final class Installer
             throw new RuntimeException("Failed to create directory: {$destDir}");
         }
 
-        $listing = fopen('php://memory', 'w+b');
-        $error = self::download($checksumsUrl, $listing);
-        if ($error !== null) {
-            fclose($listing);
+        $listing = self::download($checksumsUrl, null, $error);
+        if ($listing === null) {
             throw new RuntimeException("Failed to download {$checksumsUrl} to verify the mockly binary: {$error}");
         }
-        rewind($listing);
-        $want = self::parseChecksum((string) stream_get_contents($listing, 1 << 20), $asset);
-        fclose($listing);
+        $want = self::parseChecksum($listing, $asset);
         if ($want === null) {
             throw new RuntimeException("{$checksumsUrl} has no sha256 for {$asset}");
         }
@@ -187,9 +183,9 @@ final class Installer
             throw new RuntimeException("Failed to open {$tmpPath} for writing");
         }
         try {
-            $error = self::download($url, $out);
+            $ok = self::download($url, $out, $error);
             fclose($out);
-            if ($error !== null) {
+            if ($ok === null) {
                 throw new RuntimeException("Failed to download mockly binary from {$url}: {$error}");
             }
             $got = hash_file('sha256', $tmpPath);
@@ -215,30 +211,35 @@ final class Installer
     }
 
     /**
-     * Writes the body at $url to $out, following redirects; returns null or curl's error
-     * (an HTTP status of 400 or more, or a body cut off before its Content-Length, is one).
+     * Downloads $url, following redirects: into $out (a file; curl can't write to a
+     * php://memory stream everywhere), or with $out null into the returned string. Returns
+     * null on failure, with curl's error in $error (an HTTP status of 400 or more, or a body cut
+     * off before its Content-Length, is one).
      *
-     * @param resource $out
+     * @param resource|null $out
      */
-    private static function download(string $url, $out): ?string
+    private static function download(string $url, $out, ?string &$error): ?string
     {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
-            CURLOPT_FILE => $out,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_FAILONERROR => true,
             CURLOPT_TIMEOUT => 120,
         ]);
+        curl_setopt($ch, ...($out === null ? [CURLOPT_RETURNTRANSFER, true] : [CURLOPT_FILE, $out]));
 
         $proxy = getenv('HTTPS_PROXY') ?: getenv('HTTP_PROXY');
         if ($proxy !== false && $proxy !== '') {
             curl_setopt($ch, CURLOPT_PROXY, $proxy);
         }
 
-        $ok = curl_exec($ch);
+        $result = curl_exec($ch);
         $error = curl_error($ch);
         curl_close($ch);
+        if ($result === false) {
+            return null;
+        }
 
-        return $ok === false ? $error : null;
+        return $out === null ? (string) $result : '';
     }
 }

@@ -56,21 +56,21 @@ describe.skipIf(!['linux', 'darwin', 'win32'].includes(process.platform))('insta
   let server: Server
   let base: string
   let dir: string
-  let routes: Record<string, (res: ServerResponse) => void>
+  let routes: Map<string, (res: ServerResponse) => void>
   let requested: string[]
   const saved: Record<string, string | undefined> = {}
 
   const serve = (files: Record<string, string>) => {
-    for (const [path, body] of Object.entries(files)) routes[path] = (res) => res.end(body)
+    for (const [path, body] of Object.entries(files)) routes.set(path, (res) => res.end(body))
   }
 
   beforeEach(async () => {
     for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k] }
-    routes = {}
+    routes = new Map()
     requested = []
     server = createServer((req, res) => {
       requested.push(req.url ?? '')
-      const route = routes[req.url ?? '']
+      const route = routes.get(req.url ?? '')
       if (route) route(res)
       else { res.statusCode = 404; res.end('not found') }
     })
@@ -116,11 +116,11 @@ describe.skipIf(!['linux', 'darwin', 'win32'].includes(process.platform))('insta
     }), /checksum mismatch/],
     ['the download is truncated', () => {
       serve({ '/v1.2.3/checksums.txt': checksums(binary) })
-      routes[`/v1.2.3/${asset}`] = (res) => {
+      routes.set(`/v1.2.3/${asset}`, (res) => {
         // Promise the whole binary, send half, and hang up.
         res.writeHead(200, { 'Content-Length': String(binary.length) })
         res.write(binary.slice(0, binary.length / 2), () => res.destroy())
-      }
+      })
       // Usually "the download was cut off before the end"; the client may
       // also see the reset before the body. Either way not a checksum error.
     }, /^downloading http:\/\/\S+\/v1\.2\.3\/mockly-\S+: /],

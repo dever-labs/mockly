@@ -132,7 +132,8 @@ export async function install(opts: InstallOptions = {}): Promise<string> {
 
   // 5. Download, and verify against the release's checksums file
   const version = opts.version ?? process.env.MOCKLY_VERSION ?? DEFAULT_MOCKLY_VERSION
-  const baseUrl = (opts.baseUrl ?? process.env.MOCKLY_DOWNLOAD_BASE_URL ?? GITHUB_BASE).replace(/\/+$/, '')
+  let baseUrl = opts.baseUrl ?? process.env.MOCKLY_DOWNLOAD_BASE_URL ?? GITHUB_BASE
+  while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1)
   const asset = assetName(process.platform, process.arch)
   const url = `${baseUrl}/${version}/${asset}`
   const checksumsUrl = `${baseUrl}/${version}/${CHECKSUMS_ASSET}`

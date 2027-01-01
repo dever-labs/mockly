@@ -55,7 +55,9 @@ final class FakeHttpServer
 
         $process = proc_open(
             [PHP_BINARY, '-S', "127.0.0.1:{$port}", $router],
-            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            // Not pipes: php -S logs every request, and an unread pipe fills up (soon, on
+            // Windows) and blocks it.
+            [1 => ['file', $dir . '/server.log', 'w'], 2 => ['file', $dir . '/server.log', 'a']],
             $pipes,
             null,
             $env,
@@ -63,8 +65,6 @@ final class FakeHttpServer
         if (!is_resource($process)) {
             throw new \RuntimeException('Failed to start PHP built-in server');
         }
-        stream_set_blocking($pipes[1], false);
-        stream_set_blocking($pipes[2], false);
 
         $server = new self($process, $port, $statusFile, $bodyFile, $logFile);
         $server->waitReady();
@@ -121,6 +121,7 @@ final class FakeHttpServer
         @unlink($this->statusFile);
         @unlink($this->bodyFile);
         @unlink($this->logFile);
+        @unlink(dirname($this->statusFile) . '/server.log');
         @rmdir(dirname($this->statusFile));
     }
 }

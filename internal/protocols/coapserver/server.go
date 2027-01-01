@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,6 +71,10 @@ func (s *Server) Start(ctx context.Context) error {
 
 func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 	method, path, msgID, token, _ := parseCoAPPacket(data)
+	reqType := byte(0)
+	if len(data) > 0 {
+		reqType = data[0] >> 4 & 0x03
+	}
 	fault := s.scenarios.EffectiveCoAPFault()
 	if fault != nil && fault.Delay.Duration > 0 {
 		time.Sleep(fault.Delay.Duration)
@@ -82,7 +87,7 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 		if code == "" {
 			code = "5.00"
 		}
-		_, _ = conn.WriteTo(buildCoAPResponse(msgID, token, config.CoAPResponse{Code: code}), addr)
+		_, _ = conn.WriteTo(buildCoAPResponse(reqType, msgID, token, config.CoAPResponse{Code: code}), addr)
 		return
 	}
 	mock, ok, pathParams := s.matchMock(method, path)
@@ -104,10 +109,16 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 		}
 		matchedID, matchedSource = mock.ID, mock.Source
 	}
-	packet := buildCoAPResponse(msgID, token, resp)
+	packet := buildCoAPResponse(reqType, msgID, token, resp)
 	_, _ = conn.WriteTo(packet, addr)
 	s.log.Log(logger.Entry{Protocol: "coap", Method: method, Path: path, Status: 0, Body: resp.Payload, MatchedID: matchedID, MatchedSource: matchedSource, PathParams: pathParams})
 }
+
+// CoAP message types (RFC 7252 3).
+const (
+	coapTypeNON = 1
+	coapTypeACK = 2
+)
 
 func parseCoAPPacket(data []byte) (string, string, uint16, []byte, []byte) {
 	if len(data) < 4 {
@@ -133,9 +144,9 @@ func parseCoAPPacket(data []byte) (string, string, uint16, []byte, []byte) {
 		}
 		head := data[idx]
 		idx++
-		delta := int(head >> 4)
-		length := int(head & 0x0f)
-		if idx+length > len(data) {
+		delta, okDelta := readCoAPOptionNibble(data, &idx, int(head>>4))
+		length, okLength := readCoAPOptionNibble(data, &idx, int(head&0x0f))
+		if !okDelta || !okLength || idx+length > len(data) {
 			// A truncated option: the path read so far, with its leading
 			// "/" like any other — the matcher only ever sees paths that
 			// start with one.
@@ -156,6 +167,32 @@ func parseCoAPPacket(data []byte) (string, string, uint16, []byte, []byte) {
 	return coapMethod(code), "/" + strings.Join(pathParts, "/"), msgID, token, payload
 }
 
+// readCoAPOptionNibble resolves an option delta or length nibble (RFC 7252
+// 3.1): 0-12 is the value itself, 13 and 14 take one or two extended bytes
+// from data at *idx, and 15 is reserved (invalid).
+func readCoAPOptionNibble(data []byte, idx *int, nibble int) (int, bool) {
+	switch nibble {
+	case 13:
+		if *idx+1 > len(data) {
+			return 0, false
+		}
+		v := int(data[*idx]) + 13
+		*idx++
+		return v, true
+	case 14:
+		if *idx+2 > len(data) {
+			return 0, false
+		}
+		v := int(binary.BigEndian.Uint16(data[*idx:])) + 269
+		*idx += 2
+		return v, true
+	case 15:
+		return 0, false
+	default:
+		return nibble, true
+	}
+}
+
 func coapMethod(code byte) string {
 	switch code {
 	case 0x01:
@@ -171,12 +208,24 @@ func coapMethod(code byte) string {
 	}
 }
 
-func buildCoAPResponse(msgID uint16, token []byte, resp config.CoAPResponse) []byte {
-	out := []byte{0x60 | byte(len(token)), coapResponseCode(resp.Code), 0, 0}
+// buildCoAPResponse builds the response to a request of message type
+// reqType: a confirmable request is answered with a piggybacked ACK, a
+// non-confirmable one with a NON response (RFC 7252 5.2.1, 5.2.3).
+func buildCoAPResponse(reqType byte, msgID uint16, token []byte, resp config.CoAPResponse) []byte {
+	msgType := byte(coapTypeACK)
+	if reqType == coapTypeNON {
+		msgType = coapTypeNON
+	}
+	out := []byte{0x40 | msgType<<4 | byte(len(token)), coapResponseCode(resp.Code), 0, 0}
 	binary.BigEndian.PutUint16(out[2:4], msgID)
 	out = append(out, token...)
-	if resp.ContentFormat != 0 {
-		out = append(out, byte((12<<4)|1), byte(resp.ContentFormat))
+	if cf := resp.ContentFormat; cf > 0 && cf <= 0xffff {
+		// Content-Format (option 12) is a uint in the fewest bytes.
+		if cf <= 0xff {
+			out = append(out, byte((12<<4)|1), byte(cf))
+		} else {
+			out = append(out, byte((12<<4)|2), byte(cf>>8), byte(cf))
+		}
 	}
 	if resp.Payload != "" {
 		out = append(out, 0xff)
@@ -185,23 +234,19 @@ func buildCoAPResponse(msgID uint16, token []byte, resp config.CoAPResponse) []b
 	return out
 }
 
+// coapResponseCode encodes a "c.dd" response code (class 2-5, detail
+// 00-31) as its code byte. Anything else is answered as 4.04.
 func coapResponseCode(code string) byte {
-	switch code {
-	case "2.01":
-		return 0x41
-	case "2.04":
-		return 0x44
-	case "2.05":
-		return 0x45
-	case "4.00":
-		return 0x80
-	case "4.04":
-		return 0x84
-	case "5.00":
-		return 0xA0
-	default:
+	class, detail, ok := strings.Cut(code, ".")
+	if !ok || len(class) != 1 || len(detail) != 2 {
 		return 0x84
 	}
+	c, err1 := strconv.Atoi(class)
+	d, err2 := strconv.Atoi(detail)
+	if err1 != nil || err2 != nil || c < 2 || c > 5 || d < 0 || d > 31 {
+		return 0x84
+	}
+	return byte(c<<5 | d)
 }
 
 func (s *Server) matchMock(method, path string) (config.CoAPMock, bool, map[string]string) {

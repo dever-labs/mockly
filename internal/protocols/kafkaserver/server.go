@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -147,19 +148,20 @@ func (s *Server) handleRequest(buf []byte) ([]byte, error) {
 	_ = binary.Read(r, binary.BigEndian, &apiKey)
 	_ = binary.Read(r, binary.BigEndian, &apiVersion)
 	_ = binary.Read(r, binary.BigEndian, &correlationID)
-	_ = apiVersion
 	clientID := readKafkaString(r)
 	_ = clientID
 	var body []byte
 	switch apiKey {
 	case 18:
-		body = buildApiVersionsResponse()
+		body = buildApiVersionsResponse(apiVersion)
 	case 3:
 		body = s.buildMetadataResponse(r)
 	case 0:
 		body = s.handleProduce(r, fault)
 	case 1:
-		body = s.handleFetch(r, fault)
+		body = s.handleFetch(r, apiVersion, fault)
+	case 2:
+		body = s.handleListOffsets(r, apiVersion)
 	default:
 		body = []byte{}
 	}
@@ -170,16 +172,32 @@ func (s *Server) handleRequest(buf []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func buildApiVersionsResponse() []byte {
+// Kafka error code for a request version the broker does not support.
+const errUnsupportedVersion int16 = 35
+
+// maxFetchVersion is the highest Fetch version served. v4 is the first
+// that carries RecordBatch (magic 2) records, the only message format with
+// record headers; v0-v3 are answered with a v0 MessageSet, which cannot.
+const maxFetchVersion = 4
+
+// buildApiVersionsResponse answers ApiVersions in its v0 format, the only
+// one served. A client asking for a newer version gets UNSUPPORTED_VERSION
+// with the same list, as a real broker does, so it can retry at v0 instead
+// of misreading a v0 body as the version it asked for.
+func buildApiVersionsResponse(apiVersion int16) []byte {
 	out := new(bytes.Buffer)
-	_ = binary.Write(out, binary.BigEndian, int16(0))
-	_ = binary.Write(out, binary.BigEndian, int32(4))
-	for _, key := range []int16{0, 1, 3, 18} {
-		_ = binary.Write(out, binary.BigEndian, key)
-		_ = binary.Write(out, binary.BigEndian, int16(0))
-		_ = binary.Write(out, binary.BigEndian, int16(0))
+	errorCode := int16(0)
+	if apiVersion > 0 {
+		errorCode = errUnsupportedVersion
 	}
-	_ = binary.Write(out, binary.BigEndian, int32(0))
+	_ = binary.Write(out, binary.BigEndian, errorCode)
+	apis := []struct{ key, maxVersion int16 }{{0, 0}, {1, maxFetchVersion}, {2, 1}, {3, 0}, {18, 0}}
+	_ = binary.Write(out, binary.BigEndian, int32(len(apis)))
+	for _, api := range apis {
+		_ = binary.Write(out, binary.BigEndian, api.key)
+		_ = binary.Write(out, binary.BigEndian, int16(0))
+		_ = binary.Write(out, binary.BigEndian, api.maxVersion)
+	}
 	return out.Bytes()
 }
 
@@ -194,7 +212,8 @@ func (s *Server) buildMetadataResponse(r *bytes.Reader) []byte {
 	for _, topic := range topics {
 		_ = binary.Write(out, binary.BigEndian, int16(0))
 		writeKafkaString(out, topic)
-		out.WriteByte(0)
+		// Metadata v0 (the only version served) has no is_internal byte
+		// here; writing one shifted every later field for real clients.
 		_ = binary.Write(out, binary.BigEndian, int32(1))
 		_ = binary.Write(out, binary.BigEndian, int16(0))
 		_ = binary.Write(out, binary.BigEndian, int32(0))
@@ -284,53 +303,156 @@ topics:
 	return out.Bytes()
 }
 
-func (s *Server) handleFetch(r *bytes.Reader, fault *config.KafkaFault) []byte {
-	var replicaID, maxWait, minBytes int32
+type fetchPartition struct {
+	topic       string
+	fetchOffset int64
+}
+
+// handleFetch answers a Fetch request of versions 0 through maxFetchVersion
+// with one partition (0) per requested topic holding the matching mock's
+// records, numbered from offset 0. Only records at or after the requested
+// partition's fetch offset are returned, and the high watermark is the
+// record count, so a consumer that has read them all gets an empty set
+// instead of the same records forever.
+//
+// v1+ adds throttle_time_ms, v3+ the request's max_bytes, and v4+ the
+// request's isolation_level and the response's last_stable_offset and
+// aborted transactions. v4+ carries records as a RecordBatch (with
+// headers); older versions as a v0 MessageSet (without).
+func (s *Server) handleFetch(r *bytes.Reader, apiVersion int16, fault *config.KafkaFault) []byte {
+	var replicaID, maxWait, minBytes, maxBytes int32
 	_ = binary.Read(r, binary.BigEndian, &replicaID)
 	_ = binary.Read(r, binary.BigEndian, &maxWait)
 	_ = binary.Read(r, binary.BigEndian, &minBytes)
+	if apiVersion >= 3 {
+		_ = binary.Read(r, binary.BigEndian, &maxBytes)
+	}
+	if apiVersion >= 4 {
+		var isolationLevel int8
+		_ = binary.Read(r, binary.BigEndian, &isolationLevel)
+	}
 	var numTopics int32
 	_ = binary.Read(r, binary.BigEndian, &numTopics)
-	topics := make([]string, 0, numTopics)
+	if numTopics < 0 || int(numTopics) > r.Len() {
+		numTopics = 0
+	}
+	requests := make([]fetchPartition, 0, numTopics)
 	for i := int32(0); i < numTopics; i++ {
-		topic := readKafkaString(r)
-		topics = append(topics, topic)
+		req := fetchPartition{topic: readKafkaString(r)}
 		var numPartitions int32
 		_ = binary.Read(r, binary.BigEndian, &numPartitions)
-		for j := int32(0); j < numPartitions; j++ {
+		for j := int32(0); j < numPartitions && r.Len() > 0; j++ {
 			var partition int32
 			var fetchOffset int64
-			var maxBytes int32
+			var partitionMaxBytes int32
 			_ = binary.Read(r, binary.BigEndian, &partition)
 			_ = binary.Read(r, binary.BigEndian, &fetchOffset)
-			_ = binary.Read(r, binary.BigEndian, &maxBytes)
-			_, _, _ = partition, fetchOffset, maxBytes
+			_ = binary.Read(r, binary.BigEndian, &partitionMaxBytes)
+			if j == 0 {
+				req.fetchOffset = fetchOffset
+			}
 		}
+		requests = append(requests, req)
 	}
 	out := new(bytes.Buffer)
-	_ = binary.Write(out, binary.BigEndian, int32(len(topics)))
-	for _, topic := range topics {
-		writeKafkaString(out, topic)
+	if apiVersion >= 1 {
+		_ = binary.Write(out, binary.BigEndian, int32(0)) // throttle_time_ms
+	}
+	_ = binary.Write(out, binary.BigEndian, int32(len(requests)))
+	for _, req := range requests {
+		writeKafkaString(out, req.topic)
 		_ = binary.Write(out, binary.BigEndian, int32(1))
 		_ = binary.Write(out, binary.BigEndian, int32(0))
 		errorCode := int16(0)
-		messageSet := s.buildMessageSet(topic)
+		records := s.fetchRecords(req.topic)
+		highWatermark := int64(len(records))
+		var recordSet []byte
 		if fault != nil && s.scenarios.RollFault(fault.ErrorRate) {
 			errorCode = fault.ErrorCode
 			if errorCode == 0 {
 				errorCode = 5
 			}
-			messageSet = nil
+		} else if apiVersion >= 4 {
+			recordSet = buildRecordBatch(records, req.fetchOffset)
+		} else {
+			recordSet = buildMessageSet(records, req.fetchOffset)
 		}
 		_ = binary.Write(out, binary.BigEndian, errorCode)
-		_ = binary.Write(out, binary.BigEndian, int64(0))
-		_ = binary.Write(out, binary.BigEndian, int32(len(messageSet)))
-		out.Write(messageSet)
+		_ = binary.Write(out, binary.BigEndian, highWatermark)
+		if apiVersion >= 4 {
+			_ = binary.Write(out, binary.BigEndian, highWatermark) // last_stable_offset
+			_ = binary.Write(out, binary.BigEndian, int32(0))      // aborted_transactions
+		}
+		_ = binary.Write(out, binary.BigEndian, int32(len(recordSet)))
+		out.Write(recordSet)
 	}
 	return out.Bytes()
 }
 
-func (s *Server) buildMessageSet(topic string) []byte {
+// handleListOffsets answers ListOffsets v0 and v1, which consumers use to
+// resolve the earliest (-2) and latest (-1) offsets before fetching. The
+// single partition's offsets run from 0 to the matching mock's record
+// count; a timestamp lookup answers the earliest offset.
+func (s *Server) handleListOffsets(r *bytes.Reader, apiVersion int16) []byte {
+	var replicaID, numTopics int32
+	_ = binary.Read(r, binary.BigEndian, &replicaID)
+	_ = binary.Read(r, binary.BigEndian, &numTopics)
+	if numTopics < 0 || int(numTopics) > r.Len() {
+		numTopics = 0
+	}
+	out := new(bytes.Buffer)
+	_ = binary.Write(out, binary.BigEndian, numTopics)
+	for i := int32(0); i < numTopics; i++ {
+		topic := readKafkaString(r)
+		var numPartitions int32
+		_ = binary.Read(r, binary.BigEndian, &numPartitions)
+		if numPartitions < 0 || int(numPartitions) > r.Len() {
+			numPartitions = 0
+		}
+		writeKafkaString(out, topic)
+		_ = binary.Write(out, binary.BigEndian, numPartitions)
+		latest := int64(0)
+		if mock, ok := s.matchMock(topic); ok {
+			latest = int64(len(mock.Records))
+		}
+		for j := int32(0); j < numPartitions; j++ {
+			var partition int32
+			var timestamp int64
+			_ = binary.Read(r, binary.BigEndian, &partition)
+			_ = binary.Read(r, binary.BigEndian, &timestamp)
+			if apiVersion == 0 {
+				var maxOffsets int32
+				_ = binary.Read(r, binary.BigEndian, &maxOffsets)
+			}
+			offset := int64(0)
+			if timestamp == -1 {
+				offset = latest
+			}
+			_ = binary.Write(out, binary.BigEndian, partition)
+			if partition != 0 {
+				_ = binary.Write(out, binary.BigEndian, errUnknownTopicOrPartition)
+			} else {
+				_ = binary.Write(out, binary.BigEndian, int16(0))
+			}
+			if apiVersion == 0 {
+				_ = binary.Write(out, binary.BigEndian, int32(1)) // offsets
+				_ = binary.Write(out, binary.BigEndian, offset)
+			} else {
+				_ = binary.Write(out, binary.BigEndian, int64(-1)) // timestamp
+				_ = binary.Write(out, binary.BigEndian, offset)
+			}
+		}
+	}
+	return out.Bytes()
+}
+
+// errUnknownTopicOrPartition answers a partition other than the single
+// partition 0 every topic has.
+const errUnknownTopicOrPartition int16 = 3
+
+// fetchRecords returns the records of the mock matching topic (none when no
+// mock matches), after that mock's delay.
+func (s *Server) fetchRecords(topic string) []config.KafkaRecord {
 	mock, ok := s.matchMock(topic)
 	if !ok {
 		return nil
@@ -338,8 +460,17 @@ func (s *Server) buildMessageSet(topic string) []byte {
 	if mock.Delay.Duration > 0 {
 		time.Sleep(mock.Delay.Duration)
 	}
+	return mock.Records
+}
+
+// buildMessageSet encodes records from fromOffset on as a v0 MessageSet
+// (magic 0: key and value only, no timestamp or headers).
+func buildMessageSet(records []config.KafkaRecord, fromOffset int64) []byte {
 	out := new(bytes.Buffer)
-	for _, record := range mock.Records {
+	for i, record := range records {
+		if int64(i) < fromOffset {
+			continue
+		}
 		msg := new(bytes.Buffer)
 		msg.WriteByte(0)
 		msg.WriteByte(0)
@@ -347,14 +478,83 @@ func (s *Server) buildMessageSet(topic string) []byte {
 		writeKafkaBytes(msg, []byte(record.Value))
 		payload := msg.Bytes()
 		crc := crc32.ChecksumIEEE(payload)
-		entry := new(bytes.Buffer)
-		_ = binary.Write(entry, binary.BigEndian, int64(0))
-		_ = binary.Write(entry, binary.BigEndian, int32(len(payload)+4))
-		_ = binary.Write(entry, binary.BigEndian, crc)
-		entry.Write(payload)
-		out.Write(entry.Bytes())
+		_ = binary.Write(out, binary.BigEndian, int64(i))
+		_ = binary.Write(out, binary.BigEndian, int32(len(payload)+4))
+		_ = binary.Write(out, binary.BigEndian, crc)
+		out.Write(payload)
 	}
 	return out.Bytes()
+}
+
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+// buildRecordBatch encodes records from fromOffset on as one RecordBatch
+// (magic 2), the format that carries record headers. Headers are written in
+// key order so the encoding is deterministic. It returns nil when there are
+// no records to send.
+func buildRecordBatch(records []config.KafkaRecord, fromOffset int64) []byte {
+	if fromOffset < 0 {
+		fromOffset = 0
+	}
+	if fromOffset >= int64(len(records)) {
+		return nil
+	}
+	selected := records[fromOffset:]
+	now := time.Now().UnixMilli()
+
+	body := new(bytes.Buffer)                                        // attributes to the end: the part the CRC covers
+	_ = binary.Write(body, binary.BigEndian, int16(0))               // attributes: no compression
+	_ = binary.Write(body, binary.BigEndian, int32(len(selected)-1)) // last offset delta
+	_ = binary.Write(body, binary.BigEndian, now)                    // base timestamp
+	_ = binary.Write(body, binary.BigEndian, now)                    // max timestamp
+	_ = binary.Write(body, binary.BigEndian, int64(-1))              // producer id
+	_ = binary.Write(body, binary.BigEndian, int16(-1))              // producer epoch
+	_ = binary.Write(body, binary.BigEndian, int32(-1))              // base sequence
+	_ = binary.Write(body, binary.BigEndian, int32(len(selected)))   // record count
+	for i, record := range selected {
+		rec := new(bytes.Buffer)
+		rec.WriteByte(0)           // attributes
+		writeVarint(rec, 0)        // timestamp delta
+		writeVarint(rec, int64(i)) // offset delta
+		if record.Key == "" {
+			writeVarint(rec, -1)
+		} else {
+			writeVarintBytes(rec, []byte(record.Key))
+		}
+		writeVarintBytes(rec, []byte(record.Value))
+		keys := make([]string, 0, len(record.Headers))
+		for k := range record.Headers {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		writeVarint(rec, int64(len(keys)))
+		for _, k := range keys {
+			writeVarintBytes(rec, []byte(k))
+			writeVarintBytes(rec, []byte(record.Headers[k]))
+		}
+		writeVarint(body, int64(rec.Len()))
+		body.Write(rec.Bytes())
+	}
+
+	out := new(bytes.Buffer)
+	_ = binary.Write(out, binary.BigEndian, fromOffset)              // base offset
+	_ = binary.Write(out, binary.BigEndian, int32(4+1+4+body.Len())) // batch length: epoch, magic, crc, body
+	_ = binary.Write(out, binary.BigEndian, int32(0))                // partition leader epoch
+	out.WriteByte(2)                                                 // magic
+	_ = binary.Write(out, binary.BigEndian, crc32.Checksum(body.Bytes(), castagnoli))
+	out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+// writeVarint writes v zigzag-encoded, as RecordBatch records do.
+func writeVarint(w *bytes.Buffer, v int64) {
+	var buf [binary.MaxVarintLen64]byte
+	w.Write(buf[:binary.PutVarint(buf[:], v)])
+}
+
+func writeVarintBytes(w *bytes.Buffer, b []byte) {
+	writeVarint(w, int64(len(b)))
+	w.Write(b)
 }
 
 func nullableBytes(s string) []byte {

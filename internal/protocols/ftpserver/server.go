@@ -197,13 +197,14 @@ func (s *Server) handleConn(conn net.Conn) {
 				continue
 			}
 			_, _ = conn.Write([]byte("125 Data connection open\r\n"))
-			dataConn, err := passive.Accept()
+			dataConn, err := acceptData(passive)
 			_ = passive.Close()
 			passive = nil
 			if err != nil {
 				_, _ = conn.Write([]byte("425 Can't open data connection\r\n"))
 				continue
 			}
+			_ = dataConn.SetWriteDeadline(time.Now().Add(dataIdleTimeout))
 			if cmd == "LIST" {
 				_, _ = io.WriteString(dataConn, s.listing(ftpAbsPath(cwd, arg), false, s.allowedFiles(authedUser)))
 			} else {
@@ -225,13 +226,14 @@ func (s *Server) handleConn(conn net.Conn) {
 				continue
 			}
 			_, _ = conn.Write([]byte("150 Opening data connection\r\n"))
-			dataConn, err := passive.Accept()
+			dataConn, err := acceptData(passive)
 			_ = passive.Close()
 			passive = nil
 			if err != nil {
 				_, _ = conn.Write([]byte("425 Can't open data connection\r\n"))
 				continue
 			}
+			_ = dataConn.SetWriteDeadline(time.Now().Add(dataIdleTimeout))
 			_, _ = io.WriteString(dataConn, file.Content)
 			_ = dataConn.Close()
 			_, _ = conn.Write([]byte("226 Transfer complete\r\n"))
@@ -243,15 +245,35 @@ func (s *Server) handleConn(conn net.Conn) {
 				_, _ = conn.Write([]byte("425 Use PASV first\r\n"))
 				continue
 			}
+			// A user restricted by allowed_files may only upload over one
+			// of its allowed files; anyone else may upload to any path.
+			if allowed := s.allowedFiles(authedUser); allowed != nil {
+				if _, ok := s.findFile(ftpAbsPath(cwd, arg), allowed); !ok {
+					_, _ = conn.Write([]byte("550 Permission denied\r\n"))
+					continue
+				}
+			}
 			_, _ = conn.Write([]byte("150 Opening data connection\r\n"))
-			dataConn, err := passive.Accept()
+			dataConn, err := acceptData(passive)
 			_ = passive.Close()
 			passive = nil
-			if err == nil {
-				_, _ = io.Copy(io.Discard, dataConn)
-				_ = dataConn.Close()
+			if err != nil {
+				_, _ = conn.Write([]byte("425 Can't open data connection\r\n"))
+				continue
 			}
-			_, _ = conn.Write([]byte("226 Transfer complete\r\n"))
+			// Uploads are accepted and discarded: they never become files
+			// that LIST or RETR can see. The discard is capped so a client
+			// can't stream without end into the server.
+			n, err := io.Copy(io.Discard, io.LimitReader(idleReader{dataConn}, maxUploadBytes+1))
+			_ = dataConn.Close()
+			switch {
+			case n > maxUploadBytes:
+				_, _ = fmt.Fprintf(conn, "552 Upload exceeds the %d-byte limit\r\n", maxUploadBytes)
+			case err != nil:
+				_, _ = conn.Write([]byte("426 Connection closed; transfer aborted\r\n"))
+			default:
+				_, _ = conn.Write([]byte("226 Transfer complete\r\n"))
+			}
 		case "DELE":
 			if _, ok := s.findFile(ftpAbsPath(cwd, arg), s.allowedFiles(authedUser)); !ok {
 				_, _ = conn.Write([]byte("550 No such file\r\n"))
@@ -273,6 +295,34 @@ func (s *Server) handleConn(conn net.Conn) {
 			_, _ = conn.Write([]byte("502 Command not implemented\r\n"))
 		}
 	}
+}
+
+// maxUploadBytes caps how much of a STOR upload is read (and discarded)
+// before the transfer is aborted with 552. A var so tests can lower it.
+var maxUploadBytes int64 = 64 << 20
+
+// dataIdleTimeout bounds how long a passive data connection may take to be
+// opened by the client, and how long a transfer on it may stall, so a
+// client that never connects (or stops sending) can't block its control
+// connection forever. A var so tests can lower it.
+var dataIdleTimeout = 30 * time.Second
+
+// acceptData accepts the client's passive data connection, giving up after
+// dataIdleTimeout.
+func acceptData(ln net.Listener) (net.Conn, error) {
+	if tl, ok := ln.(*net.TCPListener); ok {
+		_ = tl.SetDeadline(time.Now().Add(dataIdleTimeout))
+	}
+	return ln.Accept()
+}
+
+// idleReader reads from a data connection, failing a read that stalls for
+// longer than dataIdleTimeout.
+type idleReader struct{ conn net.Conn }
+
+func (r idleReader) Read(p []byte) (int, error) {
+	_ = r.conn.SetReadDeadline(time.Now().Add(dataIdleTimeout))
+	return r.conn.Read(p)
 }
 
 func (s *Server) maybeInjectFault(conn net.Conn) bool {

@@ -2,6 +2,7 @@ package memcachedserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -96,11 +97,13 @@ func (s *Server) handleConn(conn net.Conn) {
 			_, _ = conn.Write([]byte("STAT pid 1\r\nSTAT version 1.6.0\r\nEND\r\n"))
 		case "flush_all":
 			_, _ = conn.Write([]byte("OK\r\n"))
-		case "get":
-			s.handleGet(conn, parts[1:])
-		case "set", "add", "replace":
-			s.handleStore(conn, reader, cmd, parts)
-		case "delete", "incr", "decr":
+		case "get", "gets":
+			s.handleGet(conn, parts[1:], cmd == "gets")
+		case "set", "add", "replace", "append", "prepend", "cas":
+			if !s.handleStore(conn, reader, cmd, parts) {
+				return
+			}
+		case "delete", "incr", "decr", "touch":
 			s.handleSimpleMutation(conn, cmd, parts)
 		default:
 			_, _ = conn.Write([]byte("ERROR\r\n"))
@@ -108,7 +111,9 @@ func (s *Server) handleConn(conn net.Conn) {
 	}
 }
 
-func (s *Server) handleGet(conn net.Conn, keys []string) {
+// handleGet answers get and gets. gets adds a CAS unique to each VALUE
+// line; the mock has no real versions, so it is always 1.
+func (s *Server) handleGet(conn net.Conn, keys []string, withCAS bool) {
 	if s.maybeInjectFault(conn) {
 		return
 	}
@@ -122,30 +127,69 @@ func (s *Server) handleGet(conn net.Conn, keys []string) {
 			time.Sleep(mock.Delay.Duration)
 		}
 		value := mock.Response.Value
-		fmt.Fprintf(&buf, "VALUE %s %d %d\r\n%s\r\n", key, mock.Response.Flags, len(value), value)
+		if withCAS {
+			fmt.Fprintf(&buf, "VALUE %s %d %d 1\r\n%s\r\n", key, mock.Response.Flags, len(value), value)
+		} else {
+			fmt.Fprintf(&buf, "VALUE %s %d %d\r\n%s\r\n", key, mock.Response.Flags, len(value), value)
+		}
 	}
 	buf.WriteString("END\r\n")
 	_, _ = conn.Write([]byte(buf.String()))
 }
 
-func (s *Server) handleStore(conn net.Conn, reader *bufio.Reader, command string, parts []string) {
-	if s.maybeInjectFault(conn) {
-		return
+// maxValueBytes is the largest data block a storage command may carry,
+// memcached's default item size limit.
+const maxValueBytes = 1024 * 1024
+
+// maxSkipBytes is the largest oversized data block that is read and
+// discarded to keep the connection usable; a larger one closes it.
+const maxSkipBytes = 64 * maxValueBytes
+
+// handleStore answers set/add/replace/append/prepend
+// ("<cmd> <key> <flags> <exptime> <bytes> [noreply]") and cas (the same
+// with "<cas unique>" before noreply). The data block is always read before
+// anything is answered, so a fault or mock can't leave it in the stream to
+// be misread as the next command. It returns false when the connection
+// must be closed because the data block can't be skipped.
+func (s *Server) handleStore(conn net.Conn, reader *bufio.Reader, command string, parts []string) bool {
+	minParts := 5
+	if command == "cas" {
+		minParts = 6
 	}
-	if len(parts) < 5 {
+	if len(parts) < minParts {
 		_, _ = conn.Write([]byte("ERROR\r\n"))
-		return
+		return true
 	}
 	key := parts[1]
-	noreply := len(parts) > 5 && strings.EqualFold(parts[5], "noreply")
-	bytesLen, _ := strconv.Atoi(parts[4])
-	if bytesLen < 0 || bytesLen > 1024*1024 {
-		_, _ = conn.Write([]byte("CLIENT_ERROR bad data chunk\r\n"))
-		return
+	noreply := len(parts) > minParts && strings.EqualFold(parts[minParts], "noreply")
+	bytesLen, err := strconv.Atoi(parts[4])
+	if err != nil || bytesLen < 0 {
+		// No usable length, so the data block (if any) can't be skipped.
+		_, _ = conn.Write([]byte("CLIENT_ERROR bad command line format\r\n"))
+		return false
+	}
+	if bytesLen > maxValueBytes {
+		_, _ = conn.Write([]byte("SERVER_ERROR object too large for cache\r\n"))
+		// Skip the block like memcached does, so the connection stays
+		// usable, unless it's so large that closing is cheaper.
+		if bytesLen > maxSkipBytes {
+			return false
+		}
+		if _, err := io.CopyN(io.Discard, reader, int64(bytesLen)+2); err != nil {
+			return false
+		}
+		return true
 	}
 	buf := make([]byte, bytesLen+2)
 	if _, err := io.ReadFull(reader, buf); err != nil {
-		return
+		return false
+	}
+	if !bytes.HasSuffix(buf, []byte("\r\n")) {
+		_, _ = conn.Write([]byte("CLIENT_ERROR bad data chunk\r\n"))
+		return false
+	}
+	if s.maybeInjectFault(conn) {
+		return true
 	}
 	mock, ok := s.matchMock(command, key)
 	status := "STORED"
@@ -158,6 +202,7 @@ func (s *Server) handleStore(conn net.Conn, reader *bufio.Reader, command string
 	if !noreply {
 		_, _ = conn.Write([]byte(status + "\r\n"))
 	}
+	return true
 }
 
 func (s *Server) handleSimpleMutation(conn net.Conn, command string, parts []string) {
@@ -171,12 +216,18 @@ func (s *Server) handleSimpleMutation(conn net.Conn, command string, parts []str
 	key := parts[1]
 	noreply := len(parts) > 2 && strings.EqualFold(parts[len(parts)-1], "noreply")
 	mock, ok := s.matchMock(command, key)
-	status := map[string]string{"delete": "DELETED", "incr": "NOT_FOUND", "decr": "NOT_FOUND"}[command]
-	if ok && mock.Response.Status != "" {
+	status := map[string]string{"delete": "DELETED", "incr": "NOT_FOUND", "decr": "NOT_FOUND", "touch": "TOUCHED"}[command]
+	// incr/decr answer with the new value: a mock's response.value, unless
+	// response.status overrides the whole reply.
+	if ok && (mock.Response.Status != "" || (mock.Response.Value != "" && (command == "incr" || command == "decr"))) {
 		if mock.Delay.Duration > 0 {
 			time.Sleep(mock.Delay.Duration)
 		}
-		status = mock.Response.Status
+		if mock.Response.Status != "" {
+			status = mock.Response.Status
+		} else {
+			status = mock.Response.Value
+		}
 	}
 	if !noreply {
 		_, _ = conn.Write([]byte(status + "\r\n"))

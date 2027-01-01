@@ -96,6 +96,10 @@ func (s *Server) handleConn(conn net.Conn) {
 				_, _ = fmt.Fprintf(conn, "%s NO LOGIN failed\r\n", tag)
 			}
 		case "LIST":
+			if state == "NOT_AUTHENTICATED" {
+				_, _ = fmt.Fprintf(conn, "%s NO Authenticate first\r\n", tag)
+				continue
+			}
 			for _, mb := range s.GetMailboxes() {
 				_, _ = fmt.Fprintf(conn, "* LIST (\\HasNoChildren) \"/\" %s\r\n", quoteMailbox(mb.Name))
 			}
@@ -107,6 +111,10 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 			mb, ok := s.findMailbox(strings.Join(args, " "))
 			if !ok {
+				// A failed SELECT closes any selected mailbox (RFC 3501
+				// 6.3.1): FETCH/SEARCH must not go on reading it.
+				selected = config.IMAPMailbox{}
+				state = "AUTHENTICATED"
 				_, _ = fmt.Fprintf(conn, "%s NO Mailbox not found\r\n", tag)
 				continue
 			}
@@ -160,11 +168,20 @@ func (s *Server) handleConn(conn net.Conn) {
 				_, _ = fmt.Fprintf(conn, "%s %s %s\r\n", tag, resp, msg)
 				continue
 			}
-			seqs := make([]string, 0, len(selected.Messages))
-			for _, msg := range selected.Messages {
+			matches, err := searchMessages(selected.Messages, rawArgs(line))
+			if err != nil {
+				_, _ = fmt.Fprintf(conn, "%s BAD %v\r\n", tag, err)
+				continue
+			}
+			seqs := make([]string, 0, len(matches))
+			for _, msg := range matches {
 				seqs = append(seqs, strconv.Itoa(msg.SeqNum))
 			}
-			_, _ = fmt.Fprintf(conn, "* SEARCH %s\r\n%s OK SEARCH completed\r\n", strings.Join(seqs, " "), tag)
+			reply := "* SEARCH"
+			if len(seqs) > 0 {
+				reply += " " + strings.Join(seqs, " ")
+			}
+			_, _ = fmt.Fprintf(conn, "%s\r\n%s OK SEARCH completed\r\n", reply, tag)
 		case "LOGOUT":
 			_, _ = fmt.Fprintf(conn, "* BYE IMAP4rev1 Server logging out\r\n%s OK LOGOUT completed\r\n", tag)
 			return
@@ -172,6 +189,26 @@ func (s *Server) handleConn(conn net.Conn) {
 			_, _ = fmt.Fprintf(conn, "%s BAD Unknown command\r\n", tag)
 		}
 	}
+}
+
+// rawArgs returns the text of line after its tag and command.
+func rawArgs(line string) string {
+	fields := 0
+	inField := false
+	for i, r := range line {
+		if r == ' ' || r == '\t' {
+			if inField {
+				fields++
+				inField = false
+			}
+			continue
+		}
+		if !inField && fields == 2 {
+			return line[i:]
+		}
+		inField = true
+	}
+	return ""
 }
 
 func firstArg(args []string) string {

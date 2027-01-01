@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"hash/crc32"
 	"net"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,7 +83,7 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
-	method, uri, headers, body := parseSIPMessage(data)
+	method, uri, headers, vias, body := parseSIPMessage(data)
 	fault := s.scenarios.EffectiveSIPFault()
 	if fault != nil && fault.Delay.Duration > 0 {
 		time.Sleep(fault.Delay.Duration)
@@ -103,7 +105,7 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 			reason = defaultSIPReason(status)
 		}
 		resp := config.SIPResponse{Status: status, Reason: reason}
-		message := buildSIPResponse(resp, headers)
+		message := buildSIPResponse(resp, headers, vias)
 		_, _ = conn.WriteTo(message, addr)
 		return
 	}
@@ -118,43 +120,72 @@ func (s *Server) handlePacket(conn net.PacketConn, addr net.Addr, data []byte) {
 		if resp.Reason == "" {
 			resp.Reason = defaultSIPReason(resp.Status)
 		}
+		reqCtx := engine.RequestContext{
+			Method:     method,
+			Path:       uri,
+			Body:       body,
+			Headers:    headers,
+			PathParams: uriParams,
+			Namespace:  mock.Source,
+		}
 		if resp.Body != "" {
-			reqCtx := engine.RequestContext{
-				Method:     method,
-				Path:       uri,
-				Body:       body,
-				Headers:    headers,
-				PathParams: uriParams,
-				Namespace:  mock.Source,
-			}
 			resp.Body = engine.Render(resp.Body, reqCtx)
+		}
+		if len(resp.Headers) > 0 {
+			rendered := make(map[string]string, len(resp.Headers))
+			for k, v := range resp.Headers {
+				rendered[k] = engine.Render(v, reqCtx)
+			}
+			resp.Headers = rendered
 		}
 		if mock.Delay.Duration > 0 {
 			time.Sleep(mock.Delay.Duration)
 		}
 		matchedID, matchedSource = mock.ID, mock.Source
 	}
-	message := buildSIPResponse(resp, headers)
+	message := buildSIPResponse(resp, headers, vias)
 	_, _ = conn.WriteTo(message, addr)
 	s.log.Log(logger.Entry{Protocol: "sip", Method: method, Path: uri, Status: resp.Status, Body: body, MatchedID: matchedID, MatchedSource: matchedSource, PathParams: uriParams})
 }
 
-func parseSIPMessage(data []byte) (string, string, map[string]string, string) {
+// sipCompactHeaders maps RFC 3261 7.3.3 compact header names to their
+// full form.
+var sipCompactHeaders = map[string]string{
+	"i": "Call-ID", "m": "Contact", "e": "Content-Encoding", "l": "Content-Length",
+	"c": "Content-Type", "f": "From", "s": "Subject", "k": "Supported", "t": "To", "v": "Via",
+}
+
+// canonicalSIPHeader returns the canonical spelling of a header name:
+// header names are case-insensitive and may use their compact form.
+func canonicalSIPHeader(name string) string {
+	if full, ok := sipCompactHeaders[strings.ToLower(name)]; ok {
+		return full
+	}
+	if strings.EqualFold(name, "Call-ID") {
+		return "Call-ID"
+	}
+	if strings.EqualFold(name, "CSeq") {
+		return "CSeq"
+	}
+	return textproto.CanonicalMIMEHeaderKey(name)
+}
+
+// parseSIPMessage parses a request into its method, Request-URI, headers
+// (keyed by canonical name; a repeated header keeps its first value) and
+// body. vias holds every Via value in order — a header that may be
+// repeated, or comma-separated, and must all be echoed in the response.
+func parseSIPMessage(data []byte) (method, uri string, headers map[string]string, vias []string, body string) {
 	parts := bytes.SplitN(data, []byte("\r\n\r\n"), 2)
 	headersPart := string(parts[0])
-	body := ""
 	if len(parts) > 1 {
 		body = string(parts[1])
 	}
 	lines := strings.Split(headersPart, "\r\n")
-	if len(lines) == 0 {
-		return "", "", nil, ""
-	}
 	first := strings.Fields(lines[0])
 	if len(first) < 2 {
-		return "", "", nil, ""
+		return "", "", nil, nil, ""
 	}
-	headers := map[string]string{}
+	headers = map[string]string{}
 	for _, line := range lines[1:] {
 		if line == "" {
 			continue
@@ -163,22 +194,46 @@ func parseSIPMessage(data []byte) (string, string, map[string]string, string) {
 		if idx < 0 {
 			continue
 		}
-		headers[strings.TrimSpace(line[:idx])] = strings.TrimSpace(line[idx+1:])
+		name := canonicalSIPHeader(strings.TrimSpace(line[:idx]))
+		value := strings.TrimSpace(line[idx+1:])
+		if name == "Via" {
+			for _, v := range strings.Split(value, ",") {
+				if v = strings.TrimSpace(v); v != "" {
+					vias = append(vias, v)
+				}
+			}
+		}
+		if _, seen := headers[name]; !seen {
+			headers[name] = value
+		}
 	}
 	if cl, err := strconv.Atoi(headers["Content-Length"]); err == nil && cl >= 0 && cl <= len(body) {
 		body = body[:cl]
 	}
-	return strings.ToUpper(first[0]), first[1], headers, body
+	return strings.ToUpper(first[0]), first[1], headers, vias, body
 }
 
-func buildSIPResponse(resp config.SIPResponse, reqHeaders map[string]string) []byte {
+// buildSIPResponse builds a response to a request with reqHeaders and vias
+// (RFC 3261 8.2.6.2): every Via in order, From, Call-ID and CSeq copied,
+// and To copied with a tag added when the request's To has none (a final
+// or provisional response other than 100 must carry one). The tag is
+// derived from the Call-ID so retransmissions get the same one.
+func buildSIPResponse(resp config.SIPResponse, reqHeaders map[string]string, vias []string) []byte {
 	body := resp.Body
 	var b strings.Builder
 	fmt.Fprintf(&b, "SIP/2.0 %d %s\r\n", resp.Status, resp.Reason)
-	for _, key := range []string{"Via", "From", "To", "Call-ID", "CSeq"} {
-		if value := reqHeaders[key]; value != "" {
-			fmt.Fprintf(&b, "%s: %s\r\n", key, value)
+	for _, v := range vias {
+		fmt.Fprintf(&b, "Via: %s\r\n", v)
+	}
+	for _, key := range []string{"From", "To", "Call-ID", "CSeq"} {
+		value := reqHeaders[key]
+		if value == "" {
+			continue
 		}
+		if key == "To" && resp.Status > 100 && !strings.Contains(strings.ToLower(value), ";tag=") {
+			value += fmt.Sprintf(";tag=mockly%08x", crc32.ChecksumIEEE([]byte(reqHeaders["Call-ID"])))
+		}
+		fmt.Fprintf(&b, "%s: %s\r\n", key, value)
 	}
 	for k, v := range resp.Headers {
 		fmt.Fprintf(&b, "%s: %s\r\n", k, v)

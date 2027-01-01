@@ -7,6 +7,10 @@
 // script, optionally writes a new mockly.lock (the content of write-lock
 // beside this script) the way `mockly start` does when it resolves packs,
 // and answers every HTTP request (unless a hang file is beside it) on the --api-port with 200 until killed.
+// Each start appends its API port to attempts beside this script; with a port-conflicts file
+// holding N, the first N starts fail the way mockly does when a port it was given is taken.
+// With a log-requests file, it logs every request to stderr, as mockly logs request-time errors,
+// and answers 500 if that write fails (where mockly would die of SIGPIPE).
 
 declare(strict_types=1);
 
@@ -36,6 +40,13 @@ file_put_contents("{$here}/record.json", json_encode([
     'token_env' => (object) $tokens,
 ]));
 
+$previous = is_file("{$here}/attempts") ? count(preg_split('/\s+/', trim(file_get_contents("{$here}/attempts")), -1, PREG_SPLIT_NO_EMPTY)) : 0;
+file_put_contents("{$here}/attempts", "{$apiPort}\n", FILE_APPEND);
+if (is_file("{$here}/port-conflicts") && $previous < (int) trim(file_get_contents("{$here}/port-conflicts"))) {
+    fwrite(STDERR, "Error: http mock server listen :{$apiPort} (listener default): listen tcp :{$apiPort}: bind: address already in use\n");
+    exit(1);
+}
+
 if (is_file("{$here}/write-lock")) {
     file_put_contents($lock, file_get_contents("{$here}/write-lock"));
 }
@@ -58,6 +69,10 @@ while (true) {
         continue;
     }
     fread($conn, 8192);
-    fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
+    $status = '200 OK';
+    if (is_file("{$here}/log-requests") && @fwrite(STDERR, "warn: a request-time error\n") === false) {
+        $status = '500 Internal Server Error';
+    }
+    fwrite($conn, "HTTP/1.1 {$status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
     fclose($conn);
 }

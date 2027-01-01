@@ -98,7 +98,9 @@ final class ConfigWriterTest extends TestCase
         yield 'address already in use' => ['listen tcp 127.0.0.1:8080: address already in use', true];
         yield 'EADDRINUSE' => ['Error: EADDRINUSE', true];
         yield 'EADDRINUSE lowercase' => ['error: eaddrinuse', true];
-        yield 'bind prefix' => ['bind: permission denied', true];
+        yield 'real mockly message' => ['Error: http mock server listen :9000 (listener default): listen tcp :9000: bind: address already in use', true];
+        yield 'windows' => ['listen tcp :9000: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.', true];
+        yield 'another bind error' => ['bind: permission denied', false];
         yield 'connection refused' => ['dial tcp: connection refused', false];
         yield 'timeout' => ['context deadline exceeded', false];
         yield 'empty' => ['', false];

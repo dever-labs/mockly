@@ -22,25 +22,61 @@ final class Installer
         return PHP_OS_FAMILY === 'Windows' ? '.exe' : '';
     }
 
-    private static function assetName(): string
+    /**
+     * The release asset holding the binary for a PHP_OS_FAMILY / php_uname('m') pair (the
+     * current one by default): goreleaser's archive name_template "mockly-{{ .Os }}-{{ .Arch }}"
+     * (.goreleaser.yaml), with ".exe" on Windows. Windows has an amd64 build only.
+     *
+     * @internal
+     */
+    public static function assetName(?string $osFamily = null, ?string $machine = null): string
     {
-        $machine = strtolower(php_uname('m'));
+        $machine = strtolower($machine ?? php_uname('m'));
+        $osFamily ??= PHP_OS_FAMILY;
         $arch = match (true) {
             in_array($machine, ['x86_64', 'amd64'], true) => 'amd64',
             in_array($machine, ['arm64', 'aarch64'], true) => 'arm64',
             default => throw new RuntimeException("Unsupported architecture: {$machine}"),
         };
 
-        $osName = match (PHP_OS_FAMILY) {
+        $osName = match ($osFamily) {
             'Linux' => 'linux',
             'Darwin' => 'darwin',
             'Windows' => 'windows',
-            default => throw new RuntimeException('Unsupported OS: ' . PHP_OS_FAMILY),
+            default => throw new RuntimeException('Unsupported OS: ' . $osFamily),
         };
+        if ($osName === 'windows' && $arch !== 'amd64') {
+            throw new RuntimeException("Unsupported architecture for Windows: {$machine} (mockly has a windows/amd64 build only)");
+        }
 
         $suffix = $osName === 'windows' ? '.exe' : '';
 
         return "mockly-{$osName}-{$arch}{$suffix}";
+    }
+
+    /**
+     * The release asset listing every other asset's sha256 (goreleaser's checksum.name_template
+     * in .goreleaser.yaml). A mirror set with MOCKLY_DOWNLOAD_BASE_URL must serve it beside the
+     * binaries.
+     */
+    private const CHECKSUMS_ASSET = 'checksums.txt';
+
+    /**
+     * Finds $asset's sha256 in a sha256sum-style listing ("<hex>  <name>" per line; a "*"
+     * before the name marks binary mode), or null.
+     *
+     * @internal
+     */
+    public static function parseChecksum(string $listing, string $asset): ?string
+    {
+        foreach (preg_split('/\r?\n/', $listing) ?: [] as $line) {
+            $fields = preg_split('/\s+/', trim($line)) ?: [];
+            if (count($fields) === 2 && ltrim($fields[1], '*') === $asset && preg_match('/^[0-9a-fA-F]{64}$/', $fields[0])) {
+                return strtolower($fields[0]);
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -78,9 +114,11 @@ final class Installer
     /**
      * Downloads the mockly binary and returns its path.
      *
+     * The download is checked against the release's checksums.txt.
+     *
      * Respects:
+     * - MOCKLY_BINARY_PATH        — return it if the file exists, throw if it doesn't
      * - MOCKLY_NO_INSTALL         — throw instead of downloading
-     * - MOCKLY_BINARY_PATH        — return immediately if the file exists
      * - MOCKLY_VERSION            — version override
      * - MOCKLY_DOWNLOAD_BASE_URL  — base URL override
      * - HTTPS_PROXY / HTTP_PROXY  — proxy for downloads
@@ -91,6 +129,26 @@ final class Installer
         ?string $binDir = null,
         bool $force = false,
     ): string {
+        $envPath = getenv('MOCKLY_BINARY_PATH');
+        if ($envPath !== false && $envPath !== '') {
+            if (is_file($envPath)) {
+                return $envPath;
+            }
+            throw new RuntimeException("MOCKLY_BINARY_PATH is set to {$envPath} but the file does not exist");
+        }
+
+        $version ??= getenv('MOCKLY_VERSION') ?: self::DEFAULT_VERSION;
+        $baseUrl ??= getenv('MOCKLY_DOWNLOAD_BASE_URL') ?: self::DEFAULT_BASE_URL;
+        $baseUrl = rtrim($baseUrl, '/');
+
+        $name = 'mockly' . self::exeSuffix();
+        $destDir = rtrim($binDir ?? (getcwd() . '/bin'), '/\\');
+        $destPath = $destDir . '/' . $name;
+
+        if (!$force && is_file($destPath)) {
+            return $destPath;
+        }
+
         if (getenv('MOCKLY_NO_INSTALL') !== false) {
             throw new RuntimeException(
                 'MOCKLY_NO_INSTALL is set; refusing to download the mockly binary. ' .
@@ -98,37 +156,73 @@ final class Installer
             );
         }
 
-        $envPath = getenv('MOCKLY_BINARY_PATH');
-        if ($envPath !== false && $envPath !== '' && is_file($envPath)) {
-            return $envPath;
-        }
-
-        $version ??= getenv('MOCKLY_VERSION') ?: self::DEFAULT_VERSION;
-        $baseUrl ??= getenv('MOCKLY_DOWNLOAD_BASE_URL') ?: self::DEFAULT_BASE_URL;
-
-        $name = 'mockly' . self::exeSuffix();
-        $destDir = $binDir ?? (getcwd() . '/bin');
-        $destPath = rtrim($destDir, '/') . '/' . $name;
-
-        if (!$force && is_file($destPath)) {
-            return $destPath;
-        }
-
         $asset = self::assetName();
         $url = "{$baseUrl}/{$version}/{$asset}";
+        $checksumsUrl = "{$baseUrl}/{$version}/" . self::CHECKSUMS_ASSET;
 
         if (!is_dir($destDir) && !mkdir($destDir, 0o755, true) && !is_dir($destDir)) {
             throw new RuntimeException("Failed to create directory: {$destDir}");
         }
 
-        fwrite(STDERR, "Downloading mockly {$version} from {$url} …\n");
-
-        $ch = curl_init($url);
-        $out = fopen($destPath, 'wb');
-        if ($out === false) {
-            throw new RuntimeException("Failed to open {$destPath} for writing");
+        $listing = fopen('php://memory', 'w+b');
+        $error = self::download($checksumsUrl, $listing);
+        if ($error !== null) {
+            fclose($listing);
+            throw new RuntimeException("Failed to download {$checksumsUrl} to verify the mockly binary: {$error}");
+        }
+        rewind($listing);
+        $want = self::parseChecksum((string) stream_get_contents($listing, 1 << 20), $asset);
+        fclose($listing);
+        if ($want === null) {
+            throw new RuntimeException("{$checksumsUrl} has no sha256 for {$asset}");
         }
 
+        fwrite(STDERR, "Downloading mockly {$version} from {$url} …\n");
+
+        // A temporary file beside the binary, renamed into place once verified, so a failed or
+        // corrupt download never leaves a binary at $destPath.
+        $tmpPath = $destDir . '/.mockly-download-' . bin2hex(random_bytes(6));
+        $out = fopen($tmpPath, 'wb');
+        if ($out === false) {
+            throw new RuntimeException("Failed to open {$tmpPath} for writing");
+        }
+        try {
+            $error = self::download($url, $out);
+            fclose($out);
+            if ($error !== null) {
+                throw new RuntimeException("Failed to download mockly binary from {$url}: {$error}");
+            }
+            $got = hash_file('sha256', $tmpPath);
+            if ($got !== $want) {
+                throw new RuntimeException(
+                    "checksum mismatch for {$url}: " . self::CHECKSUMS_ASSET . " lists sha256 {$want}, the download has {$got}"
+                );
+            }
+            if (PHP_OS_FAMILY !== 'Windows') {
+                chmod($tmpPath, 0o755);
+            }
+            if (!rename($tmpPath, $destPath)) {
+                throw new RuntimeException("Failed to move the mockly binary to {$destPath}");
+            }
+        } finally {
+            if (is_resource($out)) {
+                fclose($out);
+            }
+            @unlink($tmpPath);
+        }
+
+        return $destPath;
+    }
+
+    /**
+     * Writes the body at $url to $out, following redirects; returns null or curl's error
+     * (an HTTP status of 400 or more, or a body cut off before its Content-Length, is one).
+     *
+     * @param resource $out
+     */
+    private static function download(string $url, $out): ?string
+    {
+        $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_FILE => $out,
             CURLOPT_FOLLOWLOCATION => true,
@@ -144,17 +238,7 @@ final class Installer
         $ok = curl_exec($ch);
         $error = curl_error($ch);
         curl_close($ch);
-        fclose($out);
 
-        if ($ok === false) {
-            @unlink($destPath);
-            throw new RuntimeException("Failed to download mockly binary from {$url}: {$error}");
-        }
-
-        if (PHP_OS_FAMILY !== 'Windows') {
-            chmod($destPath, 0o755);
-        }
-
-        return $destPath;
+        return $ok === false ? $error : null;
     }
 }

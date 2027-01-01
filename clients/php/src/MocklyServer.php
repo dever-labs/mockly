@@ -147,6 +147,7 @@ final class MocklyServer
         self::checkPackOptions($offline, $denyYanked, $lockFile, $updateLock, $startupTimeoutMs, $packs ?? []);
         $tokens = RegistryTokens::toEnv($registryTokens);
         $lastError = null;
+        $lastStderr = '';
         $env = $tokens === [] ? null : array_merge(getenv(), $tokens);
 
         for ($i = 0; $i < $attempts; $i++) {
@@ -160,10 +161,14 @@ final class MocklyServer
                 throw new RuntimeException("Failed to copy {$lockFile}");
             }
 
+            // Output goes to files, not pipes: mockly logs request-time errors to stderr, and a
+            // write to a pipe nobody reads blocks it once full, or kills it (SIGPIPE) once the
+            // read end is closed. stderr is read back if the start fails.
+            $stderrPath = $configDir . DIRECTORY_SEPARATOR . 'mockly.stderr';
             $descriptors = [
                 0 => ['pipe', 'r'],
-                1 => ['pipe', 'w'],
-                2 => ['pipe', 'w'],
+                1 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w'],
+                2 => ['file', $stderrPath, 'w'],
             ];
 
             $command = [$binary, 'start', '--config', $configPath, '--api-port', (string) $apiPort];
@@ -183,7 +188,6 @@ final class MocklyServer
                 throw new RuntimeException("Failed to start mockly binary at {$binary}");
             }
             fclose($pipes[0]);
-            stream_set_blocking($pipes[2], false);
 
             $server = new self($process, $httpPort, $apiPort, $configPath);
             $server->configDir = $configDir;
@@ -192,12 +196,11 @@ final class MocklyServer
                 $server->waitReady($startupTimeoutMs);
             } catch (RuntimeException $exc) {
                 $status = proc_get_status($process);
-                $stderr = stream_get_contents($pipes[2]) ?: '';
-                fclose($pipes[1]);
-                fclose($pipes[2]);
+                $stderr = (string) @file_get_contents($stderrPath);
 
                 if (!$status['running'] && ConfigWriter::isPortConflict($stderr)) {
                     $lastError = $exc;
+                    $lastStderr = trim($stderr);
                     proc_close($process);
                     ConfigWriter::removeDir($configDir);
                     continue;
@@ -215,8 +218,6 @@ final class MocklyServer
                 throw $exc;
             }
 
-            fclose($pipes[1]);
-            fclose($pipes[2]);
             // Outside the startup try: a failed write-back is its own error, and stop()
             // has already closed the process the startup handler would inspect.
             if ($updateLock && $lockFile !== null) {
@@ -231,7 +232,10 @@ final class MocklyServer
             return $server;
         }
 
-        throw new RuntimeException("Failed to start mockly after {$attempts} attempts", previous: $lastError);
+        throw new RuntimeException(
+            "Failed to start mockly after {$attempts} attempts (port conflict):\n{$lastStderr}",
+            previous: $lastError,
+        );
     }
 
     /** @throws \InvalidArgumentException for options mockly refuses together, or that can't work */
@@ -538,7 +542,8 @@ final class MocklyServer
     {
         $raw = $this->request($method, $path, $body, $expected);
 
-        return $raw === '' ? [] : json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        // `?? []`: mockly answers null, not [], for an empty mock list.
+        return $raw === '' ? [] : json_decode($raw, true, flags: JSON_THROW_ON_ERROR) ?? [];
     }
 
     /**

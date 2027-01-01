@@ -40,7 +40,14 @@ public sealed class MocklyInstallerDownloadTests : IAsyncDisposable
     {
         _cts.Cancel();
         _listener.Stop();
-        try { await _serving; } catch (Exception) { /* stopped */ }
+        try
+        {
+            await _serving;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException or IOException)
+        {
+            // Stopped: the pending accept was cancelled, or the listener closed under it.
+        }
         Directory.Delete(_binDir, recursive: true);
     }
 
@@ -54,7 +61,7 @@ public sealed class MocklyInstallerDownloadTests : IAsyncDisposable
         {
             using var client = await _listener.AcceptTcpClientAsync(_cts.Token);
             var stream = client.GetStream();
-            var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+            using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
             var requestLine = await reader.ReadLineAsync() ?? "";
             while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
             var path = requestLine.Split(' ').ElementAtOrDefault(1) ?? "";

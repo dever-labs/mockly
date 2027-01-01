@@ -230,9 +230,10 @@ class MocklyInstallerDownloadTest {
             Thread t = new Thread(() -> {
                 try {
                     while (true) {
-                        try (java.net.Socket s = raw.accept()) {
-                            java.io.BufferedReader in = new java.io.BufferedReader(
-                                    new java.io.InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+                        // The reader is closed (closing the socket) only after the response is written.
+                        try (java.net.Socket s = raw.accept();
+                             java.io.BufferedReader in = new java.io.BufferedReader(
+                                     new java.io.InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII))) {
                             String requestLine = in.readLine();
                             for (String l = in.readLine(); l != null && !l.isEmpty(); l = in.readLine()) { }
                             boolean isChecksums = requestLine.contains(MocklyInstaller.CHECKSUMS_FILE);

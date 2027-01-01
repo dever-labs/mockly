@@ -1,6 +1,6 @@
 # GraphQL
 
-HTTP-based GraphQL mock. Handles `POST /graphql` with `application/json` and `application/graphql` content types, plus `GET` requests with a `query` parameter. An `application/graphql` body is the raw query document; pass `operationName` (and `variables`, as JSON) in the URL query string if you need them, e.g. `POST /graphql?operationName=GetUser`. Without an `operationName`, only mocks that leave `operation_name` unset can match. Introspection queries return an empty schema.
+HTTP-based GraphQL mock. Handles `POST /graphql` with `application/json` and `application/graphql` content types, plus `GET` requests with a `query` parameter. An `application/graphql` body is the raw query document; pass `operationName` (and `variables`, as JSON) in the URL query string if you need them, e.g. `POST /graphql?operationName=GetUser`. With an empty body, the `query` parameter is used instead. Without an `operationName`, only mocks that leave `operation_name` unset can match. Introspection queries return an empty schema.
 
 ```yaml
 protocols:

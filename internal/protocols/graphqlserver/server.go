@@ -245,26 +245,25 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 // parseGraphQLRequest reads a GraphQL-over-HTTP request: a GET with query,
 // operationName and variables in the URL query string; a POST with
 // Content-Type application/graphql whose raw body is the query document
-// (operationName and variables may then come from the URL query string); or
-// a POST with a JSON body. On failure it returns a client-facing message.
+// (operationName and variables may then come from the URL query string, and
+// the query too when the body is empty); or a POST with a JSON body. On
+// failure it returns a client-facing message.
 func parseGraphQLRequest(r *http.Request) (graphqlRequest, string) {
 	var req graphqlRequest
-	fromURL := func() string {
+	// Variables play no part in matching or templates, so an unparseable
+	// variables parameter is ignored rather than failing the request.
+	fromURL := func() {
 		q := r.URL.Query()
 		if req.Query == "" {
 			req.Query = q.Get("query")
 		}
 		req.OperationName = q.Get("operationName")
-		if v := q.Get("variables"); v != "" {
-			if err := json.Unmarshal([]byte(v), &req.Variables); err != nil {
-				return "invalid variables parameter: must be a JSON object"
-			}
-		}
-		return ""
+		_ = json.Unmarshal([]byte(q.Get("variables")), &req.Variables)
 	}
 
 	if r.Method == http.MethodGet {
-		return req, fromURL()
+		fromURL()
+		return req, ""
 	}
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "application/graphql" {
 		body, err := io.ReadAll(r.Body)
@@ -272,7 +271,8 @@ func parseGraphQLRequest(r *http.Request) (graphqlRequest, string) {
 			return req, "could not read request body"
 		}
 		req.Query = string(body)
-		return req, fromURL()
+		fromURL()
+		return req, ""
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return req, "invalid JSON body"

@@ -33,7 +33,9 @@ protocols:
 
 ## State conditions
 
-A mock's `state` condition is checked when a client connects. Several mocks may share a `path`: the connection is served by the first of them, in config order, whose condition holds (a mock without `state` always applies). If none applies, the upgrade is refused with `404`. Changing state later does not affect connections that are already open.
+Several mocks may share a `path`. As with HTTP mocks, the first match wins: a connection is served by the first of them in list order whose `state` condition holds (a mock without `state` always applies), and the upgrade is refused with `404` when none applies. The list is your config's mocks in order, then mocks added through the management API (`POST /api/mocks/websocket` appends), then packs' mocks. So a mock added over the API at a path a config mock already serves without a `state` condition never answers. To change what that path serves, update the existing mock (`PUT /api/mocks/websocket/{id}`) or give the mocks `state` conditions.
+
+The condition is checked once, when the client connects. Changing state later does not affect connections that are already open: they keep the mock they connected to.
 
 ```yaml
       - id: feed-maintenance

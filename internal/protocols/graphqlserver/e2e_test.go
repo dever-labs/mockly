@@ -96,12 +96,43 @@ func TestE2E_RawGraphQLBody(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid variables parameter", func(t *testing.T) {
-		code, _ := post(t, endpoint+"?variables=notjson", "application/graphql", "mutation { doIt }")
-		if code != http.StatusBadRequest {
-			t.Fatalf("got %d, want 400", code)
+	t.Run("charset parameter on the content type", func(t *testing.T) {
+		code, body := post(t, endpoint+"?operationName=GetUser", "application/graphql; charset=utf-8", "query GetUser { user { name } }")
+		if code != http.StatusOK || !strings.Contains(body, `"alice"`) {
+			t.Fatalf("got %d %s, want 200 with alice", code, body)
 		}
 	})
+
+	t.Run("empty body takes the query from the URL", func(t *testing.T) {
+		u := endpoint + "?operationName=GetUser&query=" + url.QueryEscape("query GetUser { user { name } }")
+		code, body := post(t, u, "application/graphql", "")
+		if code != http.StatusOK || !strings.Contains(body, `"alice"`) {
+			t.Fatalf("got %d %s, want 200 with alice", code, body)
+		}
+	})
+
+	t.Run("unparseable variables are ignored", func(t *testing.T) {
+		code, body := post(t, endpoint+"?variables=notjson", "application/graphql", "mutation { doIt }")
+		if code != http.StatusOK || !strings.Contains(body, `"ok":true`) {
+			t.Fatalf("got %d %s, want 200 with ok:true", code, body)
+		}
+	})
+}
+
+// TestE2E_GETWithNonObjectVariables pins that a GET whose variables are not a
+// JSON object (variables are never used for matching) is still served.
+func TestE2E_GETWithNonObjectVariables(t *testing.T) {
+	_, endpoint := startHTTPTestServer(t, []config.GraphQLMock{getUserMock})
+	u := endpoint + "?operationName=GetUser&variables=%5B%5D&query=" + url.QueryEscape("query GetUser { user { name } }")
+	resp, err := http.Get(u) //nolint:gosec,noctx
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"alice"`) {
+		t.Fatalf("got %d %s, want 200 with alice", resp.StatusCode, b)
+	}
 }
 
 func TestE2E_ScenarioPatches(t *testing.T) {

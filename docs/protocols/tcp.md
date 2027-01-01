@@ -3,7 +3,7 @@
 Raw TCP mock server. Each chunk of data the client sends is matched against the mocks in order; the first match's `response` is written back. A `match` is one of:
 
 - an exact string (`"PING\r\n"`);
-- a prefix wildcard: text ending in `*` matches any data starting with the text before it (`"GET *"`); a lone `"*"` matches anything;
+- a prefix wildcard: text ending in `*` matches any data starting with the text before it (`"GET *"`); a lone `"*"` matches anything. A trailing `*` is always a wildcard, so to require a literal `*` at the end, use a regex such as `"re:^PING\\*$"` (escaped as shown inside a double-quoted YAML string);
 - a regex, `"re:…"`;
 - hex bytes, `"hex:…"` (spaces allowed), matched as a prefix of the received bytes.
 

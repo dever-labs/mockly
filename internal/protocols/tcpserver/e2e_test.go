@@ -109,3 +109,36 @@ func TestTCPServer_StateCondition(t *testing.T) {
 		t.Errorf("svc=up: got %q, want UP", got)
 	}
 }
+
+// TestTCPServer_LiteralStarViaRegex: a trailing "*" is a wildcard, so a
+// literal trailing "*" is matched with a regex.
+func TestTCPServer_LiteralStarViaRegex(t *testing.T) {
+	srv, port := newTCPServer([]config.TCPMock{
+		{ID: "literal", Match: `re:^PING\*$`, Response: "STAR", Close: true},
+		{ID: "other", Match: "*", Response: "OTHER", Close: true},
+	})
+	defer startTCP(t, srv)()
+
+	if got := tcpRoundTrip(t, port, "PING*"); got != "STAR" {
+		t.Errorf("PING*: got %q, want STAR", got)
+	}
+	if got := tcpRoundTrip(t, port, "PINGX"); got != "OTHER" {
+		t.Errorf("PINGX: got %q, want OTHER", got)
+	}
+}
+
+func TestTCPServer_PrefixWildcardWithState(t *testing.T) {
+	srv, port := newTCPServer([]config.TCPMock{
+		{ID: "maint", Match: "GET *", Response: "MAINTENANCE", Close: true, State: &config.StateCondition{Key: "mode", Value: "maint"}},
+		{ID: "get", Match: "GET *", Response: "VALUE", Close: true},
+	})
+	defer startTCP(t, srv)()
+
+	if got := tcpRoundTrip(t, port, "GET k"); got != "VALUE" {
+		t.Errorf("state unset: got %q, want VALUE", got)
+	}
+	srv.store.Set("mode", "maint")
+	if got := tcpRoundTrip(t, port, "GET k"); got != "MAINTENANCE" {
+		t.Errorf("mode=maint: got %q, want MAINTENANCE", got)
+	}
+}

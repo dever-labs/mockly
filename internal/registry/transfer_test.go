@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -371,15 +372,21 @@ func TestUploadsUseBoundedMemory(t *testing.T) {
 // when the connection is, as observed from this side on a later read).
 func stalledDownload(t *testing.T, addr, path string) net.Conn {
 	t.Helper()
-	conn, err := net.Dial("tcp", addr)
+	// A small receive buffer, so the server's writes back up quickly. Set
+	// before connecting: the window is agreed in the handshake, and macOS
+	// keeps the one it offered (about 512 KiB) when it is shrunk afterwards.
+	dialer := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		var err error
+		if cerr := c.Control(func(fd uintptr) { err = setRcvBuf(fd, 4<<10) }); cerr != nil {
+			return cerr
+		}
+		return err
+	}}
+	conn, err := dialer.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() }) //nolint:errcheck,gosec
-	// A small receive buffer, so the server's writes back up quickly.
-	if tc, ok := conn.(*net.TCPConn); ok {
-		tc.SetReadBuffer(4 << 10) //nolint:errcheck,gosec
-	}
 	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", path, addr); err != nil {
 		t.Fatal(err)
 	}

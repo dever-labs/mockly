@@ -293,7 +293,6 @@ final class MocklyServer
             ]);
             curl_exec($ch);
             $ok = curl_errno($ch) === 0;
-            curl_close($ch);
             if ($ok) {
                 return;
             }
@@ -568,7 +567,6 @@ final class MocklyServer
         $response = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlError = curl_error($ch);
-        curl_close($ch);
 
         if ($response === false) {
             throw new RuntimeException("Request failed for {$method} {$path}: {$curlError}");

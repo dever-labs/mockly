@@ -3,8 +3,10 @@
 //! `MOCKLY_DOWNLOAD_BASE_URL` unset (the options passed here win over the
 //! last two, the first short-circuits the download).
 
-use mockly_driver::install::test_helpers::{asset_name, parse_checksum};
-use mockly_driver::{install, InstallOptions};
+use mockly_driver::install::test_helpers::{
+    asset_name, install_allowing_insecure, parse_checksum, require_secure,
+};
+use mockly_driver::InstallOptions;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -21,14 +23,12 @@ fn asset_names_match_the_release() {
         ("macos", "x86_64", "mockly-darwin-amd64"),
         ("macos", "aarch64", "mockly-darwin-arm64"),
         ("windows", "x86_64", "mockly-windows-amd64.exe"),
+        // No windows/arm64 build: Windows on Arm emulates x64.
+        ("windows", "aarch64", "mockly-windows-amd64.exe"),
     ] {
         assert_eq!(asset_name(os, arch).unwrap(), want, "{os}/{arch}");
     }
-    for (os, arch) in [
-        ("windows", "aarch64"),
-        ("freebsd", "x86_64"),
-        ("linux", "x86"),
-    ] {
+    for (os, arch) in [("windows", "x86"), ("freebsd", "x86_64"), ("linux", "x86")] {
         assert!(
             asset_name(os, arch).is_err(),
             "{os}/{arch} should be unsupported"
@@ -69,6 +69,8 @@ const BINARY: &[u8] = b"#!/bin/sh\necho fake mockly\n";
 enum Body {
     Full(Vec<u8>),
     Truncated(Vec<u8>),
+    /// A 302 to this Location.
+    Redirect(String),
 }
 
 struct Release {
@@ -103,15 +105,21 @@ fn serve(routes: HashMap<String, Body>) -> Release {
                 .unwrap_or("")
                 .to_owned();
             log.lock().unwrap().push(path.clone());
+            let mut location = String::new();
             let (status, body, sent) = match routes.get(&path) {
                 Some(Body::Full(b)) => ("200 OK", b.clone(), b.len()),
                 Some(Body::Truncated(b)) => ("200 OK", b.clone(), b.len() / 2),
+                Some(Body::Redirect(to)) => {
+                    location = format!("Location: {to}\r\n");
+                    ("302 Found", Vec::new(), 0)
+                }
                 None => ("404 Not Found", b"not found".to_vec(), 9),
             };
             let _ = write!(
                 stream,
-                "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
                 status,
+                location,
                 body.len()
             );
             let _ = stream.write_all(&body[..sent]);
@@ -119,6 +127,11 @@ fn serve(routes: HashMap<String, Body>) -> Release {
         }
     });
     Release { base, requested }
+}
+
+/// The fake release is served over plain HTTP.
+fn install_http(o: InstallOptions) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    install_allowing_insecure(o, true)
 }
 
 fn current_asset() -> String {
@@ -173,7 +186,7 @@ fn install_downloads_and_verifies_the_binary() {
     let dir = tempfile::tempdir().unwrap();
     let bin_dir = dir.path().join("bin");
 
-    let got = install(opts(&release.base, &bin_dir)).unwrap();
+    let got = install_http(opts(&release.base, &bin_dir)).unwrap();
 
     assert_eq!(got, bin_dir.join(bin_name()));
     assert_eq!(std::fs::read(&got).unwrap(), BINARY);
@@ -198,7 +211,7 @@ fn install_downloads_and_verifies_the_binary() {
     );
 
     // Installed: a second install downloads nothing.
-    install(opts(&release.base, &bin_dir)).unwrap();
+    install_http(opts(&release.base, &bin_dir)).unwrap();
     assert_eq!(release.requested.lock().unwrap().len(), 2);
 }
 
@@ -252,7 +265,7 @@ fn install_failures_leave_no_binary() {
         let bin_dir = dir.path().join("bin");
         let mut o = opts(&release.base, &bin_dir);
         o.force = true;
-        let err = install(o).expect_err(name).to_string();
+        let err = install_http(o).expect_err(name).to_string();
         assert!(
             err.contains(want),
             "{name}: error {err:?} should contain {want:?}"
@@ -262,4 +275,57 @@ fn install_failures_leave_no_binary() {
             .unwrap_or_default();
         assert!(left.is_empty(), "{name}: a failed install left {left:?}");
     }
+}
+
+#[test]
+fn install_refuses_an_http_base_url_without_the_opt_in() {
+    let release = serve(HashMap::new());
+    let dir = tempfile::tempdir().unwrap();
+    let err = install_allowing_insecure(opts(&release.base, dir.path()), false)
+        .expect_err("an http:// base URL")
+        .to_string();
+    assert!(
+        err.contains("not https") && err.contains("MOCKLY_ALLOW_INSECURE_DOWNLOAD=1"),
+        "{err}"
+    );
+    assert!(release.requested.lock().unwrap().is_empty());
+}
+
+#[test]
+fn require_secure_checks_every_url() {
+    assert!(require_secure("https://github.com/a", false).is_ok());
+    assert!(require_secure("http://mirror/a", false).is_err());
+    assert!(require_secure("http://mirror/a", true).is_ok());
+}
+
+#[test]
+fn install_follows_redirects_up_to_ten() {
+    let asset = current_asset();
+    // checksums.txt is one hop away; the binary's redirects loop forever.
+    let release = serve(HashMap::from([
+        (
+            "/mirror/v1.2.3/checksums.txt".to_owned(),
+            Body::Redirect("/moved/checksums.txt".into()),
+        ),
+        ("/moved/checksums.txt".to_owned(), checksums(&asset, BINARY)),
+        (
+            format!("/mirror/v1.2.3/{asset}"),
+            Body::Redirect(format!("/mirror/v1.2.3/{asset}")),
+        ),
+    ]));
+    let dir = tempfile::tempdir().unwrap();
+    let mut o = opts(&release.base, dir.path());
+    o.force = true;
+    let err = install_http(o).expect_err("a redirect loop").to_string();
+    assert!(err.contains("redirect"), "{err}");
+    let requested = release.requested.lock().unwrap();
+    assert_eq!(
+        requested[..2],
+        ["/mirror/v1.2.3/checksums.txt", "/moved/checksums.txt"]
+    );
+    assert_eq!(
+        requested.len(),
+        2 + 11,
+        "the first request and 10 redirects: {requested:?}"
+    );
 }

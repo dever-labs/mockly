@@ -3,6 +3,7 @@ package mocklydriver
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -93,17 +94,27 @@ func Install(opts InstallOptions) (string, error) {
 		)
 	}
 
-	// 5. Determine platform asset name.
+	// 5. Only https, unless opted out, before any request.
+	insecure := os.Getenv(allowInsecureEnv) == "1" // exactly 1, as install.sh
+	if err := requireSecure(baseURL, insecure); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(baseURL, "https://") {
+		fmt.Fprintf(os.Stderr, "WARNING: downloading over an insecure connection (%s); the checksum does not protect against tampering.\n", baseURL)
+	}
+	client := downloadClient(insecure)
+
+	// 6. Determine platform asset name.
 	asset, err := getAssetName()
 	if err != nil {
 		return "", err
 	}
 
-	// 6. Build download URLs.
+	// 7. Build download URLs.
 	downloadURL := fmt.Sprintf("%s/%s/%s", baseURL, version, asset)
 	checksumsURL := fmt.Sprintf("%s/%s/%s", baseURL, version, checksumsAsset)
 
-	// 7. Create destination directory.
+	// 8. Create destination directory.
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		return "", fmt.Errorf("creating bin directory %q: %w", binDir, err)
 	}
@@ -114,20 +125,20 @@ func Install(opts InstallOptions) (string, error) {
 	}
 	dest := filepath.Join(binDir, destName)
 
-	// 8. Read the release's checksum for the asset.
-	want, err := fetchChecksum(checksumsURL, asset)
+	// 9. Read the release's checksum for the asset.
+	want, err := fetchChecksum(client, checksumsURL, asset)
 	if err != nil {
 		return "", err
 	}
 
-	// 9. Download to a temporary file beside dest, hashing as it goes, so a
+	// 10. Download to a temporary file beside dest, hashing as it goes, so a
 	// failed or corrupt download never leaves a binary at dest.
 	tmp, err := os.CreateTemp(binDir, ".mockly-download-*")
 	if err != nil {
 		return "", fmt.Errorf("creating temporary file in %q: %w", binDir, err)
 	}
 	defer os.Remove(tmp.Name()) //nolint:errcheck // a no-op once renamed
-	got, err := download(downloadURL, tmp)
+	got, err := download(client, downloadURL, tmp)
 	if cerr := tmp.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("closing %q: %w", tmp.Name(), cerr)
 	}
@@ -138,7 +149,7 @@ func Install(opts InstallOptions) (string, error) {
 		return "", fmt.Errorf("checksum mismatch for %s: %s lists sha256 %s, the download has %s", downloadURL, checksumsAsset, want, got)
 	}
 
-	// 10. Set executable bit on non-Windows, then move into place.
+	// 11. Set executable bit on non-Windows, then move into place.
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(tmp.Name(), 0755); err != nil {
 			return "", fmt.Errorf("setting executable bit on %q: %w", tmp.Name(), err)
@@ -151,6 +162,36 @@ func Install(opts InstallOptions) (string, error) {
 	return dest, nil
 }
 
+// allowInsecureEnv, set to 1, allows an http:// MOCKLY_DOWNLOAD_BASE_URL and
+// a redirect from https to http. The checksums come from the same server as
+// the binary, so over plain HTTP they catch a corrupted download, not a
+// tampered one.
+const allowInsecureEnv = "MOCKLY_ALLOW_INSECURE_DOWNLOAD"
+
+// requireSecure refuses a URL that isn't https unless insecure: checksums.txt
+// comes from the same origin as the binary, so over http it proves nothing.
+func requireSecure(url string, insecure bool) error {
+	if insecure || strings.HasPrefix(url, "https://") {
+		return nil
+	}
+	return fmt.Errorf("refusing to download Mockly from %s: not https. Use an https mirror, or set %s=1 to allow it (checksums.txt then comes over the same insecure connection)", url, allowInsecureEnv)
+}
+
+// downloadClient follows up to 10 redirects, each of which must be https
+// unless insecure.
+func downloadClient(insecure bool) *http.Client {
+	return &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return checkRedirect(req, via, insecure)
+	}}
+}
+
+func checkRedirect(req *http.Request, via []*http.Request, insecure bool) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return requireSecure(req.URL.String(), insecure)
+}
+
 // checksumsAsset is the release asset listing every other asset's sha256
 // (goreleaser's checksum.name_template in .goreleaser.yaml).
 const checksumsAsset = "checksums.txt"
@@ -158,8 +199,8 @@ const checksumsAsset = "checksums.txt"
 // fetchChecksum downloads the checksums file at url and returns the sha256
 // it lists for asset. A mirror set with MOCKLY_DOWNLOAD_BASE_URL must serve
 // it beside the binaries.
-func fetchChecksum(url, asset string) (string, error) {
-	resp, err := http.Get(url) //nolint:gosec,noctx // URL is constructed from trusted inputs
+func fetchChecksum(client *http.Client, url, asset string) (string, error) {
+	resp, err := client.Get(url) //nolint:noctx // URL is constructed from trusted inputs
 	if err != nil {
 		return "", fmt.Errorf("downloading %s: %w", url, err)
 	}
@@ -193,8 +234,8 @@ func parseChecksum(listing, asset string) (string, bool) {
 }
 
 // download writes the body at url to w and returns its sha256 in hex.
-func download(url string, w io.Writer) (string, error) {
-	resp, err := http.Get(url) //nolint:gosec,noctx // URL is constructed from trusted inputs
+func download(client *http.Client, url string, w io.Writer) (string, error) {
+	resp, err := client.Get(url) //nolint:noctx // URL is constructed from trusted inputs
 	if err != nil {
 		return "", fmt.Errorf("downloading mockly from %s: %w", url, err)
 	}
@@ -216,7 +257,7 @@ func getAssetName() (string, error) {
 
 // assetName is the release asset holding the binary for goos/goarch
 // (goreleaser's archive name_template "mockly-{{ .Os }}-{{ .Arch }}", with
-// ".exe" on Windows).
+// ".exe" on Windows; Windows on Arm gets the amd64 binary).
 func assetName(goos, goarch string) (string, error) {
 	switch goos {
 	case "linux":
@@ -234,7 +275,8 @@ func assetName(goos, goarch string) (string, error) {
 			return "mockly-darwin-arm64", nil
 		}
 	case "windows":
-		if goarch == "amd64" {
+		// No windows/arm64 build: Windows on Arm runs the amd64 one emulated.
+		if goarch == "amd64" || goarch == "arm64" {
 			return "mockly-windows-amd64.exe", nil
 		}
 	}

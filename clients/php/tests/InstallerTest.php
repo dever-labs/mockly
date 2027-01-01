@@ -14,10 +14,12 @@ final class InstallerTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['MOCKLY_BINARY_PATH', 'MOCKLY_NO_INSTALL', 'MOCKLY_VERSION', 'MOCKLY_DOWNLOAD_BASE_URL', 'HTTPS_PROXY', 'HTTP_PROXY'] as $key) {
+        foreach (['MOCKLY_BINARY_PATH', 'MOCKLY_NO_INSTALL', 'MOCKLY_VERSION', 'MOCKLY_DOWNLOAD_BASE_URL', 'HTTPS_PROXY', 'HTTP_PROXY', Installer::ALLOW_INSECURE_ENV] as $key) {
             $this->envBackup[$key] = getenv($key);
             putenv($key);
         }
+        // The fake release is served over plain HTTP.
+        putenv(Installer::ALLOW_INSECURE_ENV . '=1');
     }
 
     protected function tearDown(): void
@@ -68,6 +70,7 @@ final class InstallerTest extends TestCase
     private function serveRelease(array $files): string
     {
         $this->releaseDir = sys_get_temp_dir() . '/mockly-release-' . bin2hex(random_bytes(6));
+        mkdir($this->releaseDir . '/files', 0o755, true);
         foreach ($files as $path => $body) {
             $file = $this->releaseDir . '/files' . $path;
             if (!is_dir(dirname($file))) {
@@ -127,6 +130,8 @@ final class InstallerTest extends TestCase
         yield 'darwin amd64' => ['Darwin', 'x86_64', 'mockly-darwin-amd64'];
         yield 'darwin arm64' => ['Darwin', 'arm64', 'mockly-darwin-arm64'];
         yield 'windows amd64' => ['Windows', 'AMD64', 'mockly-windows-amd64.exe'];
+        // No windows/arm64 build: Windows on Arm emulates x64.
+        yield 'windows arm64' => ['Windows', 'ARM64', 'mockly-windows-amd64.exe'];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('assetNames')]
@@ -137,7 +142,7 @@ final class InstallerTest extends TestCase
 
     public function testAssetNameRejectsUnreleasedPlatforms(): void
     {
-        foreach ([['Windows', 'ARM64'], ['BSD', 'amd64'], ['Linux', 'i686']] as [$os, $machine]) {
+        foreach ([['Windows', 'x86'], ['BSD', 'amd64'], ['Linux', 'i686']] as [$os, $machine]) {
             try {
                 Installer::assetName($os, $machine);
                 self::fail("{$os}/{$machine} should be unsupported");
@@ -172,7 +177,7 @@ final class InstallerTest extends TestCase
         self::assertSame($binDir . '/' . self::binName(), $got);
         self::assertSame(self::BINARY, file_get_contents($got));
         if (PHP_OS_FAMILY !== 'Windows') {
-            self::assertNotSame(0, fileperms($got) & 0o111, 'the binary is executable');
+            self::assertSame(0o755, fileperms($got) & 0o777, 'the binary is executable');
         }
         self::assertSame([self::binName()], array_values(array_diff(scandir($binDir), ['.', '..'])), 'no leftover temporary file');
         self::assertSame(['/mirror/v1.2.3/checksums.txt', "/mirror/v1.2.3/{$asset}"], $this->requested());
@@ -220,6 +225,56 @@ final class InstallerTest extends TestCase
             self::assertMatchesRegularExpression($want, $e->getMessage());
         }
         self::assertSame([], is_dir($binDir) ? array_values(array_diff(scandir($binDir), ['.', '..'])) : []);
+    }
+
+    /** @return iterable<string, array{string|null}> */
+    public static function notOptedIn(): iterable
+    {
+        yield 'unset' => [null];
+        yield 'only exactly 1 opts in' => ['true'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('notOptedIn')]
+    public function testInstallRefusesAnHttpBaseUrlWithoutTheOptIn(?string $value): void
+    {
+        $base = $this->serveRelease([]);
+        putenv($value === null ? Installer::ALLOW_INSECURE_ENV : Installer::ALLOW_INSECURE_ENV . "={$value}");
+        try {
+            Installer::install(version: 'v1.2.3', baseUrl: $base, binDir: $this->releaseDir . '/bin', force: true);
+            self::fail('install succeeded');
+        } catch (RuntimeException $e) {
+            self::assertMatchesRegularExpression('/not https.*MOCKLY_ALLOW_INSECURE_DOWNLOAD=1/', $e->getMessage());
+        }
+        self::assertSame([], $this->requested());
+    }
+
+    public function testEveryRedirectHopMustBeHttps(): void
+    {
+        $secure = Installer::curlOptions(false);
+        self::assertSame(CURLPROTO_HTTPS, $secure[CURLOPT_REDIR_PROTOCOLS]);
+        self::assertSame(CURLPROTO_HTTPS, $secure[CURLOPT_PROTOCOLS]);
+        self::assertSame(10, $secure[CURLOPT_MAXREDIRS]);
+        self::assertSame(CURLPROTO_HTTP | CURLPROTO_HTTPS, Installer::curlOptions(true)[CURLOPT_REDIR_PROTOCOLS]);
+    }
+
+    public function testInstallFollowsRedirectsUpToTen(): void
+    {
+        $asset = Installer::assetName();
+        // checksums.txt is one hop away; the binary's redirects loop forever.
+        $base = $this->serveRelease([
+            '/v1.2.3/checksums.txt.redirect' => '/moved/checksums.txt',
+            '/moved/checksums.txt' => self::checksums($asset, self::BINARY),
+            "/v1.2.3/{$asset}.redirect" => "/v1.2.3/{$asset}",
+        ]);
+        try {
+            Installer::install(version: 'v1.2.3', baseUrl: $base, binDir: $this->releaseDir . '/bin', force: true);
+            self::fail('install succeeded');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('redirect', strtolower($e->getMessage()));
+        }
+        $requested = $this->requested();
+        self::assertSame(['/v1.2.3/checksums.txt', '/moved/checksums.txt'], array_slice($requested, 0, 2));
+        self::assertCount(2 + 11, $requested, 'the first request and 10 redirects');
     }
 
     public function testInstallFailsWhenBinaryPathDoesNotExist(): void

@@ -9,7 +9,9 @@ import threading
 
 import pytest
 
-from mockly_driver._install import _asset_name, _parse_checksum, install
+import urllib.request
+
+from mockly_driver._install import _SecureRedirectHandler, _asset_name, _parse_checksum, install
 
 
 # The names goreleaser gives the raw binaries (.goreleaser.yaml: archives
@@ -22,13 +24,15 @@ from mockly_driver._install import _asset_name, _parse_checksum, install
         ("Darwin", "x86_64", "mockly-darwin-amd64"),
         ("Darwin", "arm64", "mockly-darwin-arm64"),
         ("Windows", "AMD64", "mockly-windows-amd64.exe"),
+        # No windows/arm64 build: Windows on Arm emulates x64.
+        ("Windows", "ARM64", "mockly-windows-amd64.exe"),
     ],
 )
 def test_asset_name(system, machine, want):
     assert _asset_name(system, machine) == want
 
 
-@pytest.mark.parametrize("system,machine", [("Windows", "ARM64"), ("FreeBSD", "amd64"), ("Linux", "i686")])
+@pytest.mark.parametrize("system,machine", [("Windows", "x86"), ("FreeBSD", "amd64"), ("Linux", "i686")])
 def test_asset_name_unsupported(system, machine):
     with pytest.raises(RuntimeError, match="Unsupported"):
         _asset_name(system, machine)
@@ -61,6 +65,8 @@ def release(monkeypatch):
     for key in ("MOCKLY_BINARY_PATH", "MOCKLY_NO_INSTALL", "MOCKLY_VERSION", "MOCKLY_DOWNLOAD_BASE_URL",
                 "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
         monkeypatch.delenv(key, raising=False)
+    # The fake release is served over plain HTTP.
+    monkeypatch.setenv("MOCKLY_ALLOW_INSECURE_DOWNLOAD", "1")
 
     class Release:
         files: dict[str, bytes] = {}
@@ -113,7 +119,7 @@ def test_install_downloads_and_verifies(release, tmp_path, monkeypatch):
     with open(got, "rb") as f:
         assert f.read() == BINARY
     if platform.system() != "Windows":
-        assert os.stat(got).st_mode & stat.S_IXUSR
+        assert stat.S_IMODE(os.stat(got).st_mode) == 0o755
     assert os.listdir(bin_dir) == [BIN_NAME]  # no leftover temporary file
     assert release.requested == ["/mirror/v1.2.3/checksums.txt", f"/mirror/v1.2.3/{asset}"]
 
@@ -175,3 +181,27 @@ def test_install_no_install_still_uses_a_staged_binary(tmp_path, monkeypatch):
     monkeypatch.setenv("MOCKLY_NO_INSTALL", "1")
     monkeypatch.setenv("MOCKLY_BINARY_PATH", str(staged))
     assert install() == str(staged)
+
+
+@pytest.mark.parametrize("value", [None, "true"])
+def test_install_refuses_an_http_base_url_without_the_opt_in(release, tmp_path, monkeypatch, value):
+    # Only exactly 1 opts in.
+    if value is None:
+        monkeypatch.delenv("MOCKLY_ALLOW_INSECURE_DOWNLOAD")
+    else:
+        monkeypatch.setenv("MOCKLY_ALLOW_INSECURE_DOWNLOAD", value)
+    with pytest.raises(RuntimeError, match=r"not https.*MOCKLY_ALLOW_INSECURE_DOWNLOAD=1"):
+        install(version="v1.2.3", base_url=release.base, bin_dir=str(tmp_path / "bin"), force=True)
+    assert release.requested == []
+
+
+def test_every_redirect_hop_must_be_https(monkeypatch):
+    monkeypatch.delenv("MOCKLY_ALLOW_INSECURE_DOWNLOAD", raising=False)
+    handler = _SecureRedirectHandler()
+    req = urllib.request.Request("https://github.com/a")
+    assert handler.redirect_request(req, None, 302, "Found", {}, "https://objects.example.com/b") is not None
+    with pytest.raises(RuntimeError, match="not https"):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://objects.example.com/b")
+    monkeypatch.setenv("MOCKLY_ALLOW_INSECURE_DOWNLOAD", "1")
+    assert handler.redirect_request(req, None, 302, "Found", {}, "http://objects.example.com/b") is not None
+    assert handler.max_redirections == 10

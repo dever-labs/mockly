@@ -16,10 +16,10 @@ use PHPUnit\Framework\TestCase;
 /**
  * Smoke test of the driver against a real mockly binary (the unit tests use
  * Fixtures/fake_mockly.php): start, add a mock, hit it, read its calls, activate a scenario, set
- * and clear a fault, reset and stop. Needs MOCKLY_E2E_BINARY (go build -o /tmp/mockly ./cmd/mockly
+ * and clear a fault, reset and stop. Needs MOCKLY_BINARY (go build -o /tmp/mockly ./cmd/mockly
  * from the repo root); skipped without it:
  *
- *     MOCKLY_E2E_BINARY=/tmp/mockly vendor/bin/phpunit tests/MocklyRealBinaryTest.php
+ *     MOCKLY_BINARY=/tmp/mockly vendor/bin/phpunit tests/MocklyRealBinaryTest.php
  */
 final class MocklyRealBinaryTest extends TestCase
 {
@@ -43,9 +43,9 @@ final class MocklyRealBinaryTest extends TestCase
 
     public function testDrivesARealMockly(): void
     {
-        $binary = getenv('MOCKLY_E2E_BINARY');
+        $binary = getenv('MOCKLY_BINARY');
         if ($binary === false || $binary === '') {
-            self::markTestSkipped('MOCKLY_E2E_BINARY not set');
+            self::markTestSkipped('MOCKLY_BINARY not set');
         }
         $this->server = $server = MocklyServer::start($binary, [
             new Scenario('from-config', 'From config', [new ScenarioPatch('hello', status: 201, body: 'configured')]),

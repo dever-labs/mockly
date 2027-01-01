@@ -4,7 +4,6 @@ import hashlib
 import http.client
 import os
 import platform
-import stat
 import sys
 import tempfile
 import urllib.request
@@ -26,7 +25,8 @@ def _asset_name(system: str | None = None, machine: str | None = None) -> str:
     """The release asset holding the binary for a platform.system() /
     platform.machine() pair (the current one by default): goreleaser's
     archive name_template "mockly-{{ .Os }}-{{ .Arch }}" (.goreleaser.yaml),
-    with ".exe" on Windows. Windows has an amd64 build only."""
+    with ".exe" on Windows. Windows has an amd64 build only, which Windows on
+    Arm runs emulated."""
     system = (system if system is not None else platform.system()).lower()
     machine = (machine if machine is not None else platform.machine()).lower()
 
@@ -43,8 +43,7 @@ def _asset_name(system: str | None = None, machine: str | None = None) -> str:
         os_name = "darwin"
     elif system == "windows":
         os_name = "windows"
-        if arch != "amd64":
-            raise RuntimeError(f"Unsupported platform: windows/{arch} (mockly has a windows/amd64 build only)")
+        arch = "amd64"  # no windows/arm64 build: Windows on Arm runs amd64 emulated
     else:
         raise RuntimeError(f"Unsupported OS: {system}")
 
@@ -56,6 +55,38 @@ def _asset_name(system: str | None = None, machine: str | None = None) -> str:
 # checksum.name_template in .goreleaser.yaml). A mirror set with
 # MOCKLY_DOWNLOAD_BASE_URL must serve it beside the binaries.
 _CHECKSUMS_ASSET = "checksums.txt"
+
+
+# MOCKLY_ALLOW_INSECURE_DOWNLOAD=1 (exactly 1, as install.sh) allows an
+# http:// base URL and redirects to http.
+_ALLOW_INSECURE_ENV = "MOCKLY_ALLOW_INSECURE_DOWNLOAD"
+
+
+def _allow_insecure() -> bool:
+    return os.environ.get(_ALLOW_INSECURE_ENV) == "1"
+
+
+def _require_secure(url: str) -> None:
+    """Refuse a URL that isn't https unless MOCKLY_ALLOW_INSECURE_DOWNLOAD=1:
+    checksums.txt comes from the same origin as the binary, so over http it
+    proves nothing."""
+    if url.startswith("https://") or _allow_insecure():
+        return
+    raise RuntimeError(
+        f"Refusing to download Mockly from {url}: not https. Use an https mirror, or set "
+        f"{_ALLOW_INSECURE_ENV}=1 to allow it (checksums.txt then comes over the same insecure connection)."
+    )
+
+
+class _SecureRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows at most 10 redirects (urllib's limit), each of which must be
+    https unless MOCKLY_ALLOW_INSECURE_DOWNLOAD=1."""
+
+    max_redirections = 10
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _require_secure(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _parse_checksum(listing: str, asset: str) -> str | None:
@@ -137,6 +168,15 @@ def install(
             "Provide a pre-staged binary via MOCKLY_BINARY_PATH or disable MOCKLY_NO_INSTALL."
         )
 
+    # Only https, unless opted out, before any request.
+    _require_secure(base_url)
+    if not base_url.startswith("https://"):
+        print(
+            f"WARNING: downloading over an insecure connection ({base_url}); "
+            "the checksum does not protect against tampering.",
+            file=sys.stderr,
+        )
+
     asset = _asset_name()
     url = f"{base_url}/{version}/{asset}"
     checksums_url = f"{base_url}/{version}/{_CHECKSUMS_ASSET}"
@@ -146,9 +186,9 @@ def install(
     proxy_url = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
     if proxy_url:
         proxy_handler = urllib.request.ProxyHandler({"https": proxy_url, "http": proxy_url})
-        opener = urllib.request.build_opener(proxy_handler)
+        opener = urllib.request.build_opener(proxy_handler, _SecureRedirectHandler)
     else:
-        opener = urllib.request.build_opener()
+        opener = urllib.request.build_opener(_SecureRedirectHandler)
 
     try:
         with opener.open(checksums_url) as resp:
@@ -186,10 +226,9 @@ def install(
             raise RuntimeError(
                 f"checksum mismatch for {url}: {_CHECKSUMS_ASSET} lists sha256 {want}, the download has {got}"
             )
-        # Make executable on Unix
+        # Make executable on Unix (mkstemp created it 0600)
         if platform.system() != "Windows":
-            current = os.stat(tmp_path).st_mode
-            os.chmod(tmp_path, current | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            os.chmod(tmp_path, 0o755)
         os.replace(tmp_path, dest_path)
     finally:
         if os.path.exists(tmp_path):

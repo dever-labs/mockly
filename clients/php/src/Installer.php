@@ -25,7 +25,8 @@ final class Installer
     /**
      * The release asset holding the binary for a PHP_OS_FAMILY / php_uname('m') pair (the
      * current one by default): goreleaser's archive name_template "mockly-{{ .Os }}-{{ .Arch }}"
-     * (.goreleaser.yaml), with ".exe" on Windows. Windows has an amd64 build only.
+     * (.goreleaser.yaml), with ".exe" on Windows. Windows has an amd64 build only, which Windows
+     * on Arm runs emulated.
      *
      * @internal
      */
@@ -45,8 +46,8 @@ final class Installer
             'Windows' => 'windows',
             default => throw new RuntimeException('Unsupported OS: ' . $osFamily),
         };
-        if ($osName === 'windows' && $arch !== 'amd64') {
-            throw new RuntimeException("Unsupported architecture for Windows: {$machine} (mockly has a windows/amd64 build only)");
+        if ($osName === 'windows') {
+            $arch = 'amd64'; // no windows/arm64 build: Windows on Arm runs amd64 emulated
         }
 
         $suffix = $osName === 'windows' ? '.exe' : '';
@@ -156,6 +157,13 @@ final class Installer
             );
         }
 
+        // Only https, unless opted out, before any request.
+        $insecure = self::allowInsecure();
+        self::requireSecure($baseUrl, $insecure);
+        if (!str_starts_with($baseUrl, 'https://')) {
+            fwrite(STDERR, "WARNING: downloading over an insecure connection ({$baseUrl}); the checksum does not protect against tampering.\n");
+        }
+
         $asset = self::assetName();
         $url = "{$baseUrl}/{$version}/{$asset}";
         $checksumsUrl = "{$baseUrl}/{$version}/" . self::CHECKSUMS_ASSET;
@@ -164,7 +172,7 @@ final class Installer
             throw new RuntimeException("Failed to create directory: {$destDir}");
         }
 
-        $listing = self::download($checksumsUrl, null, $error);
+        $listing = self::download($checksumsUrl, null, $insecure, $error);
         if ($listing === null) {
             throw new RuntimeException("Failed to download {$checksumsUrl} to verify the mockly binary: {$error}");
         }
@@ -183,7 +191,7 @@ final class Installer
             throw new RuntimeException("Failed to open {$tmpPath} for writing");
         }
         try {
-            $ok = self::download($url, $out, $error);
+            $ok = self::download($url, $out, $insecure, $error);
             fclose($out);
             if ($ok === null) {
                 throw new RuntimeException("Failed to download mockly binary from {$url}: {$error}");
@@ -218,14 +226,10 @@ final class Installer
      *
      * @param resource|null $out
      */
-    private static function download(string $url, $out, ?string &$error): ?string
+    private static function download(string $url, $out, bool $insecure, ?string &$error): ?string
     {
         $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_FAILONERROR => true,
-            CURLOPT_TIMEOUT => 120,
-        ]);
+        curl_setopt_array($ch, self::curlOptions($insecure));
         curl_setopt($ch, ...($out === null ? [CURLOPT_RETURNTRANSFER, true] : [CURLOPT_FILE, $out]));
 
         $proxy = getenv('HTTPS_PROXY') ?: getenv('HTTP_PROXY');
@@ -235,11 +239,54 @@ final class Installer
 
         $result = curl_exec($ch);
         $error = curl_error($ch);
-        curl_close($ch);
         if ($result === false) {
             return null;
         }
 
         return $out === null ? (string) $result : '';
+    }
+
+    /** MOCKLY_ALLOW_INSECURE_DOWNLOAD=1 (exactly 1, as install.sh) allows http downloads. */
+    public const ALLOW_INSECURE_ENV = 'MOCKLY_ALLOW_INSECURE_DOWNLOAD';
+
+    private static function allowInsecure(): bool
+    {
+        return getenv(self::ALLOW_INSECURE_ENV) === '1';
+    }
+
+    /**
+     * Refuses a URL that isn't https unless $insecure: checksums.txt comes from the same origin
+     * as the binary, so over http it proves nothing.
+     *
+     * @internal
+     */
+    public static function requireSecure(string $url, bool $insecure): void
+    {
+        if (!$insecure && !str_starts_with($url, 'https://')) {
+            throw new RuntimeException(
+                "Refusing to download Mockly from {$url}: not https. Use an https mirror, or set "
+                . self::ALLOW_INSECURE_ENV . '=1 to allow it (checksums.txt then comes over the same insecure connection).'
+            );
+        }
+    }
+
+    /**
+     * curl follows at most 10 redirects, and (unless $insecure) every hop must be https.
+     *
+     * @internal
+     * @return array<int, mixed>
+     */
+    public static function curlOptions(bool $insecure): array
+    {
+        $protocols = $insecure ? CURLPROTO_HTTP | CURLPROTO_HTTPS : CURLPROTO_HTTPS;
+
+        return [
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 10,
+            CURLOPT_PROTOCOLS => $protocols,
+            CURLOPT_REDIR_PROTOCOLS => $protocols,
+            CURLOPT_FAILONERROR => true,
+            CURLOPT_TIMEOUT => 120,
+        ];
     }
 }

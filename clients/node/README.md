@@ -248,6 +248,8 @@ Artifactory setup: create a **Generic Remote Repository** pointing to `https://g
 
 Every download is verified against the release's `checksums.txt`, so a mirror must serve it next to the binaries (`<base>/<version>/checksums.txt`); a missing file, an unlisted asset or a mismatch fails the install.
 
+Downloads must use https, redirects included: an `http://` base URL, or a redirect to http, is refused unless `MOCKLY_ALLOW_INSECURE_DOWNLOAD=1` is set (exactly `1`; over http, `checksums.txt` comes over the same unprotected connection, so it proves nothing).
+
 ### HTTP / HTTPS proxy
 
 Set `HTTPS_PROXY` or `HTTP_PROXY` before running the install:
@@ -288,6 +290,7 @@ MOCKLY_NO_INSTALL=true npx vitest run  # fails fast if binary not staged
 | `MOCKLY_DOWNLOAD_BASE_URL` | Base URL override for binary downloads (Artifactory / mirrors). |
 | `MOCKLY_VERSION` | Binary version to install. Defaults to the installed package version. |
 | `MOCKLY_NO_INSTALL` | If set, fail with instructions instead of downloading. |
+| `MOCKLY_ALLOW_INSECURE_DOWNLOAD` | Set to `1` to allow downloading over plain http (an `http://` mirror, or a redirect to one; `HTTP_PROXY` is honoured for it). Refused otherwise. |
 | `HTTPS_PROXY` / `HTTP_PROXY` | Route downloads through an HTTP proxy (supports CONNECT). |
 
 ---

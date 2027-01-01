@@ -1,14 +1,14 @@
 // Smoke test of the driver against a real mockly binary (the unit tests use
 // tests/fixtures/fake_mockly.py): start, add a mock, hit it, read its calls,
 // activate a scenario, set and clear a fault, reset and stop. Needs
-// MOCKLY_E2E_BINARY (go build -o /tmp/mockly ./cmd/mockly from the repo
+// MOCKLY_BINARY (go build -o /tmp/mockly ./cmd/mockly from the repo
 // root); skipped without it:
 //
-//   MOCKLY_E2E_BINARY=/tmp/mockly npx vitest run tests/smoke.e2e.test.ts
+//   MOCKLY_BINARY=/tmp/mockly npx vitest run tests/smoke.e2e.test.ts
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { MocklyServer } from '../src/index.js'
 
-const BIN = process.env.MOCKLY_E2E_BINARY
+const BIN = process.env.MOCKLY_BINARY
 
 describe.skipIf(!BIN)('real mockly binary', () => {
   let server: MocklyServer | undefined

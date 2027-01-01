@@ -46,8 +46,14 @@ pub fn get_binary_path(bin_dir: Option<&str>) -> Option<PathBuf> {
 /// 1. `MOCKLY_BINARY_PATH` env var → return immediately
 /// 2. Already installed (and `!force`) → return existing path
 /// 3. `MOCKLY_NO_INSTALL` is set → return an error
-/// 4. Download from GitHub releases (or `MOCKLY_DOWNLOAD_BASE_URL`)
+/// 4. Download from GitHub releases (or `MOCKLY_DOWNLOAD_BASE_URL`), over
+///    https only unless `MOCKLY_ALLOW_INSECURE_DOWNLOAD=1`
 pub fn install(opts: InstallOptions) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    // Exactly 1, as install.sh.
+    install_inner(opts, std::env::var(ALLOW_INSECURE_ENV).as_deref() == Ok("1"))
+}
+
+fn install_inner(opts: InstallOptions, insecure: bool) -> Result<PathBuf, Box<dyn std::error::Error>> {
     // 1. Env-pinned binary
     if let Ok(p) = std::env::var("MOCKLY_BINARY_PATH") {
         let path = PathBuf::from(&p);
@@ -90,6 +96,15 @@ pub fn install(opts: InstallOptions) -> Result<PathBuf, Box<dyn std::error::Erro
         .unwrap_or_else(|| GITHUB_BASE.to_owned());
     let base = base.trim_end_matches('/');
 
+    // Only https, unless opted out, before any request.
+    require_secure(base, insecure)?;
+    if !base.starts_with("https://") {
+        eprintln!(
+            "WARNING: downloading over an insecure connection ({}); the checksum does not protect against tampering.",
+            base
+        );
+    }
+
     let asset = asset_name(std::env::consts::OS, std::env::consts::ARCH)?;
     let url = format!("{}/{}/{}", base, version, asset);
     let checksums_url = format!("{}/{}/{}", base, version, CHECKSUMS_ASSET);
@@ -99,6 +114,7 @@ pub fn install(opts: InstallOptions) -> Result<PathBuf, Box<dyn std::error::Erro
 
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
+        .redirect(redirect_policy(insecure))
         .build()?;
 
     let response = client.get(&checksums_url).send()?;
@@ -110,7 +126,8 @@ pub fn install(opts: InstallOptions) -> Result<PathBuf, Box<dyn std::error::Erro
         )
         .into());
     }
-    let listing = response.text()?;
+    let mut listing = String::new();
+    response.take(1 << 20).read_to_string(&mut listing)?; // at most 1 MiB
     let want = parse_checksum(&listing, &asset)
         .ok_or_else(|| format!("{} has no sha256 for {}", checksums_url, asset))?;
 
@@ -172,6 +189,36 @@ pub fn install(opts: InstallOptions) -> Result<PathBuf, Box<dyn std::error::Erro
     Ok(dest)
 }
 
+/// Set to exactly `1`, allows an `http://` base URL and redirects to http.
+const ALLOW_INSECURE_ENV: &str = "MOCKLY_ALLOW_INSECURE_DOWNLOAD";
+
+/// Refuses a URL that isn't https unless `insecure`: checksums.txt comes from
+/// the same origin as the binary, so over http it proves nothing.
+fn require_secure(url: &str, insecure: bool) -> Result<(), String> {
+    if insecure || url.starts_with("https://") {
+        return Ok(());
+    }
+    Err(format!(
+        "Refusing to download Mockly from {}: not https. Use an https mirror, or set {}=1 \
+         to allow it (checksums.txt then comes over the same insecure connection).",
+        url, ALLOW_INSECURE_ENV
+    ))
+}
+
+/// Follows at most 10 redirects, each of which must be https unless `insecure`.
+fn redirect_policy(insecure: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        // previous() includes the first URL: as reqwest's Policy::limited(10).
+        if attempt.previous().len() > 10 {
+            return attempt.error("stopped after 10 redirects");
+        }
+        match require_secure(attempt.url().as_str(), insecure) {
+            Ok(()) => attempt.follow(),
+            Err(e) => attempt.error(e),
+        }
+    })
+}
+
 /// The release asset listing every other asset's sha256 (goreleaser's
 /// `checksum.name_template` in .goreleaser.yaml). A mirror set with
 /// `MOCKLY_DOWNLOAD_BASE_URL` must serve it beside the binaries.
@@ -202,7 +249,7 @@ pub(crate) fn binary_name() -> String {
 /// The release asset holding the binary for a Rust `std::env::consts::OS` /
 /// `ARCH` pair: goreleaser's archive name_template
 /// `mockly-{{ .Os }}-{{ .Arch }}` (.goreleaser.yaml), with `.exe` on Windows.
-/// Windows has an amd64 build only.
+/// Windows has an amd64 build only, which Windows on Arm runs emulated.
 fn asset_name(os: &str, arch: &str) -> Result<String, Box<dyn std::error::Error>> {
     let os = match os {
         "linux" => "linux",
@@ -213,7 +260,8 @@ fn asset_name(os: &str, arch: &str) -> Result<String, Box<dyn std::error::Error>
 
     let arch = match arch {
         "x86_64" => "amd64",
-        "aarch64" if os != "windows" => "arm64",
+        "aarch64" if os == "windows" => "amd64", // no windows/arm64 build: emulated
+        "aarch64" => "arm64",
         other => return Err(format!("Unsupported architecture for {}: {}", os, other).into()),
     };
 
@@ -240,6 +288,20 @@ pub mod test_helpers {
     /// `asset`'s sha256 in a checksums.txt listing (see `install`).
     pub fn parse_checksum(listing: &str, asset: &str) -> Option<String> {
         super::parse_checksum(listing, asset)
+    }
+
+    /// `install`, with `MOCKLY_ALLOW_INSECURE_DOWNLOAD` given instead of read
+    /// from the environment.
+    pub fn install_allowing_insecure(
+        opts: InstallOptions,
+        insecure: bool,
+    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        super::install_inner(opts, insecure)
+    }
+
+    /// Whether `url` may be downloaded from (see `install`).
+    pub fn require_secure(url: &str, insecure: bool) -> Result<(), String> {
+        super::require_secure(url, insecure)
     }
 
     /// Whether a failed start's output is a port conflict (see `MocklyServer::create`).

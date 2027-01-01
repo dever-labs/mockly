@@ -1,10 +1,10 @@
 """Smoke test of the driver against a real mockly binary (the unit tests use
 tests/fixtures/fake_mockly.py): start, add a mock, hit it, read its calls,
 activate a scenario, set and clear a fault, reset and stop. Needs
-MOCKLY_E2E_BINARY (go build -o /tmp/mockly ./cmd/mockly from the repo root);
+MOCKLY_BINARY (go build -o /tmp/mockly ./cmd/mockly from the repo root);
 skipped without it:
 
-    MOCKLY_E2E_BINARY=/tmp/mockly pytest tests/test_real_binary.py
+    MOCKLY_BINARY=/tmp/mockly pytest tests/test_real_binary.py
 """
 
 import os
@@ -24,9 +24,9 @@ from mockly_driver import (
     ScenarioPatch,
 )
 
-BIN = os.environ.get("MOCKLY_E2E_BINARY")
+BIN = os.environ.get("MOCKLY_BINARY")
 
-pytestmark = pytest.mark.skipif(not BIN, reason="MOCKLY_E2E_BINARY not set")
+pytestmark = pytest.mark.skipif(not BIN, reason="MOCKLY_BINARY not set")
 
 
 def hit(server: MocklyServer, path: str) -> tuple[int, str]:

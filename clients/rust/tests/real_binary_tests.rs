@@ -1,10 +1,10 @@
 //! Smoke test of the driver against a real mockly binary (the unit tests
 //! use tests/fixtures/fake_mockly.py): start, add a mock, hit it, read its
 //! calls, activate a scenario, set and clear a fault, reset and stop. Needs
-//! MOCKLY_E2E_BINARY (go build -o /tmp/mockly ./cmd/mockly from the repo
+//! MOCKLY_BINARY (go build -o /tmp/mockly ./cmd/mockly from the repo
 //! root); skipped without it:
 //!
-//!     MOCKLY_E2E_BINARY=/tmp/mockly cargo test --test real_binary_tests
+//!     MOCKLY_BINARY=/tmp/mockly cargo test --test real_binary_tests
 
 use mockly_driver::{
     FaultConfig, Mock, MockRequest, MockResponse, MocklyServer, PackOptions, Scenario,
@@ -30,8 +30,8 @@ fn patch(status: u16, body: &str) -> ScenarioPatch {
 
 #[test]
 fn drives_a_real_mockly() {
-    let Ok(bin) = std::env::var("MOCKLY_E2E_BINARY") else {
-        eprintln!("MOCKLY_E2E_BINARY not set; skipping");
+    let Ok(bin) = std::env::var("MOCKLY_BINARY") else {
+        eprintln!("MOCKLY_BINARY not set; skipping");
         return;
     };
     let mut server = MocklyServer::start_binary_with_packs(

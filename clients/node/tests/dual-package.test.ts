@@ -17,6 +17,9 @@ import { join } from 'path'
 // tarball into a scratch project, and runs one CJS consumer (`require`) and
 // one ESM consumer (`import`) against the *installed* package by name.
 
+// npm is npm.cmd on Windows, which Node only runs through a shell.
+const npmShell = process.platform === 'win32'
+
 describe('dual-package consumers (require + import by package name)', () => {
   let consumerDir: string
   let tarballPath: string
@@ -29,13 +32,13 @@ describe('dual-package consumers (require + import by package name)', () => {
     const packOutput = execFileSync(
       'npm',
       ['pack', '--silent', '--pack-destination', consumerDir],
-      { cwd: packageRoot, encoding: 'utf8' },
+      { cwd: packageRoot, encoding: 'utf8', shell: npmShell },
     ).trim()
     const tarballName = packOutput.split('\n').pop()!.trim()
     tarballPath = join(consumerDir, tarballName)
 
     writeFileSync(join(consumerDir, 'package.json'), JSON.stringify({ name: 'mockly-dual-package-consumer', private: true }))
-    execFileSync('npm', ['install', '--silent', '--no-audit', '--no-fund', tarballPath], { cwd: consumerDir })
+    execFileSync('npm', ['install', '--silent', '--no-audit', '--no-fund', tarballPath], { cwd: consumerDir, shell: npmShell })
 
     writeFileSync(
       join(consumerDir, 'consumer.cjs'),
@@ -75,12 +78,12 @@ describe('dual-package consumers (require + import by package name)', () => {
   }
 
   it('resolves via require() (CommonJS) when installed by package name', () => {
-    const out = execFileSync('node', ['consumer.cjs'], { cwd: consumerDir, encoding: 'utf8' })
+    const out = execFileSync(process.execPath, ['consumer.cjs'], { cwd: consumerDir, encoding: 'utf8' })
     expect(JSON.parse(out)).toEqual(expectedShape)
   })
 
   it('resolves via import (ESM) when installed by package name', () => {
-    const out = execFileSync('node', ['consumer.mjs'], { cwd: consumerDir, encoding: 'utf8' })
+    const out = execFileSync(process.execPath, ['consumer.mjs'], { cwd: consumerDir, encoding: 'utf8' })
     expect(JSON.parse(out)).toEqual(expectedShape)
   })
 

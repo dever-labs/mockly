@@ -114,4 +114,21 @@ describe('mockly CLI', () => {
     expect(existsSync(pidFile)).toBe(true)
     expect(alive(Number(readFileSync(pidFile, 'utf-8').trim()))).toBe(false)
   })
+
+  it('kills the binary on a second SIGINT while it is still shutting down', async () => {
+    // A binary that ignores the first Ctrl-C (as a slow graceful shutdown would).
+    const fake = makeFakeBinary(`trap 'echo got-int' INT\necho ready\nwhile :; do sleep 0.05; done`)
+    let sent = 0
+    const { signal, stdout } = await runCli([], { ...process.env, MOCKLY_BINARY_PATH: fake }, (proc, out) => {
+      if (out.includes('ready') && sent === 0) {
+        sent = 1
+        proc.kill('SIGINT')
+      } else if (out.includes('got-int') && sent === 1) {
+        sent = 2
+        proc.kill('SIGINT')
+      }
+    })
+    expect(stdout).toContain('got-int')
+    expect(signal).toBe('SIGKILL')
+  })
 })

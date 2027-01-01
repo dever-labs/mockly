@@ -29,11 +29,14 @@ declares packs, apply says so and carries on with the file's own mocks.`,
 			if n := len(cfg.Packs); n > 0 {
 				fmt.Fprintf(os.Stderr, "warn: %s declares %d pack(s); `mockly apply` sends only the file's own HTTP mocks — packs are merged by `mockly start` (restart it, or use --watch)\n", applyFile, n)
 			}
-			apiAddr := fmt.Sprintf("http://localhost:%d", cfg.Mockly.API.Port)
+			api, err := newMgmtAPI(cfg)
+			if err != nil {
+				return err
+			}
 
 			if cfg.Protocols.HTTP != nil {
 				for _, m := range cfg.Protocols.HTTP.Mocks {
-					if err := postJSON(apiAddr+"/api/mocks/http", m); err != nil {
+					if err := api.postJSON("/api/mocks/http", m); err != nil {
 						fmt.Fprintf(os.Stderr, "warn: %v\n", err)
 					}
 				}
@@ -43,5 +46,5 @@ declares packs, apply says so and carries on with the file's own mocks.`,
 		},
 	}
 	cmd.Flags().StringVarP(&applyFile, "config", "f", "mockly.yaml", "Config file to apply")
-	return cmd
+	return addInsecureFlag(cmd)
 }

@@ -67,6 +67,7 @@ func startCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			warnDeprecatedUIPort(os.Stderr, proj.cfg)
 			cfg := &loadedConfig{Config: proj.cfg, proj: proj}
 			if errs := config.Validate(cfg.Config); len(errs) > 0 {
 				cfg.Close() //nolint:errcheck,gosec // never served
@@ -83,7 +84,8 @@ func startCmd() *cobra.Command {
 			return runServers(cfg, watch, frozenLockfile)
 		},
 	}
-	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
+	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Deprecated and ignored: the web UI is served on the management API port (--api-port)")
+	_ = cmd.Flags().MarkDeprecated("ui-port", "it is ignored: the web UI is served on the management API port (use --api-port)")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
 	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing, empty or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the digests pinned in mockly.lock — cached packs included (the cached tarball must have the pinned digest and the extracted files must be exactly its content). Packs missing from the cache are still downloaded (unless --offline)")
 	cmd.Flags().BoolVar(&offline, "offline", false, offlineFlagHelp)
@@ -522,9 +524,13 @@ func runServers(loaded *loadedConfig, watch, frozen bool) error {
 	}
 
 	rt.launch(ctx, errCh, apiSrv.Start)
-	fmt.Printf("→ Management API    on http://localhost:%d/api\n", cfg.Mockly.API.Port)
+	apiScheme := "http"
+	if cfg.Mockly.API.TLS != nil && cfg.Mockly.API.TLS.Enabled {
+		apiScheme = "https"
+	}
+	fmt.Printf("→ Management API    on %s://localhost:%d/api\n", apiScheme, cfg.Mockly.API.Port)
 	if cfg.Mockly.UI.Enabled {
-		fmt.Printf("→ Web UI            on http://localhost:%d\n", cfg.Mockly.API.Port)
+		fmt.Printf("→ Web UI            on %s://localhost:%d\n", apiScheme, cfg.Mockly.API.Port)
 	}
 
 	if watch {

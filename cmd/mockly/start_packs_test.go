@@ -212,7 +212,7 @@ func TestFrozenColdCacheFetchesAndVerifies(t *testing.T) {
 }
 
 // TestPortOverridesApplyBeforeConflictCheck is the regression test for
-// --api-port/--ui-port being applied after the conflict pre-check, which then
+// --api-port being applied after the conflict pre-check, which then
 // judged packs against ports Mockly wasn't going to bind.
 func TestPortOverridesApplyBeforeConflictCheck(t *testing.T) {
 	httpOn := func(port string) string {
@@ -242,10 +242,10 @@ func TestPortOverridesApplyBeforeConflictCheck(t *testing.T) {
 	if _, err := f.start(pack.InstallOptions{}); err == nil || !strings.Contains(err.Error(), "9999") {
 		t.Fatalf("err = %v, want a conflict with --api-port 9999", err)
 	}
+	// --ui-port is deprecated and binds nothing (the UI is served on the
+	// API port), so it reserves no port a pack could conflict with.
 	apiPort, uiPort = 0, 9999
-	if _, err := f.start(pack.InstallOptions{}); err == nil || !strings.Contains(err.Error(), "9999") {
-		t.Fatalf("err = %v, want a conflict with --ui-port 9999", err)
-	}
+	f.mustStart(pack.InstallOptions{})
 }
 
 // TestWatchReloadReportsNewPackNeedsRestart: a running instance never

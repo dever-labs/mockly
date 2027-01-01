@@ -40,7 +40,9 @@ mockly start -c mockly.yaml
 representative response (preferring `200`/`201`/`202`/`204`, then any other
 `2xx`) and builds its body from:
 
-1. the response's `example` or `examples`, if the spec defines one, or
+1. the response media type's `example`, or else the first (by name) of its
+   named `examples` that has an inline `value` (also through a `$ref` to
+   `#/components/examples`), if the spec defines one, or
 2. a value synthesised from the response's JSON schema — objects and arrays
    are built recursively, `enum`s use their first value, and strings use a
    format-aware placeholder (`date-time`, `date`, `email`, `uuid`, `uri`,
@@ -50,9 +52,16 @@ Path templates carry over as-is: an operation on `/pets/{petId}` becomes a
 mock with `path: /pets/{petId}`, which Mockly already matches and captures
 into `{{.request.params.petId}}` for response templates.
 
-Operations Mockly couldn't derive a usable response for (no response
-defined in the spec, or a binary content-type with no example) are skipped
-with a warning printed to stderr — generation still succeeds for the rest.
+For a JSON content type the value is JSON-encoded (an example written as a
+string that already holds a JSON object or array is used as-is). For any
+other content type — XML, plain text, CSV, binary — a string example is the
+body verbatim.
+
+Operations with no response defined in the spec are skipped with a warning
+printed to stderr. An operation whose body can't be derived faithfully (a
+binary content type without a string example, or an XML/text type whose
+schema is an object) still gets a mock, with an empty body and a warning.
+Generation succeeds for the rest either way.
 
 **AsyncAPI** → channels/operations become Kafka, MQTT, AMQP, NATS and
 WebSocket mocks, depending on which protocol(s) the spec's `servers` use.
@@ -100,7 +109,7 @@ file is skipped with a warning instead (Mockly matches gRPC calls by method
 name alone, not service, so a later duplicate would just shadow the first
 and never be reachable).
 
-The generated file is a complete, runnable config (management API/UI ports
+The generated file is a complete, runnable config (management API port
 included), not a fragment — review it, add scenarios/faults/state as
 needed, and commit it like any other Mockly config.
 

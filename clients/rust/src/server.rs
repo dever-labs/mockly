@@ -90,7 +90,9 @@ impl MocklyServer {
             .client
             .get(format!("{}/api/mocks/http", self.api_base))
             .send()?;
-        expect_json(resp, 200, "list_mocks")
+        // mockly answers null, not [], when it has no HTTP mocks.
+        let mocks: Option<Vec<Mock>> = expect_json(resp, 200, "list_mocks")?;
+        Ok(mocks.unwrap_or_default())
     }
 
     pub fn update_mock(
@@ -524,21 +526,23 @@ fn start_with_retries(
 ) -> Result<MocklyServer, Box<dyn std::error::Error>> {
     let mut last_err: Box<dyn std::error::Error> = "no attempts made".into();
 
-    for attempt in 0..=max_retries {
+    for _ in 0..=max_retries {
         let http_port = get_free_port()?;
         let api_port = get_free_port()?;
 
         match start(bin, http_port, api_port, &opts.scenarios, packs) {
             Ok(server) => return Ok(server),
-            Err(e) if attempt < max_retries && is_port_conflict(&e.to_string()) => {
-                last_err = e;
-                continue;
-            }
+            Err(e) if is_port_conflict(&e.to_string()) => last_err = e,
             Err(e) => return Err(e),
         }
     }
 
-    Err(last_err)
+    Err(format!(
+        "Failed to start Mockly after {} attempts (port conflict): {}",
+        max_retries + 1,
+        last_err
+    )
+    .into())
 }
 
 fn start(

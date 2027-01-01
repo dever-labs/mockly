@@ -78,23 +78,19 @@ mod tests {
 
     #[test]
     fn is_port_conflict_matches_known_messages() {
-        // We test via the public API indirectly — import utils via the crate root.
-        // The function is not re-exported, so we test the observable behaviour
-        // by checking known conflict strings through the module internals.
-        // Since is_port_conflict is not pub-exported, we inline the logic here
-        // to verify the spec.
-        fn check(msg: &str) -> bool {
-            let lower = msg.to_lowercase();
-            lower.contains("address already in use")
-                || lower.contains("eaddrinuse")
-                || lower.contains("bind")
-        }
-
-        assert!(check("listen tcp 0.0.0.0:9000: bind: address already in use"));
-        assert!(check("EADDRINUSE"));
-        assert!(check("failed to bind port"));
-        assert!(!check("connection refused"));
-        assert!(!check("timeout"));
+        use mockly_driver::install::test_helpers::is_port_conflict;
+        // What mockly prints when a port it was given is taken, on Unix...
+        assert!(is_port_conflict(
+            "Error: http mock server listen :9000 (listener default): listen tcp :9000: bind: address already in use"
+        ));
+        // ...and on Windows.
+        assert!(is_port_conflict(
+            "listen tcp :9000: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted."
+        ));
+        assert!(is_port_conflict("EADDRINUSE :::9000"));
+        assert!(!is_port_conflict("listen tcp :80: bind: permission denied"));
+        assert!(!is_port_conflict("connection refused"));
+        assert!(!is_port_conflict("timeout"));
     }
 
     // ── yaml_str tests ────────────────────────────────────────────────────────

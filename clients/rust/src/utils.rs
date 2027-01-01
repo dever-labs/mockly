@@ -7,9 +7,12 @@ pub fn get_free_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// Whether a failed start lost a port: mockly prints Go's "bind: address
+/// already in use" on Unix and WSAEADDRINUSE's text ("Only one usage of each
+/// socket address ... is normally permitted") on Windows.
 pub fn is_port_conflict(msg: &str) -> bool {
     let lower = msg.to_lowercase();
     lower.contains("address already in use")
         || lower.contains("eaddrinuse")
-        || lower.contains("bind")
+        || lower.contains("only one usage of each socket address")
 }

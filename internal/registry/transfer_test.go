@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -372,21 +371,15 @@ func TestUploadsUseBoundedMemory(t *testing.T) {
 // when the connection is, as observed from this side on a later read).
 func stalledDownload(t *testing.T, addr, path string) net.Conn {
 	t.Helper()
-	// A small receive buffer, so the server's writes back up quickly. Set
-	// before connecting: the window is agreed in the handshake, and macOS
-	// keeps the one it offered (about 512 KiB) when it is shrunk afterwards.
-	dialer := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
-		var err error
-		if cerr := c.Control(func(fd uintptr) { err = setRcvBuf(fd, 4<<10) }); cerr != nil {
-			return cerr
-		}
-		return err
-	}}
-	conn, err := dialer.Dial("tcp", addr)
+	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() }) //nolint:errcheck,gosec
+	// A small receive buffer, so the server's writes back up quickly.
+	if tc, ok := conn.(*net.TCPConn); ok {
+		tc.SetReadBuffer(4 << 10) //nolint:errcheck,gosec
+	}
 	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", path, addr); err != nil {
 		t.Fatal(err)
 	}
@@ -400,6 +393,13 @@ func stalledDownload(t *testing.T, addr, path string) net.Conn {
 // its own deadline, so the connection is dropped once the client has taken
 // nothing for the idle timeout.
 func TestStalledDownloadIsCutOff(t *testing.T) {
+	// What a client may still read after the reset: what had already reached
+	// its own receive buffer. macOS hands that over before reporting the
+	// reset, and its loopback buffers are larger (CI: 311-524 KiB).
+	stalledLeftover := int64(256 << 10)
+	if runtime.GOOS == "darwin" {
+		stalledLeftover = 1 << 20
+	}
 	s := serveWith(t, nil, func(srv *registry.Server) {
 		srv.SetTransferRules(300*time.Millisecond, time.Hour, 0, 0)
 	})
@@ -425,7 +425,7 @@ func TestStalledDownloadIsCutOff(t *testing.T) {
 		if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("stalled download %d: after the server dropped it the client read %d more bytes to a clean end (err %v); the connection was closed gracefully, leaving its send buffer in the kernel — want a reset", i, n, err)
 		}
-		if n > 256<<10 {
+		if n > stalledLeftover {
 			t.Fatalf("stalled download %d: the client could still read %d bytes after the server dropped it", i, n)
 		}
 	}
@@ -714,13 +714,20 @@ func TestOversizedUploads(t *testing.T) {
 		t.Fatalf("an upload refused by its declared size was staged: %v", entries)
 	}
 
-	// No Content-Length: the cap has to be enforced on the stream.
+	// No Content-Length: the cap has to be enforced on the stream. What is in
+	// flight in the socket buffers when the server stops reading is sent
+	// too; macOS buffers more (CI: 6.3 MiB over the cap). The client sends
+	// up to 2 MiB more than that slack, so going over it can be seen.
+	slack := int64(6 << 20)
+	if runtime.GOOS == "darwin" {
+		slack = 12 << 20
+	}
 	pr, pw := io.Pipe()
 	var sent atomic.Int64
 	go func() {
 		buf := make([]byte, 1<<20)
 		rand.Read(buf) //nolint:errcheck,gosec
-		for sent.Load() < pack.MaxTarballBytes+(8<<20) {
+		for sent.Load() < pack.MaxTarballBytes+slack+(2<<20) {
 			n, err := pw.Write(buf)
 			sent.Add(int64(n))
 			if err != nil {
@@ -743,7 +750,7 @@ func TestOversizedUploads(t *testing.T) {
 	if hresp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("a chunked upload of more than %d bytes: %s, want 413", pack.MaxTarballBytes, hresp.Status)
 	}
-	if got := sent.Load(); got > pack.MaxTarballBytes+(6<<20) {
+	if got := sent.Load(); got > pack.MaxTarballBytes+slack {
 		t.Errorf("the server read %d bytes of an upload capped at %d before refusing it", got, pack.MaxTarballBytes)
 	}
 	waitFor(t, "staging to be cleaned up", func() bool {

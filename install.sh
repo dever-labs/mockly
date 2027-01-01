@@ -5,14 +5,22 @@
 #   curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
 #
 # Environment variables:
-#   MOCKLY_VERSION  - release tag to install (default: latest)
-#   INSTALL_DIR     - directory to place the binary (default: /usr/local/bin)
+#   MOCKLY_VERSION           - release tag to install (default: latest)
+#   INSTALL_DIR              - directory to place the binary (default: /usr/local/bin)
+#   MOCKLY_DOWNLOAD_BASE_URL - where release assets are downloaded from, e.g. an
+#                              Artifactory mirror of GitHub releases (default:
+#                              https://github.com/dever-labs/mockly/releases/download);
+#                              assets are fetched from <base>/<version>/<asset>,
+#                              as the SDKs do. "latest" is still resolved on
+#                              GitHub, so set MOCKLY_VERSION with a mirror.
 #
 set -euo pipefail
 
 REPO="dever-labs/mockly"
 VERSION="${MOCKLY_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+BASE_URL="${MOCKLY_DOWNLOAD_BASE_URL:-https://github.com/${REPO}/releases/download}"
+BASE_URL="${BASE_URL%/}"
 
 # ── Detect OS ────────────────────────────────────────────────────────────────
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -55,8 +63,8 @@ fi
 
 # ── Download ──────────────────────────────────────────────────────────────────
 BINARY_NAME="mockly-${OS}-${ARCH}"
-DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${BINARY_NAME}"
-CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${VERSION}/checksums.txt"
+DOWNLOAD_URL="${BASE_URL}/${VERSION}/${BINARY_NAME}"
+CHECKSUMS_URL="${BASE_URL}/${VERSION}/checksums.txt"
 TMP_FILE=$(mktemp)
 TMP_CHECKSUMS=$(mktemp)
 trap 'rm -f "$TMP_FILE" "$TMP_CHECKSUMS"' EXIT

@@ -1,0 +1,93 @@
+name: Helm chart (kind)
+
+# Installs the mockly-registry chart into a throwaway kind cluster with each
+# values file in helm/mockly-registry/ci/ a bare cluster can run, with the
+# release image (Dockerfile.release) built from this checkout, and runs
+# `helm test` (the chart's test-readyz pod) on each: scripts/helm-kind-test.sh.
+# ci.yml's "Helm chart" job only lints and renders the chart.
+#
+# Not a required check: it runs on pull requests that touch the chart, the
+# image or the registry server, on main, and weekly.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "helm/**"
+      - "Dockerfile.release"
+      - "internal/registry/**"
+      - "internal/pack/**"
+      - "cmd/mockly/registry*.go"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/helm-kind-test.sh"
+      - ".github/workflows/helm-kind.yml"
+  push:
+    branches: [main]
+    paths:
+      - "helm/**"
+      - "Dockerfile.release"
+      - "internal/registry/**"
+      - "internal/pack/**"
+      - "cmd/mockly/registry*.go"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/helm-kind-test.sh"
+      - ".github/workflows/helm-kind.yml"
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # As ci.yml and deploy.yml: the Helm the homelab's Flux helm-controller uses.
+  HELM_VERSION: v4.3.1
+  IMAGE_REPOSITORY: ghcr.io/dever-labs/mockly
+  IMAGE_TAG: 0.0.0-kind
+
+jobs:
+  install:
+    name: Install and test the chart in kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      # The release image is goreleaser's binary copied into Dockerfile.release;
+      # the same, without goreleaser. The committed UI placeholder is enough:
+      # the registry serves no UI.
+      - name: Build the release image
+        run: |
+          set -euo pipefail
+          ctx="${RUNNER_TEMP}/image"
+          mkdir -p "${ctx}"
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o "${ctx}/mockly" ./cmd/mockly
+          docker build -f Dockerfile.release -t "${IMAGE_REPOSITORY}:${IMAGE_TAG}" "${ctx}"
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # helm/kind-action@v1.15.2
+        with:
+          cluster_name: mockly-registry
+
+      - name: Load the image into kind
+        run: kind load docker-image "${IMAGE_REPOSITORY}:${IMAGE_TAG}" --name mockly-registry
+
+      - name: helm install + helm test, per values file
+        run: ./scripts/helm-kind-test.sh "${IMAGE_REPOSITORY}" "${IMAGE_TAG}"

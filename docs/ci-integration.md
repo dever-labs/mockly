@@ -10,9 +10,9 @@ steps:
 
   - name: Start Mockly
     id: mockly
-    uses: dever-labs/mockly/.github/actions/setup-mockly@v0.15.0 # x-release-please-version
+    uses: dever-labs/mockly/.github/actions/setup-mockly@v0.18.0 # x-release-please-version
     with:
-      version: v0.15.0         # x-release-please-version
+      version: v0.18.0         # x-release-please-version
       config: mockly.yaml      # path to your config
       api-port: 9091           # management API port (default)
       ready-timeout: 30        # seconds to wait for the API to come up (default)
@@ -55,7 +55,7 @@ include:
 integration-tests:
   extends: .mockly-start
   variables:
-    MOCKLY_VERSION: "v0.15.0" # x-release-please-version
+    MOCKLY_VERSION: "v0.18.0" # x-release-please-version
     MOCKLY_CONFIG: "mockly.yaml"
   script:
     - ./run-tests.sh
@@ -88,8 +88,14 @@ integration-tests:
 curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
 
 # Or pin to a version
-MOCKLY_VERSION=v0.15.0 # x-release-please-version
-  curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
+export MOCKLY_VERSION=v0.18.0 # x-release-please-version
+curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
+
+# Or install from a mirror of the GitHub release assets (e.g. Artifactory);
+# assets are fetched from $MOCKLY_DOWNLOAD_BASE_URL/<version>/<asset>, with the
+# same checksum check. Pin the version: "latest" is resolved on GitHub.
+export MOCKLY_DOWNLOAD_BASE_URL=https://artifactory.example.com/artifactory/github-releases/dever-labs/mockly/releases/download
+curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
 
 # Start in background and wait for ready
 mockly start -c mockly.yaml &
@@ -103,7 +109,11 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/dever-labs/mockly/main/install.ps1 | iex
 
 # Or pin to a version
-$env:MOCKLY_VERSION = "v0.15.0" # x-release-please-version
+$env:MOCKLY_VERSION = "v0.18.0" # x-release-please-version
+irm https://raw.githubusercontent.com/dever-labs/mockly/main/install.ps1 | iex
+
+# From a mirror, as above (or -BaseUrl when running the script as a file)
+$env:MOCKLY_DOWNLOAD_BASE_URL = "https://artifactory.example.com/artifactory/github-releases/dever-labs/mockly/releases/download"
 irm https://raw.githubusercontent.com/dever-labs/mockly/main/install.ps1 | iex
 ```
 

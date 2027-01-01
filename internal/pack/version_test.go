@@ -99,3 +99,15 @@ func TestPackFileRejectsBadMinVersion(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestBuildVersion(t *testing.T) {
+	withMocklyVersion(t, "v2.4.9")
+	if got := pack.BuildVersion(); got != "v2.4.9" {
+		t.Errorf("BuildVersion() = %q with MocklyVersion set", got)
+	}
+	// A test binary has no module version of its own.
+	withMocklyVersion(t, "")
+	if got := pack.BuildVersion(); got != "(devel)" {
+		t.Errorf("BuildVersion() = %q for a development build", got)
+	}
+}

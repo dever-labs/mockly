@@ -381,10 +381,20 @@ jobs:
           sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
           kubeconform -v
 
+      # The script loads the registry.yaml each values file renders with the
+      # server's own config loader (go test ./internal/registry).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        if: steps.chart.outputs.present == 'true'
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
       - name: Lint, render and validate the chart
         if: steps.chart.outputs.present == 'true'
         env:
           REQUIRE_KUBECONFORM: "1"
+          REQUIRE_GO: "1"
         run: ./scripts/helm-check.sh
 
   # ─── Cross-platform binaries, checksums & Docker image (goreleaser) ────────
@@ -478,6 +488,25 @@ jobs:
 
       - name: Run goreleaser (snapshot validation, nothing published)
         run: goreleaser release --snapshot --clean
+
+      # The image goreleaser just built from Dockerfile.release is the one a
+      # release pushes (the testcontainers job uses the from-source
+      # Dockerfile). Run it: --version, `mockly start` with a config, and
+      # `mockly registry serve` as UID 65532 on /var/lib/mockly-registry.
+      # --version must print the module version Go stamped into the binary
+      # goreleaser built, so the image holds that binary.
+      - name: Smoke-test the release Docker image
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version dist/metadata.json)
+          image=$(jq -r --arg v "${version}" '.[] | select(.type=="Docker Image" and (.name | endswith(":" + $v))) | .name' dist/artifacts.json)
+          binary=$(jq -r '[.[] | select(.type=="Binary" and .goos=="linux" and .goarch=="amd64" and .extra.ID=="mockly") | .path] | first // empty' dist/artifacts.json)
+          if [ -z "${image}" ] || [ -z "${binary}" ]; then
+            echo "::error::no snapshot image or linux/amd64 binary in dist/artifacts.json"
+            exit 1
+          fi
+          expected=$(go version -m "${binary}" | awk '$1=="mod" {print $3}')
+          ./scripts/smoke-release-image.sh "${image}" "${expected}"
 
       # goreleaser's `formats: [binary]` archive keeps the original build
       # path/filename (e.g. dist/mockly_linux_amd64_v1/mockly) and only

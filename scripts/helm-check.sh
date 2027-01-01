@@ -5,7 +5,9 @@
 #   2. `helm template` with each of them, validated by kubeconform against the
 #      Kubernetes and Gateway API schemas
 #   3. the guards: values the chart must refuse to render
-#   4. the chart contract of the release flow (deploy.yml): the chart is named
+#   4. the registry.yaml each of them renders loads and starts a registry
+#      server (internal/registry TestHelmRenderedConfig)
+#   5. the chart contract of the release flow (deploy.yml): the chart is named
 #      mockly-registry; packaged with an app version and image.tag unset it runs
 #      ghcr.io/dever-labs/mockly:<appVersion>; and as it is in git (appVersion
 #      0.0.0) it refuses to render without image.tag or image.digest
@@ -13,7 +15,8 @@
 # The values files in ci/ therefore all name an image.tag.
 #
 # Needs helm. kubeconform is used when it is on PATH (or KUBECONFORM points at
-# it); set REQUIRE_KUBECONFORM=1 to fail without it, as CI does.
+# it); set REQUIRE_KUBECONFORM=1 to fail without it, as CI does. Likewise go for
+# step 4, with REQUIRE_GO=1.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -36,6 +39,17 @@ if ! command -v "${KUBECONFORM}" >/dev/null 2>&1; then
   echo "kubeconform not found: rendering only, schemas are not checked"
 fi
 
+have_go=1
+if ! command -v go >/dev/null 2>&1; then
+  have_go=0
+  [ "${REQUIRE_GO:-0}" = 1 ] && fail "go not found"
+  echo "go not found: the rendered registry.yaml is not loaded by the server"
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp}"' EXIT
+mkdir "${tmp}/rendered"
+
 shopt -s nullglob
 values_files=("${CHART}"/ci/*-values.yaml)
 [ "${#values_files[@]}" -gt 0 ] || fail "no values files in ${CHART}/ci"
@@ -44,6 +58,7 @@ for values in "${values_files[@]}"; do
   echo "── ${values}"
   helm lint "${CHART}" --strict -f "${values}"
   rendered=$(helm template mockly "${CHART}" --namespace mockly-prod -f "${values}")
+  printf '%s\n' "${rendered}" >"${tmp}/rendered/$(basename "${values}")"
   if [ "${have_kubeconform}" = 1 ]; then
     "${KUBECONFORM}" -strict -summary \
       -kubernetes-version "${KUBE_VERSION}" \
@@ -55,6 +70,12 @@ for values in "${values_files[@]}"; do
   forbidden=$(grep -E '^kind: (Namespace|NetworkPolicy|CiliumNetworkPolicy|ResourceQuota|LimitRange|Certificate|Issuer|ClusterIssuer|ClusterRole|ClusterRoleBinding|CustomResourceDefinition|PodMonitor|ServiceMonitor)$' <<<"${rendered}" || true)
   [ -z "${forbidden}" ] || fail "${values}: the chart must not render: ${forbidden//$'\n'/, }"
 done
+
+if [ "${have_go}" = 1 ]; then
+  echo "── the rendered registry.yaml, loaded by the server"
+  MOCKLY_HELM_RENDERED_DIR="${tmp}/rendered" go test -count=1 -v -run '^TestHelmRenderedConfig$' ./internal/registry \
+    || fail "a rendered registry.yaml does not load or start the server (see above)"
+fi
 
 echo "── guards"
 # Each of these must be refused; "$1" says why, the rest are helm arguments.
@@ -128,8 +149,6 @@ echo "tokens file: OK"
 echo "── chart contract"
 name=$(sed -nE 's/^name:[[:space:]]*//p' "${CHART}/Chart.yaml" | tr -d "\"' ")
 [ "${name}" = "${CHART_NAME}" ] || fail "${CHART}/Chart.yaml name is '${name}', expected '${CHART_NAME}'"
-tmp=$(mktemp -d)
-trap 'rm -rf "${tmp}"' EXIT
 helm package "${CHART}" --version 0.0.0-contract --app-version 9.9.9-contract -d "${tmp}" >/dev/null
 images=$(helm template contract "${tmp}"/*.tgz | sed -nE 's/^[[:space:]-]*image:[[:space:]]*//p' | tr -d "\"' " | sort -u)
 echo "${images}"

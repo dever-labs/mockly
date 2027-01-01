@@ -1,0 +1,155 @@
+name: Install scripts
+
+# Runs install.sh (Linux, macOS) and install.ps1 (Windows, in PowerShell 7 and
+# Windows PowerShell 5.1) as users do, into a temporary directory:
+#
+#   - against a published release on GitHub, then runs the installed mockly
+#   - against a local server (MOCKLY_DOWNLOAD_BASE_URL) with a good
+#     checksums.txt, one with a tampered checksum and one without an entry for
+#     the binary: only the first may install anything
+#
+# Not a required check: it runs on pull requests that change the scripts or
+# this workflow, on main, and weekly (GitHub or the release assets can change
+# under the scripts without a commit here).
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "install.sh"
+      - "install.ps1"
+      - ".github/workflows/install-scripts.yml"
+  push:
+    branches: [main]
+    paths:
+      - "install.sh"
+      - "install.ps1"
+      - ".github/workflows/install-scripts.yml"
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # A published release that has every asset the scripts download.
+  MOCKLY_TEST_VERSION: v0.18.0
+
+jobs:
+  install:
+    name: Install (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Test the install script
+        env:
+          # Serves a directory on a free port on 127.0.0.1, and writes the port
+          # to a file once it is listening.
+          SERVE_PY: |
+            import functools, http.server, os, sys
+            root, port_file = sys.argv[1], sys.argv[2]
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            with open(port_file + ".tmp", "w") as f:
+                f.write(str(srv.server_address[1]))
+            os.replace(port_file + ".tmp", port_file)
+            srv.serve_forever()
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*" >&2; exit 1; }
+          work=$(mktemp -d)
+          case "$(uname -m)" in
+            arm64|aarch64) arch=arm64 ;;
+            *) arch=amd64 ;;
+          esac
+          case "${RUNNER_OS}" in
+            Linux) asset="mockly-linux-${arch}"; exe=mockly ;;
+            macOS) asset="mockly-darwin-${arch}"; exe=mockly ;;
+            Windows) asset=mockly-windows-amd64.exe; exe=mockly.exe ;;
+          esac
+
+          # install <how> <version> <install-dir> [<base-url>]: runs the
+          # script for this OS as a user would. <how> is "file", or on
+          # Windows "file51" (Windows PowerShell 5.1) or "iex" (the documented
+          # `irm ... | iex`, from the checkout).
+          install() {
+            local how="$1" version="$2" dir="$3" base="${4:-}"
+            if [ "${RUNNER_OS}" != Windows ]; then
+              mkdir -p "${dir}"
+              MOCKLY_VERSION="${version}" INSTALL_DIR="${dir}" MOCKLY_DOWNLOAD_BASE_URL="${base}" bash ./install.sh
+              return
+            fi
+            local wdir
+            wdir=$(cygpath -w "${dir}")
+            case "${how}" in
+              file) MOCKLY_DOWNLOAD_BASE_URL="${base}" pwsh -NoProfile -NonInteractive -File ./install.ps1 -Version "${version}" -InstallDir "${wdir}" ;;
+              file51) MOCKLY_DOWNLOAD_BASE_URL="${base}" powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./install.ps1 -Version "${version}" -InstallDir "${wdir}" ;;
+              iex) MOCKLY_VERSION="${version}" INSTALL_DIR="${wdir}" MOCKLY_DOWNLOAD_BASE_URL="${base}" \
+                     pwsh -NoProfile -NonInteractive -Command 'Get-Content -Raw ./install.ps1 | Invoke-Expression' ;;
+            esac
+          }
+          sha256() { python -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+
+          echo "── ${MOCKLY_TEST_VERSION} from GitHub"
+          curl -sSfL "https://github.com/dever-labs/mockly/releases/download/${MOCKLY_TEST_VERSION}/checksums.txt" -o "${work}/checksums.txt"
+          want=$(grep " ${asset}\$" "${work}/checksums.txt" | awk '{print $1}')
+          [ -n "${want}" ] || fail "no checksum for ${asset} in ${MOCKLY_TEST_VERSION}"
+          hows=(file)
+          [ "${RUNNER_OS}" != Windows ] || hows=(file file51 iex)
+          for how in "${hows[@]}"; do
+            dir="${work}/github-${how}"
+            install "${how}" "${MOCKLY_TEST_VERSION}" "${dir}"
+            [ -f "${dir}/${exe}" ] || fail "${how}: nothing installed at ${dir}/${exe}"
+            [ "$(sha256 "${dir}/${exe}")" = "${want}" ] || fail "${how}: the installed binary is not ${MOCKLY_TEST_VERSION}'s ${asset}"
+            # This release predates `mockly --version`; --help runs the binary.
+            help=$("${dir}/${exe}" --help) || fail "${how}: the installed mockly does not run"
+            grep -q "mockly \[command\]" <<<"${help}" || fail "${how}: unexpected mockly --help output: ${help}"
+          done
+
+          echo "── a local mirror (MOCKLY_DOWNLOAD_BASE_URL)"
+          srv="${work}/srv"
+          mkdir -p "${srv}/vgood" "${srv}/vtampered" "${srv}/vmissing"
+          for v in vgood vtampered vmissing; do cp "${work}/github-file/${exe}" "${srv}/${v}/${asset}"; done
+          good=$(sha256 "${srv}/vgood/${asset}")
+          printf '%s  %s\n' "${good}" "${asset}" >"${srv}/vgood/checksums.txt"
+          printf '%s  %s\n' "$(printf '0%.0s' {1..64})" "${asset}" >"${srv}/vtampered/checksums.txt"
+          printf '%s  %s\n' "${good}" "${asset}.other" >"${srv}/vmissing/checksums.txt"
+          python -c "${SERVE_PY}" "${srv}" "${work}/port" &
+          server=$!
+          trap 'kill "${server}" 2>/dev/null || true' EXIT
+          for _ in $(seq 100); do [ -s "${work}/port" ] && break; sleep 0.2; done
+          [ -s "${work}/port" ] || fail "the local server did not start"
+          base="http://127.0.0.1:$(cat "${work}/port")"
+
+          install file vgood "${work}/good" "${base}/"
+          [ "$(sha256 "${work}/good/${exe}")" = "${good}" ] || fail "the mirror's binary was not installed"
+
+          for v in vtampered vmissing; do
+            if install file "${v}" "${work}/${v}" "${base}" >"${work}/${v}.log" 2>&1; then
+              cat "${work}/${v}.log"
+              fail "${v}: the install succeeded although the checksum does not match"
+            fi
+            cat "${work}/${v}.log"
+            [ ! -e "${work}/${v}/${exe}" ] || fail "${v}: a binary was installed although the checksum does not match"
+          done
+          grep -qi "checksum mismatch" "${work}/vtampered.log" || fail "vtampered: failed for another reason than the checksum"
+          grep -qi "failed to find a checksum" "${work}/vmissing.log" || fail "vmissing: failed for another reason than the missing checksum"
+          echo "Install scripts OK."

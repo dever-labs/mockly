@@ -97,6 +97,20 @@ def test_is_port_conflict_empty():
     assert _is_port_conflict("") is False
 
 
+def test_is_port_conflict_real_mockly_message():
+    msg = "Error: http mock server listen :9000 (listener default): listen tcp :9000: bind: address already in use"
+    assert _is_port_conflict(msg) is True
+
+
+def test_is_port_conflict_windows():
+    msg = "listen tcp :9000: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted."
+    assert _is_port_conflict(msg) is True
+
+
+def test_is_port_conflict_other_bind_error():
+    assert _is_port_conflict("listen tcp :80: bind: permission denied") is False
+
+
 # ---------------------------------------------------------------------------
 # _yaml_str
 # ---------------------------------------------------------------------------

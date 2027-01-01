@@ -147,8 +147,14 @@ def _yaml_str(value: str) -> str:
 
 
 def _is_port_conflict(error_msg: str) -> bool:
+    """Whether a failed start lost a port: mockly prints Go's "bind: address
+    already in use" on Unix and WSAEADDRINUSE's text ("Only one usage of each
+    socket address ... is normally permitted") on Windows."""
     msg = error_msg.lower()
-    return any(token in msg for token in ("address already in use", "eaddrinuse", "bind:"))
+    return any(
+        token in msg
+        for token in ("address already in use", "eaddrinuse", "only one usage of each socket address")
+    )
 
 
 class MocklyServer:
@@ -278,7 +284,7 @@ class MocklyServer:
         startup_timeout_ms: int = DEFAULT_STARTUP_TIMEOUT_MS,
     ) -> "MocklyServer":
         _check_pack_options(offline, deny_yanked, lock_file, update_lock, startup_timeout_ms, packs)
-        last_error: Exception | None = None
+        last_error = ""
         env = {**os.environ, **tokens} if tokens else None
         for _ in range(attempts):
             http_port = _get_free_port()
@@ -309,13 +315,12 @@ class MocklyServer:
                     env=env,
                 )
             except Exception as exc:
-                last_error = exc
                 shutil.rmtree(directory, ignore_errors=True)
-                continue
+                raise RuntimeError(f"failed to launch mockly at {binary}: {exc}") from exc
             server = cls(process, http_port, api_port, config_path)
             try:
                 server._wait_ready(startup_timeout_ms)
-            except TimeoutError as exc:
+            except TimeoutError:
                 process.poll()
                 if process.returncode is None:
                     # Still starting: a slow start, not a port conflict, so
@@ -327,7 +332,7 @@ class MocklyServer:
                     stderr_text = process.stderr.read().decode(errors="replace")
                 server.stop()
                 if _is_port_conflict(stderr_text):
-                    last_error = exc
+                    last_error = stderr_text.strip()
                     continue
                 raise RuntimeError(
                     f"mockly exited before it was ready (exit code {process.returncode}):\n"
@@ -344,7 +349,7 @@ class MocklyServer:
                     raise
             return server
 
-        raise RuntimeError(f"Failed to start mockly after {attempts} attempts") from last_error
+        raise RuntimeError(f"Failed to start mockly after {attempts} attempts (port conflict):\n{last_error}")
 
     def stop(self) -> None:
         """Kill the Mockly process and clean up its config directory."""
@@ -360,7 +365,8 @@ class MocklyServer:
 
     def list_mocks(self) -> list[Mock]:
         data = json.loads(self._request("GET", "/api/mocks/http", expected=(200,)))
-        return [_parse_mock(item) for item in data]
+        # mockly answers null, not [], when it has no HTTP mocks.
+        return [_parse_mock(item) for item in data or []]
 
     def update_mock(self, mock_id: str, mock: Mock) -> Mock:
         path = f"/api/mocks/http/{urllib.parse.quote(mock_id, safe='')}"

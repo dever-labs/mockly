@@ -1,6 +1,8 @@
 package mocklydriver
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,8 +99,9 @@ func Install(opts InstallOptions) (string, error) {
 		return "", err
 	}
 
-	// 6. Build download URL.
+	// 6. Build download URLs.
 	downloadURL := fmt.Sprintf("%s/%s/%s", baseURL, version, asset)
+	checksumsURL := fmt.Sprintf("%s/%s/%s", baseURL, version, checksumsAsset)
 
 	// 7. Create destination directory.
 	if err := os.MkdirAll(binDir, 0755); err != nil {
@@ -111,46 +114,110 @@ func Install(opts InstallOptions) (string, error) {
 	}
 	dest := filepath.Join(binDir, destName)
 
-	// 8. Download binary (Go's http.Client follows redirects automatically).
-	resp, err := http.Get(downloadURL) //nolint:gosec // URL is constructed from trusted inputs
+	// 8. Read the release's checksum for the asset.
+	want, err := fetchChecksum(checksumsURL, asset)
 	if err != nil {
-		return "", fmt.Errorf("downloading mockly from %s: %w", downloadURL, err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("downloading mockly: server returned HTTP %d for %s", resp.StatusCode, downloadURL)
+		return "", err
 	}
 
-	// 9. Write to disk.
-	f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	// 9. Download to a temporary file beside dest, hashing as it goes, so a
+	// failed or corrupt download never leaves a binary at dest.
+	tmp, err := os.CreateTemp(binDir, ".mockly-download-*")
 	if err != nil {
-		return "", fmt.Errorf("creating binary file %q: %w", dest, err)
+		return "", fmt.Errorf("creating temporary file in %q: %w", binDir, err)
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		_ = f.Close()
-		_ = os.Remove(dest)
-		return "", fmt.Errorf("writing binary to %q: %w", dest, err)
+	defer os.Remove(tmp.Name()) //nolint:errcheck // a no-op once renamed
+	got, err := download(downloadURL, tmp)
+	if cerr := tmp.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("closing %q: %w", tmp.Name(), cerr)
 	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("closing binary file %q: %w", dest, err)
+	if err != nil {
+		return "", err
+	}
+	if got != want {
+		return "", fmt.Errorf("checksum mismatch for %s: %s lists sha256 %s, the download has %s", downloadURL, checksumsAsset, want, got)
 	}
 
-	// 10. Set executable bit on non-Windows.
+	// 10. Set executable bit on non-Windows, then move into place.
 	if runtime.GOOS != "windows" {
-		if err := os.Chmod(dest, 0755); err != nil {
-			return "", fmt.Errorf("setting executable bit on %q: %w", dest, err)
+		if err := os.Chmod(tmp.Name(), 0755); err != nil {
+			return "", fmt.Errorf("setting executable bit on %q: %w", tmp.Name(), err)
 		}
+	}
+	if err := os.Rename(tmp.Name(), dest); err != nil {
+		return "", fmt.Errorf("moving binary to %q: %w", dest, err)
 	}
 
 	return dest, nil
 }
 
+// checksumsAsset is the release asset listing every other asset's sha256
+// (goreleaser's checksum.name_template in .goreleaser.yaml).
+const checksumsAsset = "checksums.txt"
+
+// fetchChecksum downloads the checksums file at url and returns the sha256
+// it lists for asset. A mirror set with MOCKLY_DOWNLOAD_BASE_URL must serve
+// it beside the binaries.
+func fetchChecksum(url, asset string) (string, error) {
+	resp, err := http.Get(url) //nolint:gosec,noctx // URL is constructed from trusted inputs
+	if err != nil {
+		return "", fmt.Errorf("downloading %s: %w", url, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("downloading %s to verify the mockly binary: server returned HTTP %d", url, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("downloading %s: %w", url, err)
+	}
+	if sum, ok := parseChecksum(string(data), asset); ok {
+		return sum, nil
+	}
+	return "", fmt.Errorf("%s has no sha256 for %s", url, asset)
+}
+
+// parseChecksum finds asset's sha256 in a sha256sum-style listing
+// ("<hex>  <name>" per line; a "*" before the name marks binary mode).
+func parseChecksum(listing, asset string) (string, bool) {
+	for _, line := range strings.Split(listing, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || strings.TrimPrefix(fields[1], "*") != asset {
+			continue
+		}
+		if sum, err := hex.DecodeString(fields[0]); err == nil && len(sum) == sha256.Size {
+			return hex.EncodeToString(sum), true
+		}
+	}
+	return "", false
+}
+
+// download writes the body at url to w and returns its sha256 in hex.
+func download(url string, w io.Writer) (string, error) {
+	resp, err := http.Get(url) //nolint:gosec,noctx // URL is constructed from trusted inputs
+	if err != nil {
+		return "", fmt.Errorf("downloading mockly from %s: %w", url, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("downloading mockly: server returned HTTP %d for %s", resp.StatusCode, url)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(w, h), resp.Body); err != nil {
+		return "", fmt.Errorf("downloading mockly from %s: %w", url, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // getAssetName returns the platform-specific binary filename.
 func getAssetName() (string, error) {
-	goos := runtime.GOOS
-	goarch := runtime.GOARCH
+	return assetName(runtime.GOOS, runtime.GOARCH)
+}
 
+// assetName is the release asset holding the binary for goos/goarch
+// (goreleaser's archive name_template "mockly-{{ .Os }}-{{ .Arch }}", with
+// ".exe" on Windows).
+func assetName(goos, goarch string) (string, error) {
 	switch goos {
 	case "linux":
 		switch goarch {

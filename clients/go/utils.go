@@ -31,7 +31,10 @@ func sleep(d time.Duration) {
 	time.Sleep(d)
 }
 
-var portConflictRe = regexp.MustCompile(`(?i)address already in use|EADDRINUSE`)
+// portConflictRe matches a listener that lost its port: mockly prints Go's
+// "bind: address already in use" on Unix and WSAEADDRINUSE's text ("Only one
+// usage of each socket address ... is normally permitted") on Windows.
+var portConflictRe = regexp.MustCompile(`(?i)address already in use|EADDRINUSE|only one usage of each socket address`)
 
 func isPortConflict(msg string) bool {
 	return portConflictRe.MatchString(msg)

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,8 @@ func TestIsPortConflictAdditional(t *testing.T) {
 		{"EADDRINUSE :::8080", true},
 		{"address already in use", true},
 		{"listen tcp4 0.0.0.0:80: bind: permission denied", false},
+		// What mockly prints on Windows.
+		{"listen tcp :8080: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.", true},
 		{"network unreachable", false},
 	}
 	for _, c := range cases {
@@ -121,6 +124,86 @@ func TestIsPortConflictAdditional(t *testing.T) {
 		if got != c.expected {
 			t.Errorf("isPortConflict(%q) = %v, want %v", c.msg, got, c.expected)
 		}
+	}
+}
+
+// startConflicting starts the driver against the fake mockly with its first
+// conflicts starts failing on a taken port, and returns the API port of
+// every start attempt.
+func startConflicting(t *testing.T, conflicts int) (*Server, []string, error) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	attempts := filepath.Join(dir, "attempts")
+	t.Setenv("MOCKLY_BINARY_PATH", exe)
+	t.Setenv("MOCKLY_DRIVER_FAKE", "1")
+	t.Setenv("MOCKLY_DRIVER_FAKE_RECORD", filepath.Join(dir, "record.json"))
+	t.Setenv("MOCKLY_DRIVER_FAKE_WRITE_LOCK", "")
+	t.Setenv("MOCKLY_DRIVER_FAKE_ATTEMPTS", attempts)
+	t.Setenv("MOCKLY_DRIVER_FAKE_PORT_CONFLICTS", strconv.Itoa(conflicts))
+	s, err := Create(Options{})
+	if s != nil {
+		t.Cleanup(func() { _ = s.Stop() })
+	}
+	data, _ := os.ReadFile(attempts)
+	return s, strings.Fields(string(data)), err
+}
+
+func TestCreateRetriesOnAPortConflict(t *testing.T) {
+	s, ports, err := startConflicting(t, 2)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(ports) != 3 {
+		t.Fatalf("started %d times (%v), want 3: two conflicts, then success", len(ports), ports)
+	}
+	if ports[0] == ports[1] || ports[1] == ports[2] {
+		t.Errorf("a retry reused the conflicting port: %v", ports)
+	}
+	if want := strconv.Itoa(s.APIPort); ports[2] != want {
+		t.Errorf("server API port %s, want the last attempt's %s", want, ports[2])
+	}
+	resp, err := http.Get(s.APIBase + "/api/protocols") //nolint:noctx
+	if err != nil {
+		t.Fatalf("the started server does not answer: %v", err)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestCreateGivesUpAfterMaxAttempts(t *testing.T) {
+	s, ports, err := startConflicting(t, 100)
+	if err == nil {
+		t.Fatalf("Create succeeded (%+v), want a port-conflict error", s)
+	}
+	if len(ports) != 3 {
+		t.Errorf("started %d times (%v), want 3", len(ports), ports)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "after 3 attempts") || !strings.Contains(msg, "address already in use") {
+		t.Errorf("error = %q, want it to name the attempts and mockly's message", msg)
+	}
+}
+
+func TestCreateDoesNotRetryOtherFailures(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	attempts := filepath.Join(dir, "attempts")
+	t.Setenv("MOCKLY_BINARY_PATH", exe)
+	t.Setenv("MOCKLY_DRIVER_FAKE", "1")
+	t.Setenv("MOCKLY_DRIVER_FAKE_RECORD", filepath.Join(dir, "record.json"))
+	t.Setenv("MOCKLY_DRIVER_FAKE_ATTEMPTS", attempts)
+	t.Setenv("MOCKLY_DRIVER_FAKE_PORT_CONFLICTS", "")
+	t.Setenv("MOCKLY_DRIVER_FAKE_HANG", "1") // never ready
+	if _, err := Create(Options{StartupTimeout: 200 * time.Millisecond}); err == nil {
+		t.Fatal("Create succeeded against a fake that never gets ready")
+	}
+	if data, _ := os.ReadFile(attempts); len(strings.Fields(string(data))) != 1 {
+		t.Errorf("a non-port-conflict failure was retried: attempts %q", data)
 	}
 }
 

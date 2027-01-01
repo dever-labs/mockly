@@ -41,6 +41,7 @@ func Create(opts Options) (*Server, error) {
 	}
 
 	const maxAttempts = 3
+	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		httpPort, err := getFreePort()
 		if err != nil {
@@ -59,15 +60,16 @@ func Create(opts Options) (*Server, error) {
 			stderr:   &bytes.Buffer{},
 		}
 
-		if err := s.start(binPath, opts); err != nil {
-			if isPortConflict(err.Error()) && attempt < maxAttempts-1 {
-				continue
-			}
+		err = s.start(binPath, opts)
+		if err == nil {
+			return s, nil
+		}
+		if !isPortConflict(err.Error()) {
 			return nil, err
 		}
-		return s, nil
+		lastErr = err
 	}
-	return nil, fmt.Errorf("failed to start mockly after %d attempts (port conflict)", maxAttempts)
+	return nil, fmt.Errorf("failed to start mockly after %d attempts: %w", maxAttempts, lastErr)
 }
 
 // Ensure runs Install() and then Create().

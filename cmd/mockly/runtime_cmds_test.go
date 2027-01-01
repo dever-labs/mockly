@@ -93,7 +93,7 @@ func TestRuntimeCommandsSendTheRightRequests(t *testing.T) {
 
 	for _, tc := range []struct {
 		args               []string
-		method, path, body string // body: a substring the request body must contain
+		method, path, body string // body: a substring the request body must contain; "" means it must be empty
 		stdout             string // a substring stdout must contain
 	}{
 		{[]string{"list"}, "GET", "/api/mocks/http", "", `{"answer":true}`},
@@ -126,8 +126,15 @@ func TestRuntimeCommandsSendTheRightRequests(t *testing.T) {
 			if len(reqs) != 1 {
 				t.Fatalf("requests = %+v, want exactly one", reqs)
 			}
-			if got := reqs[0]; got.method != tc.method || got.path != tc.path || !strings.Contains(got.body, tc.body) {
-				t.Fatalf("request = %s %s %q, want %s %s with a body containing %q", got.method, got.path, got.body, tc.method, tc.path, tc.body)
+			got := reqs[0]
+			if got.method != tc.method || got.path != tc.path {
+				t.Fatalf("request = %s %s, want %s %s", got.method, got.path, tc.method, tc.path)
+			}
+			if tc.body == "" && got.body != "" {
+				t.Fatalf("request body = %q, want none", got.body)
+			}
+			if !strings.Contains(got.body, tc.body) {
+				t.Fatalf("request body = %q, want it to contain %q", got.body, tc.body)
 			}
 			if !strings.Contains(stdout, tc.stdout) {
 				t.Fatalf("stdout = %q, want it to contain %q", stdout, tc.stdout)
@@ -231,5 +238,110 @@ func TestRuntimeCommandsUseTLSWhenTheAPIDoes(t *testing.T) {
 	// Plain http against the TLS API is what the commands used to do.
 	if code, _, _ := runCLI(t, "status", "-c", plainAPIConfig(t, port)); code != 1 {
 		t.Fatalf("plain http against a TLS API: exit %d, want 1", code)
+	}
+}
+
+// scenario activate and deactivate fail on a 404 and a 500 too, naming the
+// scenario and carrying the API's message.
+func TestScenarioActivationFailsOnAnAPIError(t *testing.T) {
+	api := &fakeAPI{}
+	cfgPath := plainAPIConfig(t, serveFakeAPI(t, api, nil))
+	for _, status := range []int{404, 500} {
+		for _, verb := range []string{"activate", "deactivate"} {
+			api.reset(status, `{"error":"boom"}`)
+			code, stdout, stderr := runCLI(t, "scenario", verb, "slow", "-c", cfgPath)
+			if code != 1 || !strings.Contains(stderr, `Error: scenario "slow"`) || !strings.Contains(stderr, "boom") || strings.Contains(stdout, "activated") {
+				t.Errorf("scenario %s on a %d: exit %d, stdout %q, stderr %q", verb, status, code, stdout, stderr)
+			}
+		}
+	}
+}
+
+// apply sends every mock even after one fails, reports each failure, and
+// exits 1 — it used to warn and exit 0.
+func TestApplyFailsWhenAMockIsRejected(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	port := serveFakeAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sent = append(sent, string(data))
+		mu.Unlock()
+		if strings.Contains(string(data), `"id":"bad`) {
+			http.Error(w, "rejected", http.StatusBadRequest)
+		}
+	}), nil)
+	applyCfg := filepath.Join(t.TempDir(), "apply.yaml")
+	writeTestFile(t, applyCfg, fmt.Sprintf(`mockly:
+  api: {port: %d}
+protocols:
+  http:
+    enabled: true
+    mocks:
+      - {id: bad1, request: {method: GET, path: /a}, response: {status: 200}}
+      - {id: good, request: {method: GET, path: /b}, response: {status: 200}}
+      - {id: bad2, request: {method: GET, path: /c}, response: {status: 200}}
+`, port))
+	code, stdout, stderr := runCLI(t, "apply", "-f", applyCfg)
+	if code != 1 || strings.Contains(stdout, "Config applied.") {
+		t.Fatalf("exit %d, stdout %q, want exit 1 and no success message", code, stdout)
+	}
+	for _, want := range []string{`error: mock "bad1": API error 400: rejected`, `error: mock "bad2": API error 400: rejected`, "Error: 2 of 3 mock(s) could not be applied"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	}
+	if len(sent) != 3 {
+		t.Errorf("sent %d mocks, want all 3", len(sent))
+	}
+}
+
+// An answer larger than the limit is an error, not a truncated print.
+func TestRuntimeCommandsRejectAnOversizedAnswer(t *testing.T) {
+	old := maxAPIResponse
+	maxAPIResponse = 1 << 20
+	t.Cleanup(func() { maxAPIResponse = old })
+	api := &fakeAPI{}
+	cfgPath := plainAPIConfig(t, serveFakeAPI(t, api, nil))
+
+	api.reset(200, strings.Repeat("x", 1<<20))
+	if code, stdout, stderr := runCLI(t, "list", "-c", cfgPath); code != 0 || len(stdout) != 1<<20+1 {
+		t.Fatalf("an answer of exactly the limit: exit %d, %d bytes printed, stderr %q", code, len(stdout), stderr)
+	}
+	api.reset(200, strings.Repeat("x", 1<<20+1))
+	code, stdout, stderr := runCLI(t, "list", "-c", cfgPath)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "larger than 1 MiB") {
+		t.Fatalf("an answer over the limit: exit %d, %d bytes printed, stderr %q", code, len(stdout), stderr)
+	}
+}
+
+// How the API's certificate is trusted when cert_file is not the certificate
+// the API serves: a file that is not PEM is an error of its own, and a
+// cert_file not written yet leaves only the system roots, which a
+// self-signed certificate fails (with a pointer at --insecure).
+func TestRuntimeCommandsCertFileEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	api := &fakeAPI{}
+	api.reset(200, `{}`)
+	port := serveFakeAPI(t, api, &config.TLSConfig{Enabled: true, CertFile: filepath.Join(dir, "served.crt"), KeyFile: filepath.Join(dir, "served.key")})
+	withCertFile := func(certFile string) string {
+		path := filepath.Join(t.TempDir(), "mockly.yaml")
+		writeTestFile(t, path, fmt.Sprintf("mockly:\n  api:\n    port: %d\n    tls:\n      enabled: true\n      cert_file: %s\n      key_file: %s\n", port, certFile, filepath.Join(dir, "unused.key")))
+		return path
+	}
+
+	notPEM := filepath.Join(dir, "not-pem.crt")
+	writeTestFile(t, notPEM, "this is not a certificate\n")
+	code, _, stderr := runCLI(t, "status", "-c", withCertFile(notPEM))
+	if code != 1 || !strings.Contains(stderr, "holds no PEM certificate") {
+		t.Fatalf("a cert_file that isn't PEM: exit %d, stderr %q", code, stderr)
+	}
+
+	code, _, stderr = runCLI(t, "status", "-c", withCertFile(filepath.Join(dir, "not-written-yet.crt")))
+	if code != 1 || !strings.Contains(stderr, "could not verify the Mockly API's TLS certificate") || !strings.Contains(stderr, "--insecure") || strings.Contains(stderr, "reading") {
+		t.Fatalf("a cert_file not written yet: exit %d, stderr %q, want a verification failure against the system roots", code, stderr)
+	}
+	if n := len(api.recorded()); n != 0 {
+		t.Fatalf("the API answered %d request(s) it should never have been sent", n)
 	}
 }

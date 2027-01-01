@@ -52,16 +52,15 @@ Path templates carry over as-is: an operation on `/pets/{petId}` becomes a
 mock with `path: /pets/{petId}`, which Mockly already matches and captures
 into `{{.request.params.petId}}` for response templates.
 
-For a JSON content type the value is JSON-encoded (an example written as a
-string that already holds a JSON object or array is used as-is). For any
-other content type — XML, plain text, CSV, binary — a string example is the
-body verbatim.
+A string example of a non-JSON content type (XML, plain text, CSV, binary)
+is the body verbatim, and so is a JSON content type's example written as a
+string that already holds a JSON object or array. Other values are
+JSON-encoded, including a structured example of an XML or text type.
 
 Operations with no response defined in the spec are skipped with a warning
-printed to stderr. An operation whose body can't be derived faithfully (a
-binary content type without a string example, or an XML/text type whose
-schema is an object) still gets a mock, with an empty body and a warning.
-Generation succeeds for the rest either way.
+printed to stderr. An operation with a binary content type and no string
+example still gets a mock, with an empty body and a warning. Generation
+succeeds for the rest either way.
 
 **AsyncAPI** → channels/operations become Kafka, MQTT, AMQP, NATS and
 WebSocket mocks, depending on which protocol(s) the spec's `servers` use.

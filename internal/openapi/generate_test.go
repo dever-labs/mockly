@@ -173,19 +173,17 @@ func TestGenerate_Examples(t *testing.T) {
 		}
 	}
 
-	// No faithful body: empty, with a warning naming the operation.
-	for _, id := range []string{"xmlobjectschema", "binaryschema"} {
-		if got := body(id); got != "" {
-			t.Errorf("%s body = %q, want empty", id, got)
-		}
+	// A structured value for an XML type keeps being JSON-encoded, as
+	// before: closer to the intended payload than no body.
+	if v := jsonBody("xmlobjectschema"); v["id"] != float64(0) {
+		t.Errorf("xmlobjectschema body = %v, want the schema's value JSON-encoded", v)
 	}
-	warnings := strings.Join(res.Warnings, "\n")
-	for _, want := range []string{"GET /xml-object-schema:", "GET /binary-schema:"} {
-		if !strings.Contains(warnings, want) {
-			t.Errorf("warnings = %q, want one for %s", warnings, want)
-		}
+
+	// A binary type without a string example: empty, with a warning.
+	if got := body("binaryschema"); got != "" {
+		t.Errorf("binaryschema body = %q, want empty", got)
 	}
-	if len(res.Warnings) != 2 {
-		t.Errorf("warnings = %q, want exactly the two above", res.Warnings)
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "GET /binary-schema:") {
+		t.Errorf("warnings = %q, want exactly one, for GET /binary-schema", res.Warnings)
 	}
 }

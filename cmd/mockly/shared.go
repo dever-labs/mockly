@@ -51,8 +51,8 @@ func loadResolvedConfig(path string) (*config.Config, error) {
 
 // maxAPIResponse caps how much of a management API answer the runtime
 // commands read (a mock list or request log can be large, but not this
-// large).
-const maxAPIResponse = 64 << 20
+// large). A variable so a test can lower it.
+var maxAPIResponse = 64 << 20
 
 // apiInsecure is --insecure on the runtime commands: skip verifying the
 // certificate of a management API served over TLS.
@@ -163,7 +163,7 @@ func (a *mgmtAPI) call(method, path string, body any) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close() //nolint:errcheck
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponse+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxAPIResponse)+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading the Mockly API's answer: %w", err)
 	}

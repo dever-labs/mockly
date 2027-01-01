@@ -401,6 +401,6 @@ mockly start --config my-keycloak.yaml
 
 ## Contributing Presets
 
-New presets go in `configs/presets/` as YAML files and must also be:
-1. Copied to `internal/presets/` (for `go:embed`)
-2. Registered in `internal/presets/presets.go` `All` slice
+New presets go in `internal/presets/` as YAML files (embedded with `go:embed`) and must also be:
+1. Registered in `internal/presets/presets.go` `All` slice
+2. Copied, unchanged, to `configs/presets/` (a test fails when the two copies differ)

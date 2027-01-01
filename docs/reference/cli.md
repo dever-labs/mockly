@@ -82,7 +82,8 @@ is set. A config that does not load is an error.
 Any answer from the API other than `2xx` is an error: the command prints
 `Error: API error <status>: <message>` and exits 1 (`mockly delete` of a mock
 that does not exist, for one). `scenario activate` and `deactivate` name the
-scenario in their error instead.
+scenario in their error instead. `apply` sends every mock even after one
+fails, prints an `error:` line for each failure, and then exits 1.
 
 **API over TLS.** The API's certificate is verified against the system's
 trusted roots plus the certificate in `mockly.api.tls.cert_file`, when that

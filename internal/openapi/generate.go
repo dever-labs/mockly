@@ -262,42 +262,40 @@ func isTextualContentType(ct string) bool {
 }
 
 // exampleBody returns the response body for media type mt served as ct.
-// For a JSON type it is the example (or the value synthesised from the
-// schema) JSON-encoded; an example written as a string that already holds a
-// JSON object or array is used as-is rather than encoded a second time. For
-// any other type a string example is the body verbatim (an XML or
-// plain-text document, a CSV, ...). What has no faithful body — a binary
-// type without a string example, or a structured value for a non-JSON
-// type — gets an empty body and an error saying so, which the caller turns
-// into a warning.
+//
+//   - A string example of a non-JSON type is the body verbatim: an XML or
+//     plain-text document, a CSV, or the content of a binary type.
+//   - A JSON type's example written as a string that already holds a JSON
+//     object or array is used as-is rather than encoded a second time.
+//   - A binary type without a string example gets an empty body and an
+//     error saying so, which the caller turns into a warning.
+//   - Anything else is JSON-encoded. That includes a structured example (or
+//     schema value) of an XML or text type, which has no faithful encoding
+//     there: a JSON rendering is still closer to the intended payload than
+//     no body at all, and it is what earlier versions served.
 func exampleBody(ct string, mt *openapi3.MediaType) (string, error) {
 	value, explicit := exampleValue(mt)
 	str, isString := value.(string)
+	isJSON := isJSONContentType(ct)
 	switch {
-	case isJSONContentType(ct):
-		if value == nil {
-			return "", nil
-		}
-		if explicit && isString && isJSONDocument(str) {
-			return str, nil
-		}
-		encoded, err := json.MarshalIndent(value, "", "  ")
-		if err != nil {
-			return "", fmt.Errorf("encoding example body: %w", err)
-		}
-		return string(encoded), nil
-	case explicit && isString:
+	case !isJSON && explicit && isString:
 		return str, nil
 	case !isTextualContentType(ct):
 		// A schema's placeholder string is no stand-in for a binary body.
 		return "", fmt.Errorf("response content-type %q isn't textual and has no string example, body left empty", ct)
-	case isString:
+	case isJSON && explicit && isString && isJSONDocument(str):
+		return str, nil
+	case !isJSON && isString:
+		// The schema's value for a text type, e.g. type: string.
 		return str, nil
 	case value == nil:
 		return "", nil
-	default:
-		return "", fmt.Errorf("response content-type %q has no string example to serve as its body, body left empty", ct)
 	}
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("encoding example body: %w", err)
+	}
+	return string(encoded), nil
 }
 
 // isJSONContentType reports whether ct is JSON (application/json, or a

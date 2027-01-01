@@ -168,3 +168,16 @@ func TestDeprecatedUIPortWarns(t *testing.T) {
 		t.Fatalf("config validate without ui.port: exit %d, stderr %q", code, stderr)
 	}
 }
+
+// A freshly scaffolded pack validates without a single warning — the stub
+// entrypoint used to set the deprecated mockly.ui.port.
+func TestNewPackValidatesWithoutWarnings(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "pack")
+	if code, _, stderr := runCLI(t, "new", dir); code != 0 {
+		t.Fatalf("mockly new: exit %d, stderr %q", code, stderr)
+	}
+	code, stdout, stderr := runCLI(t, "config", "validate", filepath.Join(dir, "mockly.yaml"))
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "valid") {
+		t.Fatalf("config validate of the scaffold: exit %d, stdout %q, stderr %q, want valid with no warnings", code, stdout, stderr)
+	}
+}

@@ -62,7 +62,7 @@ func startCmd() *cobra.Command {
 			if offline && denyYanked {
 				return fmt.Errorf("--deny-yanked needs the network (it reads each pack's index.json), so it can't be combined with --offline")
 			}
-			// Also applies --ui-port/--api-port.
+			// Also applies --api-port (--ui-port is deprecated and ignored).
 			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, offlineOptions(pack.InstallOptions{Mode: mode, DenyYanked: denyYanked}, offline))
 			if err != nil {
 				return err

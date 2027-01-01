@@ -46,6 +46,73 @@ jobs:
       - name: Test
         run: pytest
 
+  # The driver's unit tests on Windows, which has its own code paths
+  # (mockly.exe, the installer's asset name). The tests that run the fake
+  # mockly (a Python script started as the binary) skip themselves there.
+  ci-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: clients/python
+
+    steps:
+      # The runner checks out with CRLF line endings by default; keep the
+      # test fixtures as committed (see ci.yml's test-windows job).
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+        working-directory: . # clients/ isn't checked out yet
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install package
+        run: pip install -e .
+
+      - name: Install dev dependencies
+        run: pip install pytest
+
+      - name: Test
+        run: pytest
+
+  # The driver against a real mockly built from this commit.
+  ci-real-binary:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: clients/python
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # A real mockly for the driver's smoke test (the unit tests use a fake).
+      - name: Build mockly
+        run: go build -o "${RUNNER_TEMP}/mockly" ./cmd/mockly
+        working-directory: .
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install package
+        run: pip install -e . pytest
+
+      - name: Test against the real binary
+        run: pytest tests/test_real_binary.py -v
+        env:
+          MOCKLY_E2E_BINARY: ${{ runner.temp }}/mockly
+
   ci-testcontainers:
     runs-on: ubuntu-latest
     permissions:

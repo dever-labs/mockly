@@ -48,9 +48,11 @@ Same resolution/override mechanism as `@dever-labs/mockly-driver`:
 
 - `MOCKLY_BINARY_PATH` — use this exact binary; skips all download logic
 - `MOCKLY_NO_INSTALL` — fail fast instead of downloading (for air-gapped environments where the binary is staged externally)
-- `MOCKLY_DOWNLOAD_BASE_URL` — base URL override for Artifactory / internal mirrors
+- `MOCKLY_DOWNLOAD_BASE_URL` — base URL override for Artifactory / internal mirrors (which must also serve each version's `checksums.txt`: every download is verified against it)
 - `MOCKLY_VERSION` — binary version override
 - `HTTPS_PROXY` / `HTTP_PROXY` — route the download through an HTTP proxy
+
+`SIGINT`, `SIGTERM` and `SIGHUP` sent to the wrapper are passed on to the mockly process, and the wrapper exits the way mockly does.
 
 ## Alternatives
 

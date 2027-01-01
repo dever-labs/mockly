@@ -63,7 +63,7 @@ fn test_get_users() {
 | Variable | Description |
 |---|---|
 | `MOCKLY_BINARY_PATH` | Absolute path to a pre-staged binary |
-| `MOCKLY_DOWNLOAD_BASE_URL` | Base URL override (Artifactory / mirrors) |
+| `MOCKLY_DOWNLOAD_BASE_URL` | Base URL override (Artifactory / mirrors); the mirror must also serve each version's `checksums.txt`, which every download is verified against |
 | `MOCKLY_VERSION` | Version override (default: `v0.18.0`<!-- x-release-please-version -->) |
 | `MOCKLY_NO_INSTALL` | Return an error instead of downloading |
 | `HTTPS_PROXY` / `HTTP_PROXY` | Proxy for downloads (handled by reqwest) |

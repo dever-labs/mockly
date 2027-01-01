@@ -229,6 +229,8 @@ export MOCKLY_DOWNLOAD_BASE_URL=https://artifactory.corp.example.com/mockly/rele
 mockly-install
 ```
 
+Every download is verified against the release's `checksums.txt`, so a mirror must serve it next to the binaries (`<base>/<version>/checksums.txt`); a missing file, an unlisted asset or a mismatch fails the install.
+
 ### Air-gap / pre-staged binary
 
 Copy the binary for your platform to a known location and set:

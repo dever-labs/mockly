@@ -42,6 +42,61 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+  # The driver's unit tests on Windows, which has its own code paths
+  # (mockly.exe, the installer's asset name, process kill).
+  ci-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: clients/go
+
+    steps:
+      # The runner checks out with CRLF line endings by default; keep the
+      # test fixtures as committed (see ci.yml's test-windows job).
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+        working-directory: . # clients/ isn't checked out yet
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.21'
+          cache-dependency-path: clients/go/go.mod
+
+      - name: Test
+        run: go test ./...
+
+  # The driver against a real mockly built from this commit: a smoke test of
+  # the management API and the pack end-to-end test (integration tag).
+  ci-real-binary:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: clients/go
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # A real mockly for the driver's smoke test (the unit tests use a fake).
+      - name: Build mockly
+        run: go build -o "${RUNNER_TEMP}/mockly" ./cmd/mockly
+        working-directory: .
+
+      - name: Test against the real binary
+        run: go test -tags integration -run Integration ./ -timeout 120s
+        env:
+          MOCKLY_BINARY_PATH: ${{ runner.temp }}/mockly
+
   ci-testcontainers:
     runs-on: ubuntu-latest
     permissions:

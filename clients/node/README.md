@@ -246,6 +246,8 @@ MOCKLY_DOWNLOAD_BASE_URL=https://artifactory.company.com/artifactory/github-rele
 
 Artifactory setup: create a **Generic Remote Repository** pointing to `https://github.com` and enable "Store Artifacts Locally". The download URL then becomes `https://<artifactory>/artifactory/<repo>/dever-labs/mockly/releases/download`.
 
+Every download is verified against the release's `checksums.txt`, so a mirror must serve it next to the binaries (`<base>/<version>/checksums.txt`); a missing file, an unlisted asset or a mismatch fails the install.
+
 ### HTTP / HTTPS proxy
 
 Set `HTTPS_PROXY` or `HTTP_PROXY` before running the install:

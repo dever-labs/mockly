@@ -6,7 +6,7 @@ namespace Mockly.Driver;
 
 public static class MocklyInstaller
 {
-    public const string DefaultVersion = "v0.18.0"; // x-release-please-version
+    public const string DefaultVersion = "v0.19.0"; // x-release-please-version
 
     public static string? GetBinaryPath(string? binDir = null)
         => GetBinaryPath(binDir, null);

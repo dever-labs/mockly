@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.19.0](https://github.com/dever-labs/mockly/compare/v0.18.0...v0.19.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **clients:** Mirrors set with `MOCKLY_DOWNLOAD_BASE_URL` must now also serve `checksums.txt`, and http mirrors need `MOCKLY_ALLOW_INSECURE_DOWNLOAD=1` (the Go, Node, Python, PHP and Rust installers verify every download's sha256 and refuse an `http://` base URL or redirect)
+* **config:** a config with an unsupported value in one of the settings above now fails `mockly start` and `mockly config validate` with an error listing the valid values, where it used to start and silently behave as the default or never match: an unknown DNS mock type, Redis response.type or mode, SNMP mock/binding type, auth_protocol, priv_protocol or trap version (e.g. "v3"), HTTP auth.type (including none), sequence_exhausted (e.g. "notfound"), GraphQL operation_type, MQTT qos above 2, or scenario fault dns.rcode, grpc.code, imap.response or memcached.error_type. Packs are not affected at load time (warnings only).
+
+### Features
+
+* **clients:** pack argument on scenario/state helpers, id escaping, Elixir and Kotlin gaps ([#510](https://github.com/dever-labs/mockly/issues/510)) ([a1edb3a](https://github.com/dever-labs/mockly/commit/a1edb3ac75e4f6e48f73f2bae51ab9f6596e9a16))
+* **clients:** pack entries (port offset, path prefix, allow) and packId in every SDK ([#525](https://github.com/dever-labs/mockly/issues/525)) ([a1e458b](https://github.com/dever-labs/mockly/commit/a1e458b181e6b22c568a95961f24b1ea6f019d66))
+* **clients:** start drivers and Testcontainers modules with mock packs ([#522](https://github.com/dever-labs/mockly/issues/522)) ([e486367](https://github.com/dever-labs/mockly/commit/e48636741431aaf156cba627b05f38f4ea5b1d04))
+* **config:** warn about unknown keys, validate enum values, warn on unknown scenario patch ids ([#529](https://github.com/dever-labs/mockly/issues/529)) ([cbfdb71](https://github.com/dever-labs/mockly/commit/cbfdb7117282b9852e5fa397aab5df0ffde82db5))
+* mockly --version; test the release image, Helm chart, install scripts and macOS in CI ([#531](https://github.com/dever-labs/mockly/issues/531)) ([4fdfe75](https://github.com/dever-labs/mockly/commit/4fdfe7537af6f01622a34b9eebb1cc6495f5afd1))
+* **pack:** search/info, lock pruning, --offline, cache list/verify/clean &lt;ref&gt; ([#512](https://github.com/dever-labs/mockly/issues/512)) ([446af91](https://github.com/dever-labs/mockly/commit/446af915f246b9bf392d8be359786712f862a2a5))
+* **registry:** token read scopes, expiry, admin flag and live reload ([#513](https://github.com/dever-labs/mockly/issues/513)) ([db9fd23](https://github.com/dever-labs/mockly/commit/db9fd23313d9fcf907faf48e701f4d4a0d9c0c74))
+* **registry:** yank, deprecate and remove pack versions ([#514](https://github.com/dever-labs/mockly/issues/514)) ([3df0e2a](https://github.com/dever-labs/mockly/commit/3df0e2a0d65a71dc53e0433a6e1fcd2db4cd1382))
+
+
+### Bug Fixes
+
+* **api:** JSON 404/405 for unknown /api routes, CORS-governed log stream ([#526](https://github.com/dever-labs/mockly/issues/526)) ([1d4e7b6](https://github.com/dever-labs/mockly/commit/1d4e7b6cc77ad9c04df65702d899604be3e4c758))
+* **clients/node-cli:** forward SIGINT, SIGTERM and SIGHUP to mockly instead of leaving it running ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients/php:** keep mockly's stderr writable after start, so a request-time error no longer kills it ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients/rust:** download the `darwin` asset on macOS, where every install failed ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients:** `listMocks` returns an empty list when there are no mocks (Node, Python, PHP, Rust) ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients:** Mirrors set with `MOCKLY_DOWNLOAD_BASE_URL` must now also serve `checksums.txt`, and http mirrors need `MOCKLY_ALLOW_INSECURE_DOWNLOAD=1` (the Go, Node, Python, PHP and Rust installers verify every download's sha256 and refuse an `http://` base URL or redirect) ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients:** Node, Python, PHP and Rust: a `bind:` error other than a real port conflict (e.g. `permission denied`) no longer counts as a port conflict and is not retried; the Windows port-conflict message is recognised ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients:** Python and PHP: honour `MOCKLY_BINARY_PATH` when `MOCKLY_NO_INSTALL` is set ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients:** Python and Rust: mockly no longer blocks after logging 64 KiB to stderr ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients:** Python, PHP and Rust: a `MOCKLY_BINARY_PATH` that points at a missing file is now an error instead of falling back to a download ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **clients:** verify SDK binary downloads, fix config YAML quoting, test against a real mockly ([#532](https://github.com/dever-labs/mockly/issues/532)) ([b0932ec](https://github.com/dever-labs/mockly/commit/b0932ecc0f9b4faac3c8e93e6e5c5d2c921abfe7))
+* **clients:** Windows on Arm downloads the amd64 binary instead of failing ([3c2cd2f](https://github.com/dever-labs/mockly/commit/3c2cd2f1945fb1a1b8732e2b709e27c5bb9d28b4))
+* **cli:** make the runtime commands fail cleanly, honour API TLS, deprecate ui.port ([#528](https://github.com/dever-labs/mockly/issues/528)) ([91206a6](https://github.com/dever-labs/mockly/commit/91206a6a6acb19b755d111ef403e61c6299bf050))
+* **deps:** resolve open dependency security advisories ([#517](https://github.com/dever-labs/mockly/issues/517)) ([15e3976](https://github.com/dever-labs/mockly/commit/15e397669d5ccc7d08e992a752c09bd8fe7de067))
+* **kafka:** answer oversized Produce record sets with MESSAGE_TOO_LARGE ([#511](https://github.com/dever-labs/mockly/issues/511)) ([df39109](https://github.com/dever-labs/mockly/commit/df391099a429004f7199b7ff6fd5c171c5aa2b02))
+* **mqtt:** stop without deadlocking when a client disconnects mid-stop ([#520](https://github.com/dever-labs/mockly/issues/520)) ([6f60693](https://github.com/dever-labs/mockly/commit/6f6069305b6a3f563b976763ee9ffae6c34c7c43))
+* **nats:** only report ready once the mock subscriptions are registered ([#521](https://github.com/dever-labs/mockly/issues/521)) ([1e3a208](https://github.com/dever-labs/mockly/commit/1e3a208e913572bfdc103cb721500cf9a625c7b6))
+* **protocols:** make documented DNS, GraphQL, state, SMTP auth and TCP behaviour work ([#527](https://github.com/dever-labs/mockly/issues/527)) ([0e4bf52](https://github.com/dever-labs/mockly/commit/0e4bf522acc32686baf33d6b3a826e2f57f71ab2))
+* **protocols:** wire-level tests for untested protocol behaviour and the bugs they exposed ([#530](https://github.com/dever-labs/mockly/issues/530)) ([33641f2](https://github.com/dever-labs/mockly/commit/33641f251e5ebd83ad7503cacb0427b13cfe6f8e))
+* **registry:** make the early quota check a look, not a reservation ([#519](https://github.com/dever-labs/mockly/issues/519)) ([9b4f472](https://github.com/dever-labs/mockly/commit/9b4f47231a35b8eed2f70f599f9e884e02f6728f))
+
 ## [0.18.0](https://github.com/dever-labs/mockly/compare/v0.17.0...v0.18.0) (2026-12-25)
 
 

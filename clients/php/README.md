@@ -204,7 +204,7 @@ Returns the path to an existing binary, or `null` if not found.
 | Variable | Description | Default |
 |---|---|---|
 | `MOCKLY_BINARY_PATH` | Absolute path to a pre-staged binary — skips all download logic | — |
-| `MOCKLY_VERSION` | Binary version to download | `v0.18.0`<!-- x-release-please-version --> |
+| `MOCKLY_VERSION` | Binary version to download | `v0.19.0`<!-- x-release-please-version --> |
 | `MOCKLY_DOWNLOAD_BASE_URL` | Override the GitHub releases base URL (for mirrors/Artifactory) | `https://github.com/dever-labs/mockly/releases/download` |
 | `MOCKLY_NO_INSTALL` | If set, `Installer::install()` throws instead of downloading | — |
 | `MOCKLY_ALLOW_INSECURE_DOWNLOAD` | Set to `1` to allow downloading over plain http (an `http://` mirror, or a redirect to one). Refused otherwise | — |

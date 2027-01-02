@@ -9,6 +9,11 @@ name: Install scripts
 #     the binary: only the first may install anything. The local server is
 #     http://, which the scripts refuse without MOCKLY_ALLOW_INSECURE_DOWNLOAD=1
 #     (checked too).
+#   - "latest" against a fake GitHub API on the same server
+#     (MOCKLY_GITHUB_API_URL) whose latest release has no binaries yet, as
+#     between release-please creating a release and goreleaser attaching its
+#     assets: the newest release that has them is installed, and the script
+#     fails when none has.
 #
 # Not a required check: it runs on pull requests that change the scripts or
 # this workflow, on main, and weekly (GitHub or the release assets can change
@@ -66,14 +71,20 @@ jobs:
           # Serves a directory on a free port on 127.0.0.1, and writes the port
           # to a file once it is listening. HTTPServer.server_bind looks up the
           # host's FQDN, which takes tens of seconds on macOS runners: skipped.
+          # A path under /api is served from <path>.json (the query dropped),
+          # so .../releases and .../releases/latest can both be files.
           SERVE_PY: |
             import functools, http.server, os, socketserver, sys
             class Server(http.server.ThreadingHTTPServer):
                 def server_bind(self):
                     socketserver.TCPServer.server_bind(self)
                     self.server_name, self.server_port = self.server_address[:2]
+            class Handler(http.server.SimpleHTTPRequestHandler):
+                def translate_path(self, path):
+                    local = super().translate_path(path)
+                    return local + ".json" if path.startswith("/api") else local
             root, port_file = sys.argv[1], sys.argv[2]
-            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+            handler = functools.partial(Handler, directory=root)
             srv = Server(("127.0.0.1", 0), handler)
             with open(port_file + ".tmp", "w") as f:
                 f.write(str(srv.server_address[1]))
@@ -133,12 +144,37 @@ jobs:
 
           echo "── a local mirror (MOCKLY_DOWNLOAD_BASE_URL)"
           srv="${work}/srv"
-          mkdir -p "${srv}/vgood" "${srv}/vtampered" "${srv}/vmissing"
+          mkdir -p "${srv}/vgood" "${srv}/vtampered" "${srv}/vmissing" "${srv}/vnew"
           for v in vgood vtampered vmissing; do cp "${work}/github-file/${exe}" "${srv}/${v}/${asset}"; done
           good=$(sha256 "${srv}/vgood/${asset}")
           printf '%s  %s\n' "${good}" "${asset}" >"${srv}/vgood/checksums.txt"
           printf '%s  %s\n' "$(printf '0%.0s' {1..64})" "${asset}" >"${srv}/vtampered/checksums.txt"
           printf '%s  %s\n' "${good}" "${asset}.other" >"${srv}/vmissing/checksums.txt"
+          # vnew: the latest release, still being published (no binary yet).
+          printf '%s  %s\n' "${good}" "${asset}" >"${srv}/vnew/checksums.txt"
+          # A fake GitHub API at <api>: releases/latest is vnew; the list is
+          # vnew, vtampered (a prerelease, to be skipped: it would fail the
+          # checksum) and vgood, or (api-none) vnew only. Indented like
+          # GitHub's, as install.sh reads it line by line.
+          python - "${srv}" "${asset}" <<'PY'
+          import json, os, sys
+          srv, asset = sys.argv[1], sys.argv[2]
+          def release(tag, names, prerelease=False):
+              return {"tag_name": tag, "name": tag, "draft": False, "prerelease": prerelease,
+                      "assets": [{"name": n, "uploader": {"login": "x"}} for n in names]}
+          for api, releases in {
+              "api": [release("vnew", ["checksums.txt"]),
+                      release("vtampered", [asset, "checksums.txt"], prerelease=True),
+                      release("vgood", [asset, "checksums.txt"])],
+              "api-none": [release("vnew", ["checksums.txt"])],
+          }.items():
+              root = os.path.join(srv, api, "repos", "dever-labs", "mockly")
+              os.makedirs(os.path.join(root, "releases"), exist_ok=True)
+              with open(os.path.join(root, "releases", "latest.json"), "w") as f:
+                  json.dump(releases[0], f, indent=2)
+              with open(os.path.join(root, "releases.json"), "w") as f:
+                  json.dump(releases, f, indent=2)
+          PY
           python -c "${SERVE_PY}" "${srv}" "${work}/port" &
           server=$!
           trap 'kill "${server}" 2>/dev/null || true' EXIT
@@ -173,4 +209,23 @@ jobs:
           done
           grep -qi "checksum mismatch" "${work}/vtampered.log" || fail "vtampered: failed for another reason than the checksum"
           grep -qi "failed to find a checksum" "${work}/vmissing.log" || fail "vmissing: failed for another reason than the missing checksum"
+
+          echo "── latest, while the latest release has no binaries yet"
+          hows=(file)
+          [ "${RUNNER_OS}" != Windows ] || hows=(file file51)
+          for how in "${hows[@]}"; do
+            MOCKLY_GITHUB_API_URL="${base}/api" install "${how}" latest "${work}/fallback-${how}" "${base}" >"${work}/fallback-${how}.log" 2>&1 \
+              || { cat "${work}/fallback-${how}.log"; fail "${how}: latest did not fall back to the newest release with binaries"; }
+            cat "${work}/fallback-${how}.log"
+            [ "$(sha256 "${work}/fallback-${how}/${exe}")" = "${good}" ] || fail "${how}: latest installed something other than vgood's binary"
+            grep -q "The latest release, vnew, has no" "${work}/fallback-${how}.log" || fail "${how}: the fallback from vnew to vgood was not reported"
+            if MOCKLY_GITHUB_API_URL="${base}/api-none" install "${how}" latest "${work}/none-${how}" "${base}" >"${work}/none-${how}.log" 2>&1; then
+              cat "${work}/none-${how}.log"
+              fail "${how}: latest installed although no release has the binary"
+            fi
+            cat "${work}/none-${how}.log"
+            # The start of the message: PowerShell wraps long error messages.
+            grep -q "The latest release, vnew, has no" "${work}/none-${how}.log" || fail "${how}: latest with no usable release failed for another reason"
+            [ ! -e "${work}/none-${how}/${exe}" ] || fail "${how}: a binary was installed although no release has one"
+          done
           echo "Install scripts OK."

@@ -221,14 +221,16 @@ jobs:
       - name: Build mockly for the pack end-to-end tests
         run: go build -o "${RUNNER_TEMP}/mockly" ./cmd/mockly
 
+      # scripts/go-test-no-skips.sh: go test -v, failing if a test skipped
+      # (the pack tests skip themselves without MOCKLY_BINARY_PATH) or none ran.
       - name: Run Go driver pack end-to-end test
-        run: go test -tags integration -run Integration ./ -timeout 120s
+        run: ../../scripts/go-test-no-skips.sh -tags integration -run '^TestIntegration_PackFromLocalRegistry$' ./ -timeout 120s
         working-directory: clients/go
         env:
           MOCKLY_BINARY_PATH: ${{ runner.temp }}/mockly
 
       - name: Run Go testcontainers tests
-        run: go test -tags integration ./... -timeout 120s
+        run: ../../../scripts/go-test-no-skips.sh -tags integration ./... -timeout 120s
         working-directory: clients/go/testcontainers
         env:
           MOCKLY_BINARY_PATH: ${{ runner.temp }}/mockly

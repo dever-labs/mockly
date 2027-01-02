@@ -61,6 +61,21 @@ function resolveTarget() {
   return { osName, archName, ext, binaryName: `mockly-${osName}-${archName}${ext}` };
 }
 
+function apiHeaders() {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'mockly-setup-mockly-action',
+  };
+  if (process.env.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  return headers;
+}
+
+function downloadBase(version) {
+  return `https://github.com/${REPO}/releases/download/${version}`;
+}
+
 async function resolveVersion(version) {
   if (version !== 'latest') {
     return version;
@@ -78,14 +93,9 @@ async function resolveVersion(version) {
   if (m) {
     return decodeURIComponent(m[1]);
   }
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'mockly-setup-mockly-action',
-  };
-  if (process.env.GITHUB_TOKEN) {
-    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  }
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers });
+  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+    headers: apiHeaders(),
+  });
   if (!res.ok) {
     throw new Error(`Failed to resolve latest version: HTTP ${res.status}`);
   }
@@ -96,8 +106,55 @@ async function resolveVersion(version) {
   return data.tag_name;
 }
 
+// hasAssets reports whether the release has the binary and checksums.txt.
+async function hasAssets(version, binaryName) {
+  for (const name of [binaryName, 'checksums.txt']) {
+    const res = await fetch(`${downloadBase(version)}/${name}`, {
+      method: 'HEAD',
+      headers: { 'User-Agent': 'mockly-setup-mockly-action' },
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// resolveInstallVersion is resolveVersion, except that while the latest
+// release is still being published (release-please creates it a few minutes
+// before goreleaser attaches the binaries) "latest" is the newest release
+// that has them, so a job that runs in that window does not fail.
+async function resolveInstallVersion(version, binaryName) {
+  const resolved = await resolveVersion(version);
+  if (version !== 'latest' || (await hasAssets(resolved, binaryName))) {
+    return resolved;
+  }
+  const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
+    headers: apiHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(
+      `The latest release, ${resolved}, has no ${binaryName} yet, and listing the releases failed: HTTP ${res.status}`
+    );
+  }
+  const releases = await res.json();
+  const ready = (Array.isArray(releases) ? releases : []).find((r) => {
+    const names = (r.assets || []).map((a) => a.name);
+    return !r.draft && !r.prerelease && names.includes(binaryName) && names.includes('checksums.txt');
+  });
+  if (!ready) {
+    throw new Error(
+      `The latest release, ${resolved}, has no ${binaryName} yet, and no recent release has one; set the version input`
+    );
+  }
+  core_log(
+    `::warning::The latest release, ${resolved}, has no ${binaryName} yet (it is still being published); installing ${ready.tag_name}.`
+  );
+  return ready.tag_name;
+}
+
 async function downloadAndVerify(version, binaryName, destPath) {
-  const base = `https://github.com/${REPO}/releases/download/${version}`;
+  const base = downloadBase(version);
   core_log(`Downloading mockly ${version} (${binaryName})...`);
 
   const binRes = await fetch(`${base}/${binaryName}`);
@@ -167,7 +224,7 @@ async function main() {
 
   const tempDir = process.env.RUNNER_TEMP || os.tmpdir();
   const { binaryName } = resolveTarget();
-  const resolvedVersion = await resolveVersion(version);
+  const resolvedVersion = await resolveInstallVersion(version, binaryName);
   const destPath = path.join(tempDir, process.platform === 'win32' ? 'mockly.exe' : 'mockly');
 
   await downloadAndVerify(resolvedVersion, binaryName, destPath);
@@ -217,7 +274,11 @@ async function main() {
   core_log('mockly is ready');
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { resolveInstallVersion };

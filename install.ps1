@@ -10,7 +10,11 @@
 
 .PARAMETER Version
   Release tag to install (default: latest). Can also be set via the
-  MOCKLY_VERSION environment variable.
+  MOCKLY_VERSION environment variable. While the latest release is still
+  being published (its binaries are attached a few minutes after it
+  appears), "latest" installs the newest release that has them. "latest" is
+  resolved on the GitHub API at https://api.github.com, or at the
+  MOCKLY_GITHUB_API_URL environment variable.
 
 .PARAMETER InstallDir
   Directory to place the binary (default: $env:LOCALAPPDATA\mockly). Can
@@ -44,30 +48,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = "dever-labs/mockly"
-
-# ── Detect arch ────────────────────────────────────────────────────────────
-$Arch = switch ($env:PROCESSOR_ARCHITECTURE) {
-  "AMD64" { "amd64" }
-  default {
-    throw "Unsupported architecture: $($env:PROCESSOR_ARCHITECTURE) (only amd64 Windows binaries are published)"
-  }
-}
-
-# ── Resolve version ────────────────────────────────────────────────────────
-if ($Version -eq "latest") {
-  Write-Host "Resolving latest Mockly version..."
-  $release = Invoke-RestMethod -UseBasicParsing `
-    -Headers @{ "Accept" = "application/vnd.github+json" } `
-    -Uri "https://api.github.com/repos/$Repo/releases/latest"
-  $Version = $release.tag_name
-}
-
-if ([string]::IsNullOrWhiteSpace($Version)) {
-  throw "Failed to resolve version. Set -Version or `$env:MOCKLY_VERSION explicitly."
-}
-
-# ── Download ───────────────────────────────────────────────────────────────
-$BinaryName = "mockly-windows-$Arch.exe"
+$ApiUrl = $(if ($env:MOCKLY_GITHUB_API_URL) { $env:MOCKLY_GITHUB_API_URL } else { "https://api.github.com" }).TrimEnd("/")
 $BaseUrl = $BaseUrl.TrimEnd("/")
 # checksums.txt comes from the same place as the binary, so it only catches a
 # corrupted download, not a tampered one, over a connection anyone can change.
@@ -77,6 +58,60 @@ if (-not $BaseUrl.StartsWith("https://", [StringComparison]::OrdinalIgnoreCase))
   }
   Write-Warning "Downloading over an insecure connection ($BaseUrl); the checksum does not protect against tampering."
 }
+
+# ── Detect arch ────────────────────────────────────────────────────────────
+$Arch = switch ($env:PROCESSOR_ARCHITECTURE) {
+  "AMD64" { "amd64" }
+  default {
+    throw "Unsupported architecture: $($env:PROCESSOR_ARCHITECTURE) (only amd64 Windows binaries are published)"
+  }
+}
+
+$BinaryName = "mockly-windows-$Arch.exe"
+
+# ── Resolve version ────────────────────────────────────────────────────────
+# Whether the release has this platform's binary and checksums.txt where
+# they are downloaded from.
+function Test-ReleaseAssets([string]$Tag) {
+  foreach ($name in @($BinaryName, "checksums.txt")) {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Method Head -Uri "$BaseUrl/$Tag/$name" | Out-Null
+    } catch {
+      return $false
+    }
+  }
+  return $true
+}
+
+if ($Version -eq "latest") {
+  Write-Host "Resolving latest Mockly version..."
+  $headers = @{ "Accept" = "application/vnd.github+json" }
+  $release = Invoke-RestMethod -UseBasicParsing -Headers $headers `
+    -Uri "$ApiUrl/repos/$Repo/releases/latest"
+  $Version = $release.tag_name
+  # A new release is created a few minutes before its binaries are attached.
+  # In that window, install the newest release that has them.
+  if (-not [string]::IsNullOrWhiteSpace($Version) -and -not (Test-ReleaseAssets $Version)) {
+    $latest = $Version
+    $releases = Invoke-RestMethod -UseBasicParsing -Headers $headers `
+      -Uri "$ApiUrl/repos/$Repo/releases?per_page=10"
+    $ready = @($releases) | Where-Object {
+      -not $_.draft -and -not $_.prerelease -and
+      (@($_.assets.name) -contains $BinaryName) -and (@($_.assets.name) -contains "checksums.txt")
+    } | Select-Object -First 1
+    if (-not $ready) {
+      throw "The latest release, $latest, has no $BinaryName yet, and no recent release has one. Set -Version or `$env:MOCKLY_VERSION explicitly."
+    }
+    $Version = $ready.tag_name
+    Write-Warning "The latest release, $latest, has no $BinaryName yet (it is still being published); installing $Version."
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+  throw "Failed to resolve version. Set -Version or `$env:MOCKLY_VERSION explicitly."
+}
+
+# ── Download ───────────────────────────────────────────────────────────────
 $DownloadUrl = "$BaseUrl/$Version/$BinaryName"
 $ChecksumsUrl = "$BaseUrl/$Version/checksums.txt"
 $TmpFile = New-TemporaryFile

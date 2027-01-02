@@ -16,7 +16,11 @@ import (
 
 // offlineFlagHelp is the help of --offline, on every command that resolves
 // packs.
-const offlineFlagHelp = "Never use the network: take every declared pack from mockly.lock and the local cache, and fail, naming the pack, if one is not pinned or not cached. mockly.lock is not written. With --frozen-lockfile: a run that is guaranteed not to touch the network"
+const offlineFlagHelp = "Never use the network: take every declared pack from mockly.lock and the local cache, and fail, naming the pack, if one is not pinned or not cached. mockly.lock is not written"
+
+// startOfflineFlagHelp is the help of "mockly start --offline", which also
+// has --frozen-lockfile.
+const startOfflineFlagHelp = offlineFlagHelp + ". With --frozen-lockfile: a run that is guaranteed not to touch the network"
 
 // offlineOptions returns opts made offline when offline is set.
 func offlineOptions(opts pack.InstallOptions, offline bool) pack.InstallOptions {

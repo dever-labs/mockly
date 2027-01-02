@@ -812,8 +812,9 @@ registry tokens, and each has a helper that turns a reference into the
 
 With `mockly start --watch`, a reload re-merges the packs **from
 `mockly.lock` and the local cache only**. A running Mockly never resolves
-versions, never downloads and never writes the lock. `mockly.lock` is one of
-the watched files.
+versions, never downloads and never writes the lock. It doesn't read the
+packs' `index.json` either, so `--deny-yanked` is checked when Mockly starts,
+not on reloads. `mockly.lock` is one of the watched files.
 
 A reload is applied only when all it changes is mocks: editing your own mocks,
 adding or removing a pinned and cached pack whose mocks go onto servers that

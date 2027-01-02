@@ -21,8 +21,9 @@ Only the file's own HTTP mocks are applied. Mock packs declared under packs:
 are not: a pack's mocks belong to the listeners, path prefix and id overrides
 the merge gives them at startup, which a mock-by-mock upload cannot
 reproduce. A running instance takes its packs from "mockly start" — restart
-it, or run it with --watch, to pick up a changed packs: list. If the file
-declares packs, apply says so and carries on with the file's own mocks.
+it, or run it as "mockly start --watch", to pick up a changed packs: list.
+If the file declares packs, apply says so and carries on with the file's own
+mocks.
 
 Every mock is sent, also after one fails; each failure is printed, and the
 command exits 1 if any mock could not be applied.`,

@@ -1,17 +1,17 @@
 # CLI Reference
 
 ```
-mockly start       [--config <file>] [--api-port <n>] [--watch] [--frozen-lockfile] [--offline]
+mockly start       [--config <file>] [--api-port <n>] [--watch] [--frozen-lockfile] [--offline] [--deny-yanked]
 mockly apply       --config <file>
-mockly config      validate [file] [--frozen-lockfile]
+mockly config      validate [file] [--frozen-lockfile] [--strict]
 mockly generate    <spec-file> [-o <file>] [--http-port <n>]
 mockly list
-mockly add http    --method GET --path /foo --status 200 --body '{"ok":true}'
-mockly add page    --path /checkout --file ./page.html | --dir ./site/docs
+mockly add http    --method GET --path /foo --status 200 --body '{"ok":true}' [--delay <d>] [--id <id>]
+mockly add page    --path /checkout --file ./page.html | --dir ./site/docs [--id <id>]
 mockly delete      <mock-id> [--protocol <protocol>]
 mockly status
 mockly reset
-mockly preset      list | show <name> | use <name>
+mockly preset      list | show <name> | use <name> [--http-port <n>] [--api-port <n>]
 mockly scenario    list | active | activate <id> [--pack <pack>] | deactivate <id> [--pack <pack>]
 mockly fault       set [--status <n>] [--delay <d>] [--delay-min <d>] [--delay-max <d>] [--body <s>] [--error-rate <f>] [--rate-limit <n>] [--rate-limit-status <n>] | clear | status
 mockly new         <dir> [--from-preset <name>] [--force]
@@ -45,9 +45,9 @@ mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [
 | `-c, --config <path>` | `mockly.yaml` | Config file path, or a directory containing a `mockly.yaml` plus additional `*.yaml` mock files. Accepted by every command except `mockly registry serve`, which has its own `--config`. |
 
 `mockly --version` (or `-v`, on `mockly` itself, not on a command) prints the
-version, as `mockly version v0.18.0`, and exits. A build from a checkout
-between releases prints its Go pseudo-version, one without version
-information `(devel)`.
+version, as `mockly version v<major>.<minor>.<patch>`, and exits. A build
+from a checkout between releases prints its Go pseudo-version, one without
+version information `(devel)`.
 
 On failure a command prints `Error: <message>` once to stderr and exits with
 status 1 (`mockly auth status` uses 1 and 2, see below). The usage text follows
@@ -69,7 +69,7 @@ and merged in first.
 |---|---|
 | `--api-port <n>` | Override the management API port. The web UI is served on this port too. |
 | `--ui-port <n>` | **Deprecated, ignored.** The web UI is served on the management API port; use `--api-port`. Accepted with a warning. |
-| `--watch` | Watch the config file (and any included files) for changes and reload mocks in place, without restarting. See [Hot-reload](../getting-started/configuration.md#hot-reload-with-watch). |
+| `--watch` | Watch the config file (and any included files) for changes and reload mocks in place, without restarting. See [Hot-reload](../getting-started/configuration.md#hot-reload-with-watch). A reload takes packs from `mockly.lock` and the local cache only, as `--offline` does: it never downloads, and `--deny-yanked` is checked at start, not on reloads. |
 | `--deny-yanked` | Fail instead of warning when a pack version in use (pinned exactly or in `mockly.lock`) is [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Costs one `index.json` request per pack, also when everything is cached, so it can't be combined with `--offline`. |
 | `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded (unless `--offline`). See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
 | `--offline` | Never use the network: take every declared pack from `mockly.lock` and the local cache, and fail, naming the pack, if one is not pinned or not cached. `mockly.lock` is not written. With `--frozen-lockfile`, a run guaranteed not to touch the network. See [`--offline`](../packs/using-packs.md#-offline). |

@@ -83,6 +83,11 @@ integration-tests:
 
 ## Any CI (install script)
 
+A new release is published a few minutes before its binaries are attached to
+it. In that window "latest" (the default of the install scripts and of the
+`setup-mockly` action's `version`) installs the newest release that has them,
+and says so.
+
 ```sh
 # Install latest release
 curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash

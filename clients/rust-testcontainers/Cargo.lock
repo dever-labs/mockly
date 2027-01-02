@@ -1320,17 +1320,18 @@ dependencies = [
 
 [[package]]
 name = "mockly-driver"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
 [[package]]
 name = "mockly-testcontainers"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "mockly-driver",
  "reqwest",

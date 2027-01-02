@@ -7,6 +7,9 @@
       "extra-files": [
         {"type": "toml", "path": "clients/rust/Cargo.toml",                       "jsonpath": "$.package.version"},
         {"type": "toml", "path": "clients/rust-testcontainers/Cargo.toml",        "jsonpath": "$.package.version"},
+        {"type": "toml", "path": "clients/rust/Cargo.lock",                       "jsonpath": "$.package[?(@.name.value=='mockly-driver')].version"},
+        {"type": "toml", "path": "clients/rust-testcontainers/Cargo.lock",        "jsonpath": "$.package[?(@.name.value=='mockly-driver')].version"},
+        {"type": "toml", "path": "clients/rust-testcontainers/Cargo.lock",        "jsonpath": "$.package[?(@.name.value=='mockly-testcontainers')].version"},
         {"type": "toml", "path": "clients/python/pyproject.toml",                 "jsonpath": "$.project.version"},
         {"type": "toml", "path": "clients/python-testcontainers/pyproject.toml",  "jsonpath": "$.project.version"},
         {"type": "json", "path": "clients/node/package.json", "jsonpath": "$.version"},
@@ -61,6 +64,7 @@
         "docs/clients/php.md",
         "docs/clients/rust.md",
         "docs/clients/dotnet.md",
+        "docs/clients/index.md",
         "clients/go/README.md",
         "clients/java/README.md",
         "clients/java/testcontainers/README.md",

@@ -11,7 +11,7 @@ Mockly ships official clients for both native-process and Docker-backed test set
 | **.NET / C#** | `Mockly.Driver` | `Testcontainers.Mockly` | `dotnet add package Mockly.Driver` or `dotnet add package Testcontainers.Mockly` |
 | **Python** | `mockly-driver` | `mockly-testcontainers` | `pip install mockly-driver` or `pip install mockly-testcontainers` |
 | **PHP** | `dever-labs/mockly-driver` | `dever-labs/mockly-testcontainers` | `composer require --dev dever-labs/mockly-driver` or `composer require --dev dever-labs/mockly-testcontainers` |
-| **Rust** | `mockly-driver` | `mockly-testcontainers` | `mockly-driver = "0.15.0"` <!-- x-release-please-version --> or `mockly-testcontainers = "0.13.1"` <!-- x-release-please-version --> in `[dev-dependencies]` |
+| **Rust** | `mockly-driver` | `mockly-testcontainers` | `mockly-driver = "0.18.0"` <!-- x-release-please-version --> or `mockly-testcontainers = "0.18.0"` <!-- x-release-please-version --> in `[dev-dependencies]` |
 | **Elixir** | — | `mockly_testcontainers` (a spike, not published to Hex) | See [Elixir](elixir.md) |
 
 Driver clients:
@@ -131,11 +131,11 @@ await server.waitForCalls('hook', 1, '5s', { pack: packId(ref) })
   collide. Give each parallel run its own `portOffset`, or use a
   Testcontainers module (each container has its own ports).
 - **Minimum Mockly version.** `offline` and `denyYanked` need a Mockly that
-  has `mockly start --offline` / `--deny-yanked`: the release after
-  v0.18.0. The drivers download their own default version (v0.18.0 today,
-  moved up with each release), so until that release set the version (or
-  `MOCKLY_VERSION`) to a newer one to use them. The
-  Testcontainers modules run `ghcr.io/dever-labs/mockly:latest` by default.
+  has `mockly start --offline` / `--deny-yanked`: v0.19.0 or later. The
+  drivers download the Mockly release they were published with by default,
+  so this only matters when you pin an older version (or `MOCKLY_VERSION`).
+  The Testcontainers modules run `ghcr.io/dever-labs/mockly:latest` by
+  default.
 - **The Testcontainers cache dir must be writable by UID 65532**, the user
   the image runs as, for downloads and `--frozen-lockfile`:
 
@@ -184,7 +184,7 @@ await server.stop()
 <dependency>
   <groupId>io.github.dever-labs</groupId>
   <artifactId>mockly-driver</artifactId>
-  <version>0.15.0</version> <!-- x-release-please-version -->
+  <version>0.18.0</version> <!-- x-release-please-version -->
   <scope>test</scope>
 </dependency>
 ```
@@ -207,7 +207,7 @@ try (MocklyServer server = MocklyServer.ensure(MocklyConfig.builder().build())) 
 <dependency>
   <groupId>io.github.dever-labs</groupId>
   <artifactId>mockly-driver-kotlin</artifactId>
-  <version>0.15.0</version> <!-- x-release-please-version -->
+  <version>0.18.0</version> <!-- x-release-please-version -->
   <scope>test</scope>
 </dependency>
 ```
@@ -293,7 +293,7 @@ $server->stop();
 
 ```toml
 [dev-dependencies]
-mockly-driver = "0.15.0" # x-release-please-version
+mockly-driver = "0.18.0" # x-release-please-version
 ```
 
 ```rust

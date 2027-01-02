@@ -16,6 +16,9 @@ registry:
     namespaces: ["mockly", "acme-*"]
     allowAnonymousProxy: false
     indexTTL: 5m
+    # Keep serving copies pulled before the upstream removed a version. A
+    # false that the chart must write, not drop (the server's default is true).
+    honorRemovals: false
   # Limits in each notation the server reads: with a unit, and a plain integer
   # large enough that it must not be written in exponent notation.
   limits:

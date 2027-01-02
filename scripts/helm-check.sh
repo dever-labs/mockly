@@ -71,6 +71,11 @@ for values in "${values_files[@]}"; do
   [ -z "${forbidden}" ] || fail "${values}: the chart must not render: ${forbidden//$'\n'/, }"
 done
 
+# A false must reach registry.yaml: dropped, the server would take its default
+# (true) and delete the mirror's copies.
+grep -qE '^[[:space:]]+honor_removals: false$' "${tmp}/rendered/mirror-values.yaml" \
+  || fail "ci/mirror-values.yaml sets registry.upstream.honorRemovals: false, but the rendered registry.yaml does not say honor_removals: false"
+
 if [ "${have_go}" = 1 ]; then
   echo "── the rendered registry.yaml, loaded by the server"
   MOCKLY_HELM_RENDERED_DIR="${tmp}/rendered" go test -count=1 -v -run '^TestHelmRenderedConfig$' ./internal/registry \

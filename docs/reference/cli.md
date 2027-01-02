@@ -1,14 +1,14 @@
 # CLI Reference
 
 ```
-mockly start       [--config <file>] [--ui-port <n>] [--api-port <n>] [--watch] [--frozen-lockfile] [--offline]
+mockly start       [--config <file>] [--api-port <n>] [--watch] [--frozen-lockfile] [--offline]
 mockly apply       --config <file>
 mockly config      validate [file] [--frozen-lockfile]
 mockly generate    <spec-file> [-o <file>] [--http-port <n>]
 mockly list
 mockly add http    --method GET --path /foo --status 200 --body '{"ok":true}'
 mockly add page    --path /checkout --file ./page.html | --dir ./site/docs
-mockly delete      <mock-id>
+mockly delete      <mock-id> [--protocol <protocol>]
 mockly status
 mockly reset
 mockly preset      list | show <name> | use <name>
@@ -28,10 +28,12 @@ mockly auth        login <host> (--token-stdin | --token <t> | --credential-help
 mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [--private] [--token-env <VAR>] [--upstream <url>] [--log-format text|json] [--log-level <lvl>] [--metrics-listen <addr>] | token | remove <ref>:<tag> --reason <why>
 ```
 
-> The `fault` CLI subcommand only controls the **HTTP** protocol's direct
-> fault (`/api/fault/http`). To inject faults on other protocols (DNS, gRPC,
+> `mockly fault set` only sets the **HTTP** protocol's direct fault
+> (`POST /api/fault/http`). `mockly fault clear` clears the direct faults of
+> **every** protocol (`DELETE /api/fault`), and `mockly fault status` shows
+> them all (`GET /api/fault`). To set a fault on another protocol (DNS, gRPC,
 > Redis, Kafka, etc.), use the [Management API](management-api.md#fault-injection) directly
-> (`POST/GET/DELETE /api/fault/{protocol}`) or bundle them into a
+> (`POST/GET/DELETE /api/fault/{protocol}`) or bundle it into a
 > [scenario](../testing/scenarios.md).
 
 ---
@@ -41,6 +43,11 @@ mockly registry    serve [--config <file>] [--listen <addr>] [--storage <dir>] [
 | Flag | Default | Description |
 |---|---|---|
 | `-c, --config <path>` | `mockly.yaml` | Config file path, or a directory containing a `mockly.yaml` plus additional `*.yaml` mock files. Accepted by every command except `mockly registry serve`, which has its own `--config`. |
+
+`mockly --version` (or `-v`, on `mockly` itself, not on a command) prints the
+version, as `mockly version v0.18.0`, and exits. A build from a checkout
+between releases prints its Go pseudo-version, one without version
+information `(devel)`.
 
 On failure a command prints `Error: <message>` once to stderr and exits with
 status 1 (`mockly auth status` uses 1 and 2, see below). The usage text follows
@@ -60,12 +67,46 @@ and merged in first.
 
 | Flag | Description |
 |---|---|
-| `--ui-port <n>` | Override the UI port. |
-| `--api-port <n>` | Override the management API port. |
+| `--api-port <n>` | Override the management API port. The web UI is served on this port too. |
+| `--ui-port <n>` | **Deprecated, ignored.** The web UI is served on the management API port; use `--api-port`. Accepted with a warning. |
 | `--watch` | Watch the config file (and any included files) for changes and reload mocks in place, without restarting. See [Hot-reload](../getting-started/configuration.md#hot-reload-with-watch). |
 | `--deny-yanked` | Fail instead of warning when a pack version in use (pinned exactly or in `mockly.lock`) is [yanked](../packs/using-packs.md#yanked-and-deprecated-packs). Costs one `index.json` request per pack, also when everything is cached, so it can't be combined with `--offline`. |
 | `--frozen-lockfile` | Strict mode for CI: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, never resolve versions or write the lock, and verify every pack against the digests pinned in `mockly.lock`, cached packs included. Packs missing from the cache are still downloaded (unless `--offline`). See [`--frozen-lockfile`](../packs/using-packs.md#-frozen-lockfile). |
 | `--offline` | Never use the network: take every declared pack from `mockly.lock` and the local cache, and fail, naming the pack, if one is not pinned or not cached. `mockly.lock` is not written. With `--frozen-lockfile`, a run guaranteed not to touch the network. See [`--offline`](../packs/using-packs.md#-offline). |
+
+---
+
+## Runtime commands
+
+`list`, `add http`, `add page`, `delete`, `status`, `reset`, `apply`,
+`fault` and `scenario` talk to the management API of a running Mockly. They
+read the config (`-c`, or `-f` for `apply`) only for where that API is:
+`localhost` on `mockly.api.port`, over `https` when `mockly.api.tls.enabled`
+is set. A config that does not load is an error.
+
+Any answer from the API other than `2xx` is an error: the command prints
+`Error: API error <status>: <message>` and exits 1 (`mockly delete` of a mock
+that does not exist, for one). `scenario activate` and `deactivate` name the
+scenario in their error instead. `apply` sends every mock even after one
+fails, prints an `error:` line for each failure, and then exits 1.
+
+**API over TLS.** The API's certificate is verified against the system's
+trusted roots plus the certificate in `mockly.api.tls.cert_file`, when that
+file exists, so a self-signed certificate that Mockly wrote there (see
+[TLS](../getting-started/configuration.md#tls)) is trusted as it is. A
+relative `cert_file` is read from the working directory, as Mockly itself
+reads it. A certificate that is kept only in memory (no `cert_file`) can't be
+verified: the command fails and says so; pass `--insecure` to skip the check.
+
+| Flag | Description |
+|---|---|
+| `--insecure` | When `mockly.api.tls` is enabled, don't verify the API's certificate. |
+
+### `mockly delete <id>`
+
+| Flag | Default | Description |
+|---|---|---|
+| `--protocol <protocol>` | `http` | The protocol whose mock to delete: any protocol of [`/api/mocks/{protocol}`](management-api.md), e.g. `websocket`, `grpc`, `redis`. |
 
 ---
 
@@ -80,6 +121,7 @@ pack that is not pinned or not cached fails validation, which says to run
 | Flag | Description |
 |---|---|
 | `--frozen-lockfile` | Validate the packs as `mockly start --frozen-lockfile` would use them: fail if `mockly.lock` is missing, empty or out of sync with `packs:`, and verify every cached pack against the digests pinned in `mockly.lock`. Never downloads anything. |
+| `--strict` | Fail when your config files have keys Mockly does not read (misspelt, or at the wrong level). Without it they are printed as warnings, with file and line. |
 
 ## `mockly scenario activate|deactivate <id>`
 

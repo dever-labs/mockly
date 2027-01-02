@@ -340,6 +340,88 @@ public class MocklyDriverTests
     }
 
     [Fact]
+    public async Task Lists_ReadNullAsEmpty()
+    {
+        // mockly answers GET /api/mocks/http with `null` when there are no mocks.
+        var handler = new FakeHttpHandler { ResponseBody = "null" };
+        await using var server = CreateTestServer(handler);
+
+        Assert.Empty(await server.ListMocksAsync());
+        Assert.Empty(await server.ListScenariosAsync());
+        Assert.Empty(await server.GetLogsAsync());
+    }
+
+    [Theory]
+    [InlineData("listen tcp :1234: bind: address already in use", true)]
+    [InlineData("Error: EADDRINUSE", true)]
+    [InlineData("listen tcp 127.0.0.1:1234: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.", true)]
+    [InlineData("connection refused", false)]
+    [InlineData("", false)]
+    public void IsPortConflict_RecognisesEachOsMessage(string text, bool expected)
+        => Assert.Equal(expected, MocklyServer.IsPortConflict(text));
+
+    [Fact]
+    public void WriteConfig_QuotesScenarioStringsForYaml()
+    {
+        var writeConfig = typeof(MocklyServer).GetMethod(
+            "WriteConfig", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var scenarios = new List<Scenario>
+        {
+            new Scenario("sc\"1", "a \"quoted\" name", new List<ScenarioPatch>
+            {
+                new ScenarioPatch("m1", 503, "{\"error\":\"down\"}\nline two", "0ms"),
+            }),
+        };
+
+        var configPath = (string)writeConfig.Invoke(null, new object?[] { 9090, 9091, scenarios })!;
+        try
+        {
+            var content = File.ReadAllText(configPath);
+            Assert.Contains("  - id: \"sc\\\"1\"", content);
+            Assert.Contains("    name: \"a \\\"quoted\\\" name\"", content);
+            Assert.Contains("        body: \"{\\\"error\\\":\\\"down\\\"}\\nline two\"", content);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(configPath)!, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"error\":\"down\"}", "\"{\\\"error\\\":\\\"down\\\"}\"")]
+    [InlineData("say \"hi\"", "\"say \\\"hi\\\"\"")]
+    [InlineData("C:\\dir\\file", "\"C:\\\\dir\\\\file\"")]
+    [InlineData("line one\nline two", "\"line one\\nline two\"")]
+    [InlineData("crlf\r\nend", "\"crlf\\r\\nend\"")]
+    [InlineData("a\tb", "\"a\\tb\"")]
+    [InlineData("bell\u0001", "\"bell\\u0001\"")]
+    [InlineData("it's: #not a comment", "\"it's: #not a comment\"")]
+    [InlineData("del\u007f", "\"del\\u007f\"")]
+    [InlineData("nel\u0085", "\"nel\\u0085\"")]
+    [InlineData("c1\u009f", "\"c1\\u009f\"")]
+    [InlineData("ls\u2028ps\u2029", "\"ls\\u2028ps\\u2029\"")]
+    [InlineData("bom\ufeff", "\"bom\\ufeff\"")]
+    // Astral-plane characters are written as is: YAML rejects a surrogate-pair escape.
+    [InlineData("{\"msg\":\"\U0001F389\"}", "\"{\\\"msg\\\":\\\"\U0001F389\\\"}\"")]
+    [InlineData("\U0001D11E \u00e9 \u4e2d", "\"\U0001D11E \u00e9 \u4e2d\"")]
+    public void WriteConfig_EscapesPatchBodyForYaml(string body, string expectedScalar)
+    {
+        var writeConfig = typeof(MocklyServer).GetMethod(
+            "WriteConfig", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var scenarios = new List<Scenario> { new("sc1", "n", [new ScenarioPatch("m1", Body: body)]) };
+
+        var configPath = (string)writeConfig.Invoke(null, new object?[] { 9090, 9091, scenarios })!;
+        try
+        {
+            Assert.Contains($"        body: {expectedScalar}", File.ReadAllText(configPath));
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(configPath)!, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task AddMockAsync_PostsToCorrectEndpoint()
     {
         var handler = new FakeHttpHandler { NextStatusCode = HttpStatusCode.Created };

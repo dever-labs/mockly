@@ -306,6 +306,35 @@ class MocklyDriverTest {
     }
 
     // -------------------------------------------------------------------------
+    // yamlStr
+    // -------------------------------------------------------------------------
+
+    @Test
+    void yamlStrSingleQuotesPlainStrings() {
+        assertEquals("'{\"error\":\"down\"}'", MocklyServer.yamlStr("{\"error\":\"down\"}"));
+        assertEquals("'it''s: #not a comment'", MocklyServer.yamlStr("it's: #not a comment"));
+        assertEquals("'{\"msg\":\"\uD83C\uDF89 \uD834\uDD1E \u00e9\"}'", MocklyServer.yamlStr("{\"msg\":\"\uD83C\uDF89 \uD834\uDD1E \u00e9\"}"));
+        assertEquals("'C:\\dir\\file'", MocklyServer.yamlStr("C:\\dir\\file")); // no escapes in '...'
+    }
+
+    @Test
+    void yamlStrDoubleQuotesControlCharacters() {
+        assertEquals("\"line one\\nline two\"", MocklyServer.yamlStr("line one\nline two"));
+        assertEquals("\"crlf\\r\\nend\"", MocklyServer.yamlStr("crlf\r\nend"));
+        assertEquals("\"a\\tb\"", MocklyServer.yamlStr("a\tb"));
+        assertEquals("\"bell\\u0001\"", MocklyServer.yamlStr("bell\u0001"));
+        assertEquals("\"del\\u007f\"", MocklyServer.yamlStr("del\u007f"));
+        assertEquals("\"nel\\u0085\"", MocklyServer.yamlStr("nel\u0085"));
+        assertEquals("\"c1\\u009f\"", MocklyServer.yamlStr("c1\u009f"));
+        assertEquals("\"ls\\u2028ps\\u2029\"", MocklyServer.yamlStr("ls\u2028ps\u2029"));
+        assertEquals("\"bom\\ufeff\"", MocklyServer.yamlStr("bom\ufeff"));
+        // Astral-plane characters are written as is, never as a surrogate-pair escape.
+        assertEquals("\"\uD83C\uDF89\\n\"", MocklyServer.yamlStr("\uD83C\uDF89\n"));
+        // Once double-quoted, quotes and backslashes are escaped too.
+        assertEquals("\"say \\\"hi\\\"\\n\\\\\"", MocklyServer.yamlStr("say \"hi\"\n\\"));
+    }
+
+    // -------------------------------------------------------------------------
     // writeConfig (via reflection)
     // -------------------------------------------------------------------------
 

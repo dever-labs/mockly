@@ -266,6 +266,12 @@ one of these rules:
 - **It must be valid on its own.** The pack has to pass the same validation as
   any config, and its HTTP mocks may only name listeners the pack itself
   declares.
+- **Every key and value is one Mockly reads.** `mockly pack` refuses a config
+  with a key no setting reads (a misspelling, or a setting at the wrong level)
+  or a value a server does not implement (a DNS record `type: AAA`, say) —
+  warnings anywhere else, but a published version can't be fixed. A consumer
+  whose Mockly differs from the one that built the pack gets warnings for
+  what it does not know, and the pack still loads.
 - **Every entry has an id.** Mocks, rules, files, mailboxes, traps — in every
   protocol — and scenarios each need an `id`, unique within its protocol (or
   among the scenarios). Ids are how consumers override an entry and how

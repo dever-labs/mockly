@@ -13,6 +13,8 @@
     <!-- Detect architecture -->
     <_MocklyArch>x64</_MocklyArch>
     <_MocklyArch Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'">arm64</_MocklyArch>
+    <!-- No windows/arm64 build is released: Windows on Arm runs the x64 binary under emulation. -->
+    <_MocklyArch Condition="$([MSBuild]::IsOSPlatform('Windows'))">x64</_MocklyArch>
 
     <!-- Compose the NuGet RID and binary filename -->
     <_MocklyRID>$(_MocklyOS)-$(_MocklyArch)</_MocklyRID>

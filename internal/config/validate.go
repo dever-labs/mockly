@@ -11,14 +11,22 @@ import (
 )
 
 // Validate performs structural checks on a loaded Config beyond plain YAML
-// parsing: duplicate mock IDs within a single protocol's mock list, and
-// invalid regular expressions in any regex-capable field. It returns one
-// error per problem found (nil/empty when the config is valid).
+// parsing: duplicate mock IDs within a single protocol's mock list, invalid
+// regular expressions in any regex-capable field, and more (see
+// ValidateStructure), plus settings with a value their server does not
+// implement (see ValidateValues). It returns one error per problem found
+// (nil/empty when the config is valid).
 //
 // This is used by `mockly config validate` (see cmd/mockly) to let a config
 // be checked without starting any servers, but is safe to call on any loaded
 // Config.
 func Validate(cfg *Config) []error {
+	return append(ValidateStructure(cfg), ValidateValues(cfg)...)
+}
+
+// ValidateStructure is Validate without ValidateValues: the problems that
+// would break a server or make the config mean nothing coherent.
+func ValidateStructure(cfg *Config) []error {
 	var errs []error
 	errs = append(errs, validateDuplicateIDs(cfg)...)
 	errs = append(errs, validateRegexes(cfg)...)
@@ -31,11 +39,63 @@ func Validate(cfg *Config) []error {
 	errs = append(errs, validateWebSocketPaths(cfg)...)
 	// The servers packs run on ports of their own are configs of their own.
 	for _, own := range cfg.PackServers {
-		for _, err := range Validate(&Config{Protocols: own.Protocols}) {
+		for _, err := range ValidateStructure(&Config{Protocols: own.Protocols}) {
 			errs = append(errs, fmt.Errorf("pack %s: %w", own.Label, err))
 		}
 	}
 	return errs
+}
+
+// Warnings returns what is probably a mistake in cfg but not necessarily
+// one: a scenario patch of a mock id the config does not define (the mock
+// may be added through the management API later).
+func Warnings(cfg *Config) []string {
+	return scenarioPatchWarnings(cfg)
+}
+
+// scenarioPatchWarnings reports every local scenario patch whose mock_id no
+// HTTP or GraphQL mock of the config has — those are the mocks a patch
+// applies to (see scenarios.Store.PatchFor). It is a warning, not an error:
+// the SDKs write a config with scenarios and add the mocks through the
+// management API once the server is up, and so may anyone. A pack's
+// scenarios are held to the pack's own mocks by the pack merge instead.
+func scenarioPatchWarnings(cfg *Config) []string {
+	var out []string
+	if len(cfg.Scenarios) == 0 {
+		return out
+	}
+	defined := map[string]bool{}
+	patchableIDs(cfg.Protocols, defined)
+	for _, own := range cfg.PackServers {
+		patchableIDs(own.Protocols, defined)
+	}
+	for i, sc := range cfg.Scenarios {
+		if sc.Source != "" {
+			continue
+		}
+		for j, p := range sc.Patches {
+			if !defined[p.MockID] {
+				out = append(out, fmt.Sprintf("scenarios[%d].patches[%d]: scenario %q patches mock %q, which no HTTP or GraphQL mock of the config has (patches apply to those only); fine if that mock is added through the management API",
+					i, j, sc.ID, p.MockID))
+			}
+		}
+	}
+	return out
+}
+
+// patchableIDs adds to ids the id of every mock a scenario patch can apply
+// to: the HTTP and GraphQL mocks.
+func patchableIDs(p ProtocolsConfig, ids map[string]bool) {
+	if p.HTTP != nil {
+		for _, m := range p.HTTP.Mocks {
+			ids[m.ID] = true
+		}
+	}
+	if p.GraphQL != nil {
+		for _, m := range p.GraphQL.Mocks {
+			ids[m.ID] = true
+		}
+	}
 }
 
 // validateWebSocketPaths requires every mock of an enabled WebSocket server

@@ -16,10 +16,10 @@ protocols:
       - id: get-token
         command: GET
         key: "token:*"
+        delay: 5ms         # wait before responding
         response:
           type: bulk
           value: "abc123"
-          delay: 5ms
 ```
 
 ## Stateful mode

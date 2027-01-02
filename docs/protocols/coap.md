@@ -14,7 +14,7 @@ protocols:
         response:
           code: "2.05"
           payload: "23.5"
-          content_format: 0   # text/plain
+          content_format: 50   # application/json
 
       - id: region-sensor
         method: GET
@@ -30,6 +30,10 @@ protocols:
           code: "2.05"
           payload: "ok"
 ```
+
+`{name}` segments in `path` are captured and rendered with `{{.request.params.name}}` in `payload`.
+
+`code` is any `c.dd` response code with class 2–5 (e.g. `2.03`, `4.01`, `5.03`); anything else is sent as `4.04`. `content_format` is sent as the Content-Format option (a number from the CoAP Content-Formats registry, e.g. `50` for `application/json`, up to 65535). It can't select `0` (`text/plain`): omitting `content_format` sends no Content-Format option. A confirmable request is answered with a piggybacked ACK, a non-confirmable one with a non-confirmable response.
 
 ## See also
 

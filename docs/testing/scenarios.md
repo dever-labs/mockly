@@ -5,6 +5,17 @@ Scenarios let you pre-define named mock overrides and activate/deactivate them a
 ## Define in config
 
 ```yaml
+protocols:
+  http:
+    enabled: true
+    mocks:
+      - id: charge
+        request: { method: POST, path: /charge }
+        response: { status: 200, body: '{"status":"charged"}' }
+      - id: refund
+        request: { method: POST, path: /refund }
+        response: { status: 200, body: '{"status":"refunded"}' }
+
 scenarios:
   - id: payment-timeout
     name: Payment Gateway Timeout
@@ -16,6 +27,11 @@ scenarios:
       - mock_id: refund
         disabled: true   # Removes this endpoint entirely
 ```
+
+Patches apply to HTTP and GraphQL mocks. `mockly start` and `mockly config
+validate` warn about a `mock_id` that no HTTP or GraphQL mock of the config (or
+of one of its packs) has — usually a typo — but accept it: the mock may be
+added through the management API once the server runs, as the SDKs do.
 
 ## Control via CLI
 
@@ -43,6 +59,14 @@ curl http://localhost:9091/api/scenarios/active
 Scenarios can bundle protocol faults alongside mock patches — activating a scenario sets both atomically:
 
 ```yaml
+protocols:
+  http:
+    enabled: true
+    mocks:
+      - id: get-user
+        request: { method: GET, path: "/users/{id}" }
+        response: { status: 200, body: '{"id":"{{.request.params.id}}"}' }
+
 scenarios:
   - id: backend-degraded
     name: Backend Degraded

@@ -16,6 +16,15 @@
   Directory to place the binary (default: $env:LOCALAPPDATA\mockly). Can
   also be set via the INSTALL_DIR environment variable.
 
+.PARAMETER BaseUrl
+  Where release assets are downloaded from, e.g. an Artifactory mirror of
+  GitHub releases (default: https://github.com/dever-labs/mockly/releases/download).
+  Assets are fetched from <BaseUrl>/<Version>/<asset>, as the SDKs do. Can
+  also be set via the MOCKLY_DOWNLOAD_BASE_URL environment variable. "latest"
+  is still resolved on GitHub, so set the version with a mirror. Must be
+  https:// unless the MOCKLY_ALLOW_INSECURE_DOWNLOAD environment variable
+  is 1.
+
 .EXAMPLE
   irm https://raw.githubusercontent.com/dever-labs/mockly/main/install.ps1 | iex
 
@@ -29,7 +38,8 @@
 [CmdletBinding()]
 param(
   [string]$Version = $(if ($env:MOCKLY_VERSION) { $env:MOCKLY_VERSION } else { "latest" }),
-  [string]$InstallDir = $(if ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { "$env:LOCALAPPDATA\mockly" })
+  [string]$InstallDir = $(if ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { "$env:LOCALAPPDATA\mockly" }),
+  [string]$BaseUrl = $(if ($env:MOCKLY_DOWNLOAD_BASE_URL) { $env:MOCKLY_DOWNLOAD_BASE_URL } else { "https://github.com/dever-labs/mockly/releases/download" })
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,8 +68,17 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 
 # ── Download ───────────────────────────────────────────────────────────────
 $BinaryName = "mockly-windows-$Arch.exe"
-$DownloadUrl = "https://github.com/$Repo/releases/download/$Version/$BinaryName"
-$ChecksumsUrl = "https://github.com/$Repo/releases/download/$Version/checksums.txt"
+$BaseUrl = $BaseUrl.TrimEnd("/")
+# checksums.txt comes from the same place as the binary, so it only catches a
+# corrupted download, not a tampered one, over a connection anyone can change.
+if (-not $BaseUrl.StartsWith("https://", [StringComparison]::OrdinalIgnoreCase)) {
+  if ($env:MOCKLY_ALLOW_INSECURE_DOWNLOAD -ne "1") {
+    throw "The download base URL must be an https:// URL: $BaseUrl`nSet `$env:MOCKLY_ALLOW_INSECURE_DOWNLOAD = '1' to download over it anyway."
+  }
+  Write-Warning "Downloading over an insecure connection ($BaseUrl); the checksum does not protect against tampering."
+}
+$DownloadUrl = "$BaseUrl/$Version/$BinaryName"
+$ChecksumsUrl = "$BaseUrl/$Version/checksums.txt"
 $TmpFile = New-TemporaryFile
 $TmpChecksums = New-TemporaryFile
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/dever-labs/mockly/internal/config"
+	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
@@ -157,6 +159,9 @@ func (s *Server) unknownServiceHandler(_ interface{}, stream grpc.ServerStream) 
 			msg = "fault injected"
 		}
 		code := codes.Unavailable
+		if n, err := strconv.Atoi(fault.Code); err == nil && n >= 1 && n <= 16 {
+			code = codes.Code(n) // a numeric status code
+		}
 		switch strings.ToUpper(fault.Code) {
 		case "NOT_FOUND":
 			code = codes.NotFound
@@ -490,7 +495,7 @@ func (s *Server) findMock(method string) (config.GRPCMock, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, m := range s.mocks {
-		if m.Method == method || m.Method == "*" {
+		if (m.Method == method || m.Method == "*") && engine.MatchState(m.State, s.store, m.Source) {
 			return m, true
 		}
 	}

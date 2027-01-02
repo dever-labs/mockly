@@ -45,6 +45,11 @@ protocols:
               - response: {echo: 2}
 ```
 
+Mocks are matched by method name in config order (`method: "*"` matches any
+method). A mock with `state: {key: ..., value: ...}` only matches while that
+state key has that value, so several mocks for one method can take turns;
+when none matches, the call fails with `Unimplemented`.
+
 Any `stream` entry may set `error` instead of `response` to end the call
 early with a gRPC status, same shape as the top-level `error` field.
 

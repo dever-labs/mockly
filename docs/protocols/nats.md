@@ -15,7 +15,16 @@ protocols:
           payload: '{"received":"{{ .body }}"}'
 ```
 
-Subject wildcards: `*` matches a single token, `>` matches the remainder (must be last), and `{name}` captures a single token for use in response templates and logs — e.g. `orders.{id}.created`.
+Subject wildcards: `*` matches a single token, `>` matches the remainder (must be last), and `{name}` captures a single token for use in response templates and logs — e.g. `orders.{id}.created`. A capture is rendered with `{{.request.params.name}}` in both `response.subject` and `response.payload`; `{{ .body }}` is the request payload. `response.delay` waits before the response is sent.
+
+```yaml
+      - id: order-ack-by-id
+        subject: "orders.{id}.created"
+        response:
+          subject: "orders.{{.request.params.id}}.ack"
+          payload: '{"id":"{{.request.params.id}}"}'
+          delay: 200ms
+```
 
 For request/reply (`nats.Request(...)`), omit `response.subject`: Mockly replies directly on the caller's reply-to subject.
 
@@ -53,6 +62,8 @@ protocols:
       kv_buckets:
         - bucket: config
 ```
+
+With `store_dir` set, streams, KV buckets and their contents persist in that directory across restarts; without it they live in a temp directory that is removed when Mockly stops. Declared `streams`/`kv_buckets` that already exist in the store are reused.
 
 `streams`/`kv_buckets` are an optional convenience for a ready-to-use demo config — any real client can also create streams, consumers, and KV buckets itself via the standard JetStream management API.
 

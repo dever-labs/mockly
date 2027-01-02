@@ -5,7 +5,8 @@
 # script, optionally writes a new mockly.lock (the content of write-lock
 # beside this script) the way `mockly start` does when it resolves packs,
 # and serves the management API's /api/protocols until it is killed (or,
-# with a hang file beside this script, never serves it).
+# with a hang file beside this script, never serves it). See starts.log and
+# conflict below for the port-conflict retry.
 import http.server
 import json
 import os
@@ -56,6 +57,22 @@ write_lock = os.path.join(here, "write-lock")
 if os.path.exists(write_lock):
     with open(write_lock) as src, open(lock, "w") as dst:
         dst.write(src.read())
+
+# Every start appends its api port to starts.log; while a conflict file beside
+# this script holds a count above zero, a start takes one off it and exits the
+# way mockly does when a port it was given is taken.
+with open(os.path.join(here, "starts.log"), "a") as f:
+    f.write(str(api_port) + "\n")
+conflict = os.path.join(here, "conflict")
+if os.path.exists(conflict):
+    with open(conflict) as f:
+        left = int(f.read().strip() or "0")
+    if left > 0:
+        with open(conflict, "w") as f:
+            f.write(str(left - 1))
+        sys.stderr.write("Error: http mock server listen :%s (listener default): "
+                         "listen tcp :%s: bind: address already in use\n" % (api_port, api_port))
+        sys.exit(1)
 
 fail = os.path.join(here, "fail")
 if os.path.exists(fail):

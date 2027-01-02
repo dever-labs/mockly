@@ -66,12 +66,26 @@ async function resolveVersion(version) {
     return version;
   }
   core_log('Resolving latest mockly version...');
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'mockly-setup-mockly-action',
-    },
-  });
+  // github.com/<repo>/releases/latest redirects to .../releases/tag/<tag>.
+  // Unlike the REST API it is not subject to the 60-requests-an-hour limit
+  // on unauthenticated calls, which runners sharing an IP (notably macOS)
+  // run into.
+  const page = await fetch(`https://github.com/${REPO}/releases/latest`, {
+    method: 'HEAD',
+    headers: { 'User-Agent': 'mockly-setup-mockly-action' },
+  }).catch(() => null);
+  const m = page && page.ok && /\/releases\/tag\/([^/?#]+)$/.exec(page.url);
+  if (m) {
+    return decodeURIComponent(m[1]);
+  }
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'mockly-setup-mockly-action',
+  };
+  if (process.env.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers });
   if (!res.ok) {
     throw new Error(`Failed to resolve latest version: HTTP ${res.status}`);
   }

@@ -4,6 +4,9 @@ Mockly is driven by a YAML config file. Every section is optional.
 
 ```yaml
 mockly:
+  # ui:
+  #   enabled: true # Serve the web UI, on the management API port (default: true).
+  #                 # (ui.port is deprecated and ignored.)
   api:
     port: 9091   # Management API + Web UI port (default: 9091)
     # cors:      # CORS for the management API. Defaults to wide-open ("*").
@@ -109,6 +112,28 @@ scenarios:
         status: 503
         body: '{"error":"auth unavailable"}'
 ```
+
+### Unknown keys and invalid values
+
+A key Mockly does not read — a misspelling like `reponse:`, or a setting at
+the wrong level — is ignored, and reported as a warning with its file, line
+and place in the config, in every file `include:` or directory mode merges in
+too (top-level `x-...` keys, which hold YAML anchors, are left alone):
+
+```
+warn: mockly.yaml:17: unknown key "protocols.http.mocks[0].reponse" is ignored (did you mean "response"?)
+```
+
+`mockly config validate --strict` turns these warnings into a failure, for CI.
+
+Settings that take one of a fixed set of values (a DNS record `type`, a Redis
+`response.type`, an SNMP `type`, an HTTP `auth.type`, `sequence_exhausted`, an
+MQTT `qos`, a fault's `rcode`/`code`, ...) are checked when the config is
+loaded by `mockly start` and `mockly config validate`: an unsupported value is
+an error that lists the valid ones. (In a [pack](../packs/index.md) they are
+only warnings, as you can't fix someone else's published pack; `mockly pack`
+refuses them.) A scenario patch whose `mock_id` no HTTP or GraphQL mock has is
+a warning: the mock may still be added through the management API.
 
 ## Path matching
 
@@ -528,6 +553,11 @@ tls:
     client_auth: true
     uris: [spiffe://example.org/ns/default/sa/mockly]
 ```
+
+With `mockly.api.tls` enabled, the [runtime CLI commands](../reference/cli.md#runtime-commands)
+(`mockly list`, `mockly fault`, ...) reach the API over https and trust the
+certificate in `mockly.api.tls.cert_file`; with an in-memory certificate they
+need `--insecure`.
 
 All `generate` fields are optional; omitted ones fall back to
 `common_name: localhost`, `dns_names: [localhost]`,

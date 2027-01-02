@@ -2,6 +2,7 @@ package openapi
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +112,78 @@ func TestUniqueID_AppendsSuffixOnCollision(t *testing.T) {
 		if ids[i] != want[i] {
 			t.Errorf("uniqueID call %d = %q, want %q", i, ids[i], want[i])
 		}
+	}
+}
+
+// TestGenerate_Examples covers where a response body comes from: the media
+// type's example, its named examples (the first by name with an inline
+// value, also through a $ref), and, for non-JSON types, a string example
+// served verbatim rather than JSON-encoded.
+func TestGenerate_Examples(t *testing.T) {
+	res, err := Generate("testdata/examples.yaml")
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	byID := map[string]int{}
+	for i, m := range res.Mocks {
+		byID[m.ID] = i
+	}
+	body := func(id string) string {
+		t.Helper()
+		i, ok := byID[id]
+		if !ok {
+			t.Fatalf("no mock %q; got %+v", id, res.Mocks)
+		}
+		return res.Mocks[i].Response.Body.Literal
+	}
+	jsonBody := func(id string) map[string]any {
+		t.Helper()
+		var v map[string]any
+		if err := json.Unmarshal([]byte(body(id)), &v); err != nil {
+			t.Fatalf("%s: body %q is not a JSON object: %v", id, body(id), err)
+		}
+		return v
+	}
+
+	if v := jsonBody("mediaexample"); v["name"] != "from-media-example" || v["id"] != float64(7) {
+		t.Errorf("mediaexample body = %v, want the media type's example", v)
+	}
+	if v := jsonBody("namedexamples"); v["name"] != "from-named-example" {
+		t.Errorf("namedexamples body = %v, want the first named example with an inline value", v)
+	}
+	if v := jsonBody("refexample"); v["name"] != "from-components" {
+		t.Errorf("refexample body = %v, want the $ref'd example", v)
+	}
+	if got := body("jsonstringexample"); got != `{"type":"about:blank","status":200}` {
+		t.Errorf("jsonstringexample body = %q, want the JSON string example as-is (not encoded again)", got)
+	}
+	for id, want := range map[string]string{
+		"xmlexample":    "<pet><id>1</id></pet>",
+		"textexamples":  "hello, world",
+		"textschema":    "id,name\n1,rex",
+		"binaryexample": "raw-bytes",
+	} {
+		if got := body(id); got != want {
+			t.Errorf("%s body = %q, want %q verbatim", id, got, want)
+		}
+	}
+	for id, ct := range map[string]string{"xmlexample": "application/xml", "textexamples": "text/plain", "binaryschema": "image/png"} {
+		if got := res.Mocks[byID[id]].Response.Headers["Content-Type"]; got != ct {
+			t.Errorf("%s Content-Type = %q, want %q", id, got, ct)
+		}
+	}
+
+	// A structured value for an XML type keeps being JSON-encoded, as
+	// before: closer to the intended payload than no body.
+	if v := jsonBody("xmlobjectschema"); v["id"] != float64(0) {
+		t.Errorf("xmlobjectschema body = %v, want the schema's value JSON-encoded", v)
+	}
+
+	// A binary type without a string example: empty, with a warning.
+	if got := body("binaryschema"); got != "" {
+		t.Errorf("binaryschema body = %q, want empty", got)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "GET /binary-schema:") {
+		t.Errorf("warnings = %q, want exactly one, for GET /binary-schema", res.Warnings)
 	}
 }

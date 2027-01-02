@@ -1,5 +1,13 @@
 name: Elixir client CI
 
+# The Elixir module's format check and unit tests. These talk to a fake API
+# (test/support/fake_api.ex), not to Mockly, so no server code is under test
+# here and cmd/ or internal/config/ changes can't change their result;
+# internal/api/ is listed so an API change re-runs them against the fake that
+# must match it. The tests against a real Mockly (the :integration tag, the
+# image built from the checkout) run in ci.yml's test-testcontainers job, which
+# has no path filter and so runs on every pull request.
+
 on:
   push:
     branches: [main]

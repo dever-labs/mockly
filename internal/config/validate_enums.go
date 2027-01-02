@@ -65,8 +65,9 @@ var (
 	// httpserver compares against the SequenceExhausted* constants exactly.
 	sequenceExhaustedValues = enum{values: []string{SequenceExhaustedHoldLast, SequenceExhaustedLoop, SequenceExhaustedNotFound}, optional: true}
 	// dnsserver.buildRRs answers these types; any other never matches a
-	// query it can answer.
-	dnsRecordTypes = enum{values: []string{"A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"}, foldCase: true}
+	// query it can answer. validate_enums_server_test.go checks these
+	// lists against the servers' switch statements.
+	dnsRecordTypes = enum{values: []string{"A", "AAAA", "CNAME", "MX", "TXT", "NS", "PTR", "SRV"}, foldCase: true}
 	// redisserver.writeRedisResponse; "" is a bulk string.
 	redisResponseTypes = enum{values: []string{"string", "bulk", "integer", "array", "error", "nil"}, aliases: []string{"int", "err", "null"}, foldCase: true, optional: true}
 	// redisserver: anything but "stateful" is the static mocks alone.

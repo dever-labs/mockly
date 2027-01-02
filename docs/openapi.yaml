@@ -8,6 +8,7 @@ info:
     below has is answered `404` (`NotFound`), and an operation's path with a
     method it does not take `405` (`MethodNotAllowed`), also when the web UI
     is served on the same port. `HEAD` is answered like `GET`, without a body.
+    A list that is empty is `[]`, never `null`.
   version: "1.0.0"
   license:
     name: MIT

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -1539,6 +1540,9 @@ func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestTimeout, body)
 		return
 	}
+	if entries == nil {
+		entries = []logger.Entry{}
+	}
 	writeJSON(w, http.StatusOK, callSummary{
 		MockID: mockID,
 		Pack:   pack,
@@ -1550,6 +1554,11 @@ func (s *Server) waitHTTPCalls(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
+	// An empty list is [], not null: a nil slice (no mocks, no messages)
+	// would otherwise encode as null.
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice && rv.IsNil() {
+		v = []struct{}{}
+	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }

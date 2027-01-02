@@ -28,7 +28,20 @@ protocols:
           reason: "OK"
 ```
 
-If your SIP URI includes path segments, named captures are available in response templates, for example `{{.request.params.user}}` with a pattern like `sip:gateway.example.com/users/{user}`.
+If your SIP URI includes path segments, named captures are available in response templates (`response.body` and `response.headers` values), for example `{{.request.params.user}}` with a pattern like `sip:gateway.example.com/users/{user}`:
+
+```yaml
+      - id: register-user
+        method: REGISTER
+        uri: "sip:gateway.example.com/users/{user}"
+        response:
+          status: 200
+          headers:
+            X-User: "{{.request.params.user}}"
+          body: "registered {{.request.params.user}}"
+```
+
+Responses copy every `Via` header in order plus `From`, `Call-ID` and `CSeq`, and copy `To` with a `tag` added when the request's has none (derived from the Call-ID, so a retransmission gets the same tag). Header names are read case-insensitively and in their compact forms (`v`, `f`, `t`, `i`, `l`, …). An `ACK` is never answered, as RFC 3261 requires.
 
 ## See also
 

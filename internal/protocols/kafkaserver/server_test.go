@@ -81,7 +81,7 @@ func TestHandleRequest_ApiVersions(t *testing.T) {
 	if err := binary.Read(body, binary.BigEndian, &numAPIs); err != nil {
 		t.Fatalf("read API count: %v", err)
 	}
-	wantKeys := map[int16]bool{0: true, 1: true, 3: true, 18: true}
+	wantKeys := map[int16]bool{0: true, 1: true, 2: true, 3: true, 18: true}
 	gotKeys := map[int16]bool{}
 	for i := int32(0); i < numAPIs; i++ {
 		var key, minVer, maxVer int16
@@ -95,7 +95,7 @@ func TestHandleRequest_ApiVersions(t *testing.T) {
 	}
 	for key := range wantKeys {
 		if !gotKeys[key] {
-			t.Fatalf("ApiVersions response missing apiKey %d (supported keys: Produce=0, Fetch=1, Metadata=3, ApiVersions=18)", key)
+			t.Fatalf("ApiVersions response missing apiKey %d (supported keys: Produce=0, Fetch=1, ListOffsets=2, Metadata=3, ApiVersions=18)", key)
 		}
 	}
 }
@@ -147,7 +147,7 @@ func TestHandleRequest_Metadata(t *testing.T) {
 		t.Fatalf("topic count = %d, want 2", numTopics)
 	}
 	for i := int32(0); i < numTopics; i++ {
-		var topicErr int16
+		var topicErr int16 // Metadata v0 topic: error, name, partitions (no is_internal)
 		_ = binary.Read(body, binary.BigEndian, &topicErr)
 		topic := readKafkaString(body)
 		if topicErr != 0 {
@@ -156,8 +156,6 @@ func TestHandleRequest_Metadata(t *testing.T) {
 		if topic != "orders" && topic != "payments" {
 			t.Fatalf("unexpected topic %q in Metadata response", topic)
 		}
-		isInternal := make([]byte, 1)
-		_, _ = body.Read(isInternal)
 		var numPartitions int32
 		_ = binary.Read(body, binary.BigEndian, &numPartitions)
 		if numPartitions != 1 {
@@ -179,6 +177,9 @@ func TestHandleRequest_Metadata(t *testing.T) {
 		_ = binary.Read(body, binary.BigEndian, &replica)
 		_ = binary.Read(body, binary.BigEndian, &isrCount)
 		_ = binary.Read(body, binary.BigEndian, &isr)
+	}
+	if body.Len() != 0 {
+		t.Fatalf("%d unread bytes after the last topic: the response doesn't match Metadata v0", body.Len())
 	}
 }
 

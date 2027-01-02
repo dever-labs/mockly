@@ -31,6 +31,16 @@ protocols:
           - daily-report
 ```
 
+`STOR` uploads are accepted and discarded: they never become files that
+`LIST`, `NLST` or `RETR` can see. An upload over 64 MiB is aborted with
+`552`. A user restricted by `allowed_files` may only `STOR` over one of its
+allowed files' paths (any other path gets `550`); unrestricted users may
+upload to any path. A client that doesn't open the passive data connection
+within 30 seconds, or lets an upload or download sit idle (no data moving)
+for that long, gets `425`/`426` and
+the control connection stays usable. `NLST` lists bare file names, filtered
+by `allowed_files` like `LIST`.
+
 `passive_port_start` (default `50000`) controls the port range used for PASV
 data connections: Mockly binds the first free port in a 1000-port window
 starting there, instead of letting the OS pick a random ephemeral port. Set

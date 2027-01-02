@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emersion/go-sasl"
 	gosmtp "github.com/emersion/go-smtp"
 	"github.com/rs/xid"
 
@@ -197,8 +198,42 @@ type session struct {
 	to     []string
 }
 
-func (s *session) AuthPlain(username, password string) error {
-	return nil // accept any credentials
+// AuthMechanisms advertises the AUTH mechanisms the mock accepts. AUTH is
+// optional: a client may also send mail without authenticating.
+func (s *session) AuthMechanisms() []string {
+	return []string{sasl.Plain, sasl.Login}
+}
+
+// Auth accepts any credentials for PLAIN and LOGIN.
+func (s *session) Auth(mech string) (sasl.Server, error) {
+	switch mech {
+	case sasl.Plain:
+		return sasl.NewPlainServer(func(identity, username, password string) error {
+			return nil // accept any credentials
+		}), nil
+	case sasl.Login:
+		return &loginServer{}, nil
+	}
+	return nil, gosmtp.ErrAuthUnknownMechanism
+}
+
+// loginServer is the server side of the (non-standard but widely used)
+// LOGIN mechanism, which go-sasl only implements for clients: it prompts for
+// a username then a password, and accepts any. A client may send the
+// username as its initial response.
+type loginServer struct {
+	gotUsername bool
+}
+
+func (l *loginServer) Next(response []byte) (challenge []byte, done bool, err error) {
+	if l.gotUsername {
+		return nil, true, nil // the password: accept anything
+	}
+	if response == nil {
+		return []byte("Username:"), false, nil // no initial response
+	}
+	l.gotUsername = true
+	return []byte("Password:"), false, nil
 }
 
 func (s *session) Mail(from string, opts *gosmtp.MailOptions) error {

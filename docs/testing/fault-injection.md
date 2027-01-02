@@ -75,16 +75,16 @@ curl http://localhost:9091/api/fault/dns/effective
 | `http` | `status`, `body`, `delay`, `delay_range`, `error_rate`, `rate_limit`, `abort`, `truncate_body` | HTTP status code (default 503); `delay_range: {min, max}` jitters the delay instead of a fixed value; `rate_limit: {requests_per_second, over_limit_status, body}` returns `over_limit_status` (default 429) once the trailing 1s window is exceeded; `abort: true` closes the connection immediately with a TCP reset and no response, simulating a crashed server; `truncate_body: <n>` sends only the first `n` bytes of the response body then abruptly closes the connection, simulating a mid-transfer crash — both are API/scenario-only (no `mockly fault set` CLI flag) |
 | `graphql` | `status`, `body`, `delay`, `error_rate` | HTTP status code (default 503) |
 | `websocket` | `close_code`, `message`, `delay`, `error_rate` | WS close code (default 1011) |
-| `grpc` | `code`, `message`, `delay`, `error_rate` | `UNAVAILABLE` \| `NOT_FOUND` \| `DEADLINE_EXCEEDED` \| `PERMISSION_DENIED` \| `RESOURCE_EXHAUSTED` \| `INTERNAL` |
+| `grpc` | `code`, `message`, `delay`, `error_rate` | `UNAVAILABLE` \| `NOT_FOUND` \| `DEADLINE_EXCEEDED` \| `PERMISSION_DENIED` \| `RESOURCE_EXHAUSTED` \| `INTERNAL`, or a numeric status code 1-16 (default `UNAVAILABLE`) |
 | `tcp` | `response`, `delay`, `error_rate` | Send `response` bytes then close (default: just close) |
 | `redis` | `error`, `delay`, `error_rate` | Raw Redis error string e.g. `"LOADING"` (default `"ERR fault injected"`) |
-| `dns` | `rcode`, `delay`, `error_rate` | `NXDOMAIN` \| `SERVFAIL` \| `REFUSED` \| `NOTIMP` \| `FORMERR` (default `SERVFAIL`) |
+| `dns` | `rcode`, `delay`, `error_rate` | `NXDOMAIN` \| `SERVFAIL` \| `REFUSED` \| `NOTIMP` \| `FORMERR`, or a numeric RCODE 1-15 (default `SERVFAIL`) |
 | `smtp` | `code`, `message`, `delay`, `error_rate` | SMTP code e.g. 421, 450, 550 (default 421) |
 | `imap` | `response`, `message`, `delay`, `error_rate` | `NO` \| `BAD` \| `BYE` (default `NO`) |
 | `ftp` | `code`, `message`, `delay`, `error_rate` | FTP code e.g. 421, 530, 550 (default 421) |
 | `ldap` | `result_code`, `message`, `delay`, `error_rate` | LDAP result code: 32=NO_SUCH_OBJECT, 49=INVALID_CREDENTIALS, 50=INSUFFICIENT_ACCESS, 52=UNAVAILABLE (default 52) |
 | `kafka` | `error_code`, `delay`, `error_rate` | Kafka error code: 3=UNKNOWN_TOPIC, 5=LEADER_NOT_AVAILABLE, 7=REQUEST_TIMED_OUT (default 5) |
-| `memcached` | `error_type`, `message`, `delay`, `error_rate` | `SERVER_ERROR` \| `CLIENT_ERROR` (default `SERVER_ERROR`) |
+| `memcached` | `error_type`, `message`, `delay`, `error_rate` | `SERVER_ERROR` \| `CLIENT_ERROR` \| `ERROR` (default `SERVER_ERROR`) |
 | `stomp` | `message`, `delay`, `error_rate` | Sends STOMP ERROR frame |
 | `amqp` | `delay`, `error_rate` | Silently drops message delivery |
 | `mqtt` | `delay`, `error_rate` | Silently drops response publish |

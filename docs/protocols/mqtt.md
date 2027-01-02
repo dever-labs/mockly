@@ -13,21 +13,26 @@ protocols:
     protocol_version: "5.0"
     mocks:
       - id: command-ack
-        topic: "devices/+/command"
+        topic: "devices/{device_id}/command"
         response:
-          topic: "devices/+/ack"
-          payload: '{"status":"ok"}'
+          topic: "devices/{{.request.params.device_id}}/ack"
+          payload: '{"device":"{{.request.params.device_id}}","status":"ok"}'
           qos: 1
 ```
 
 Topic wildcards: `+` matches a single segment, `#` matches everything below. `{name}` captures a single segment value for use in response templates and logs.
 
+`response.topic` is a topic *name*, so it must not contain `+` or `#`: the broker refuses such a publish (it is logged as `PUBLISH_ERR`) and subscribers receive nothing. To answer on a topic derived from the request, capture the segment with `{name}` as above and render it with `{{.request.params.name}}`. When `response.topic` is omitted, the response goes to the request topic plus `/response`.
+
+Other response fields: `qos` (0–2) is the QoS the response is published at, `retain: true` makes the broker keep it as the topic's retained message for subscribers that arrive later, and `delay` waits before publishing. `{{.body}}` is the request payload as a string.
+
 ```yaml
-      - id: device-command
-        topic: "devices/{device_id}/command"
+      - id: status
+        topic: "status/request"
         response:
-          topic: "devices/{{.request.params.device_id}}/ack"
-          payload: '{"device":"{{.request.params.device_id}}","status":"ok"}'
+          topic: "status/current"
+          payload: "online"
+          retain: true
 ```
 
 ## See also

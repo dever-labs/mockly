@@ -432,7 +432,7 @@ func (p *packProject) install(ctx context.Context, specs []pack.Spec, opts pack.
 // the effective config and proj.merged the per-pack summary (nil when the
 // config declares no packs).
 //
-// The --ui-port/--api-port overrides are applied here, before anything else
+// The --api-port override is applied here, before anything else
 // looks at the config, so the conflict pre-check sees the ports Mockly will
 // really bind.
 //
@@ -443,9 +443,6 @@ func loadEffectiveProject(ctx context.Context, path string, opts pack.InstallOpt
 	proj, err := loadPackProject(path)
 	if err != nil {
 		return nil, err
-	}
-	if uiPort > 0 {
-		proj.cfg.Mockly.UI.Port = uiPort
 	}
 	if apiPort > 0 {
 		proj.cfg.Mockly.API.Port = apiPort
@@ -478,14 +475,12 @@ func printPackSummary(w io.Writer, merged *pack.MergeResult) {
 }
 
 // localFootprint is what the local config itself binds: its protocols plus
-// Mockly's own management UI/API ports, which a pack must not take either.
+// Mockly's own management API port (which also serves the web UI), which a
+// pack must not take either.
 func localFootprint(cfg *config.Config) pack.Footprint {
 	fp := pack.ComputeFootprint(cfg)
 	if cfg.Mockly.API.Port > 0 {
 		fp["mockly management API"] = []pack.Endpoint{{Port: cfg.Mockly.API.Port}}
-	}
-	if cfg.Mockly.UI.Enabled && cfg.Mockly.UI.Port > 0 {
-		fp["mockly UI"] = []pack.Endpoint{{Port: cfg.Mockly.UI.Port}}
 	}
 	return fp
 }

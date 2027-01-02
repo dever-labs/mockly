@@ -12,8 +12,7 @@ vars:
 
 mockly:
   ui:
-    enabled: true
-    port: 9090       # Reserved for a future standalone UI listener; currently has no effect
+    enabled: true    # The web UI is served on the API port below (ui.port is deprecated and ignored)
   api:
     port: 9091       # The management REST API and Web UI are both served here
     # tls:           # Uncomment to enable HTTPS on the management API

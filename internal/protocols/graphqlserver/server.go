@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
 	"net"
 	"net/http"
 	"regexp"
@@ -108,17 +110,12 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 
-	var req graphqlRequest
-
-	if r.Method == http.MethodGet {
-		req.Query = r.URL.Query().Get("query")
-		req.OperationName = r.URL.Query().Get("operationName")
-	} else {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			http.Error(w, `{"errors":[{"message":"invalid JSON body"}]}`, http.StatusBadRequest)
-			return
-		}
+	req, errMsg := parseGraphQLRequest(r)
+	if errMsg != "" {
+		w.Header().Set("Content-Type", "application/json")
+		safeMsg, _ := json.Marshal(errMsg)
+		http.Error(w, fmt.Sprintf(`{"errors":[{"message":%s}]}`, safeMsg), http.StatusBadRequest)
+		return
 	}
 
 	opType := extractOperationType(req.Query)
@@ -182,6 +179,9 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprint(w, `{"errors":[{"message":"mock disabled by active scenario"}]}`)
 			return
 		}
+		if patch.Delay != nil {
+			delay = patch.Delay.Duration
+		}
 		if patch.Body != "" {
 			if delay > 0 {
 				time.Sleep(delay)
@@ -193,9 +193,6 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 		}
 		if patch.Status != 0 {
 			httpStatus = patch.Status
-		}
-		if patch.Delay != nil {
-			delay = patch.Delay.Duration
 		}
 	}
 
@@ -243,6 +240,44 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, r *http.Request) {
 		MatchedID:     mock.ID,
 		MatchedSource: mock.Source,
 	})
+}
+
+// parseGraphQLRequest reads a GraphQL-over-HTTP request: a GET with query,
+// operationName and variables in the URL query string; a POST with
+// Content-Type application/graphql whose raw body is the query document
+// (operationName and variables may then come from the URL query string, and
+// the query too when the body is empty); or a POST with a JSON body. On
+// failure it returns a client-facing message.
+func parseGraphQLRequest(r *http.Request) (graphqlRequest, string) {
+	var req graphqlRequest
+	// Variables play no part in matching or templates, so an unparseable
+	// variables parameter is ignored rather than failing the request.
+	fromURL := func() {
+		q := r.URL.Query()
+		if req.Query == "" {
+			req.Query = q.Get("query")
+		}
+		req.OperationName = q.Get("operationName")
+		_ = json.Unmarshal([]byte(q.Get("variables")), &req.Variables)
+	}
+
+	if r.Method == http.MethodGet {
+		fromURL()
+		return req, ""
+	}
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "application/graphql" {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return req, "could not read request body"
+		}
+		req.Query = string(body)
+		fromURL()
+		return req, ""
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return req, "invalid JSON body"
+	}
+	return req, ""
 }
 
 // subscriptionProtocols lists the WebSocket subprotocol(s) the GraphQL
@@ -376,6 +411,10 @@ func (s *Server) runSubscription(ctx context.Context, conn *websocket.Conn, writ
 			ID: id, Type: "error",
 			Payload: wsErrorPayload(fmt.Sprintf("no subscription mock matched for operation %s", req.OperationName)),
 		})
+		return
+	}
+	if patch := s.scenarios.PatchFor(mock.Source, mock.ID); patch != nil && patch.Disabled {
+		writeWSMessage(conn, writeMu, graphqlWSMessage{ID: id, Type: "error", Payload: wsErrorPayload("mock disabled by active scenario")})
 		return
 	}
 

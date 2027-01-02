@@ -1,0 +1,8 @@
+# What clients/node/src/server.ts writes (kept by hand in step with it; see TestRepoConfigsAreClean).
+mockly:
+  api:
+    port: 18081
+protocols:
+  http:
+    enabled: true
+    port: 18080

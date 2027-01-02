@@ -1,6 +1,6 @@
 # GraphQL
 
-HTTP-based GraphQL mock. Handles `POST /graphql` with `application/json` and `application/graphql` content types, plus `GET` requests with a `query` parameter. Introspection queries return an empty schema.
+HTTP-based GraphQL mock. Handles `POST /graphql` with `application/json` and `application/graphql` content types, plus `GET` requests with a `query` parameter. An `application/graphql` body is the raw query document; pass `operationName` (and `variables`, as JSON) in the URL query string if you need them, e.g. `POST /graphql?operationName=GetUser`. With an empty body, the `query` parameter is used instead. Without an `operationName`, only mocks that leave `operation_name` unset can match. Introspection queries return an empty schema.
 
 ```yaml
 protocols:
@@ -19,7 +19,7 @@ protocols:
         errors: []
 ```
 
-**Subscriptions** are served over a `graphql-transport-ws` WebSocket connection on the same path/port (connect with `Sec-WebSocket-Protocol: graphql-transport-ws`, e.g. via the `graphql-ws` npm client or Apollo Client's `GraphQLWsLink`). Give the mock a `stream` list instead of `response`: each entry is pushed as a `next` message in order (respecting its own optional `delay`), then the subscription ends with a `complete` message.
+**Subscriptions** are served over a `graphql-transport-ws` WebSocket connection on the same path/port (connect with `Sec-WebSocket-Protocol: graphql-transport-ws`, e.g. via the `graphql-ws` npm client or Apollo Client's `GraphQLWsLink`). Give the mock a `stream` list instead of `response`: each entry is pushed as a `next` message in order (respecting its own optional `delay`). The subscription then stays open; see below for how it ends.
 
 ```yaml
       - id: order-updates-sub
@@ -33,6 +33,8 @@ protocols:
 ```
 
 Each `data` string is rendered as a Go template (same `{{ }}` syntax as `response`/`createPost.id` above) and must render to valid JSON — it's sent verbatim as the GraphQL execution result (`{"data": ...}`), not wrapped again. Requesting a `stream` mock over plain HTTP (no WebSocket upgrade) returns a GraphQL error telling the client to connect over WebSocket instead, since a single HTTP response can't carry multiple pushed messages. The legacy `subscriptions-transport-ws` protocol (`graphql-ws` subprotocol, different message shapes) isn't implemented.
+
+A GraphQL [fault](../testing/fault-injection.md) applies to subscriptions too: its `delay` holds back the stream, and when it fires the subscription gets a graphql-transport-ws `error` message carrying the fault's `body` (default `fault injected`) instead of any events. A scenario patch with `disabled: true` likewise answers a subscription with an `error`; the other patch fields only apply to queries and mutations.
 
 Subscriptions stay open indefinitely once their `stream` list is
 exhausted (they never auto-`complete`), so further ad-hoc `next` messages

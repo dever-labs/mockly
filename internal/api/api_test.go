@@ -519,10 +519,20 @@ func TestAPI_Fault_SetClear(t *testing.T) {
 }
 
 func TestAPI_Reset(t *testing.T) {
-	base, _, _, sc, _ := startAPI(t)
+	// See TestAPI_Reset_RealServer for sequences and seq counters, which
+	// need a real HTTP mock server.
+	base, httpStub, _, sc, _, log := startAPIWithLogger(t)
 
 	// Set some state.
 	sc.SetDirectFaults(config.ProtocolFaults{HTTP: &config.HTTPFault{Status: 500}})
+	log.Log(logger.Entry{ID: "before-reset", Protocol: "http"})
+	httpStub.SetMocks([]config.HTTPMock{{ID: "added-at-runtime"}})
+	httpStub.callCounts = map[string]int64{"added-at-runtime": 3}
+	if r, err := http.Post(base+"/api/state", "application/json", strings.NewReader(`{"k":"v"}`)); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = r.Body.Close()
+	}
 
 	// Reset.
 	resp, _ := http.Post(base+"/api/reset", "application/json", nil)
@@ -532,6 +542,22 @@ func TestAPI_Reset(t *testing.T) {
 	}
 	if sc.DirectFaults().HTTP != nil {
 		t.Error("fault should be cleared after reset")
+	}
+	if n := len(log.Entries()); n != 0 {
+		t.Errorf("%d log entries after reset, want 0", n)
+	}
+	if len(httpStub.mocks) != 0 || httpStub.CallCount("added-at-runtime") != 0 {
+		t.Errorf("HTTP mocks after reset: %v (calls %d), want the config's (none)", httpStub.mocks, httpStub.CallCount("added-at-runtime"))
+	}
+	resp2, err := http.Get(base + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close() //nolint:errcheck
+	var st map[string]string
+	mustDecodeJSON(t, resp2.Body, &st)
+	if len(st) != 0 {
+		t.Errorf("state after reset: %v, want empty", st)
 	}
 }
 

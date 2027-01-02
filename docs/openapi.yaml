@@ -4,6 +4,10 @@ info:
   description: |
     REST API for managing Mockly's HTTP, WebSocket, gRPC, GraphQL, TCP, Redis, SMTP, MQTT, SNMP, DNS, AMQP, Kafka, LDAP, IMAP, FTP, Memcached, STOMP, CoAP, and SIP servers at runtime.
     All endpoints are served on the management port (default: **9091**).
+    Errors are JSON (`ErrorResponse`). A path under `/api` that no operation
+    below has is answered `404` (`NotFound`), and an operation's path with a
+    method it does not take `405` (`MethodNotAllowed`), also when the web UI
+    is served on the same port. `HEAD` is answered like `GET`, without a body.
   version: "1.0.0"
   license:
     name: MIT
@@ -2822,13 +2826,43 @@ paths:
       tags: [Logs]
       operationId: streamLogs
       summary: Stream logs as Server-Sent Events
+      description: >-
+        The response headers are sent at once; then each entry logged from
+        then on is one event, `data: <LogEntry JSON>` followed by a blank
+        line. The stream ends when the client disconnects. CORS headers are
+        those of every other endpoint (api.cors).
       responses:
         "200":
-          description: SSE stream of log entries
+          description: SSE stream of log entries, one `data:` frame per LogEntry
           content:
             text/event-stream:
               schema:
                 type: string
+                example: "data: {\"id\":\"1\",\"protocol\":\"http\",\"method\":\"GET\",\"path\":\"/api/users\",\"status\":200,\"duration_ms\":3}\n\n"
+              x-sse-data:
+                $ref: "#/components/schemas/LogEntry"
+
+  # ---------------------------------------------------------------------------
+  # Metrics
+  # ---------------------------------------------------------------------------
+  /metrics:
+    get:
+      tags: [System]
+      operationId: getMetrics
+      summary: Prometheus metrics
+      description: >-
+        Only with `mockly.api.metrics.enabled: true`; otherwise `404`.
+        Exposes mockly_http_requests_total, mockly_http_request_duration_seconds
+        and mockly_active_mocks in the Prometheus text exposition format.
+      responses:
+        "200":
+          description: Metrics in the Prometheus text exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Metrics are not enabled
 
   # ---------------------------------------------------------------------------
   # Call Verification
@@ -2986,6 +3020,19 @@ components:
         not loaded is answered 404.
 
   responses:
+    MethodNotAllowed:
+      description: >-
+        The path exists but not with this method; the Allow header lists
+        the methods it takes.
+      headers:
+        Allow:
+          schema:
+            type: string
+          example: GET, HEAD, DELETE
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     BadRequest:
       description: Invalid request body
       content:
@@ -3425,6 +3472,8 @@ components:
           $ref: "#/components/schemas/GRPCError"
         delay:
           $ref: "#/components/schemas/Duration"
+        state:
+          $ref: "#/components/schemas/StateCondition"
 
     GRPCResponsePatch:
       type: object

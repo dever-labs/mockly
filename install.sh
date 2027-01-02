@@ -5,14 +5,38 @@
 #   curl -sSfL https://raw.githubusercontent.com/dever-labs/mockly/main/install.sh | bash
 #
 # Environment variables:
-#   MOCKLY_VERSION  - release tag to install (default: latest)
-#   INSTALL_DIR     - directory to place the binary (default: /usr/local/bin)
+#   MOCKLY_VERSION           - release tag to install (default: latest)
+#   INSTALL_DIR              - directory to place the binary (default: /usr/local/bin)
+#   MOCKLY_DOWNLOAD_BASE_URL - where release assets are downloaded from, e.g. an
+#                              Artifactory mirror of GitHub releases (default:
+#                              https://github.com/dever-labs/mockly/releases/download);
+#                              assets are fetched from <base>/<version>/<asset>,
+#                              as the SDKs do. "latest" is still resolved on
+#                              GitHub, so set MOCKLY_VERSION with a mirror.
+#                              Must be https:// unless
+#                              MOCKLY_ALLOW_INSECURE_DOWNLOAD=1.
 #
 set -euo pipefail
 
 REPO="dever-labs/mockly"
 VERSION="${MOCKLY_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+BASE_URL="${MOCKLY_DOWNLOAD_BASE_URL:-https://github.com/${REPO}/releases/download}"
+BASE_URL="${BASE_URL%/}"
+
+# checksums.txt comes from the same place as the binary, so it only catches a
+# corrupted download, not a tampered one, over a connection anyone can change.
+case "$BASE_URL" in
+  https://*) ;;
+  *)
+    if [ "${MOCKLY_ALLOW_INSECURE_DOWNLOAD:-}" != 1 ]; then
+      echo "MOCKLY_DOWNLOAD_BASE_URL must be an https:// URL: ${BASE_URL}" >&2
+      echo "Set MOCKLY_ALLOW_INSECURE_DOWNLOAD=1 to download over it anyway." >&2
+      exit 1
+    fi
+    echo "WARNING: downloading over an insecure connection (${BASE_URL}); the checksum does not protect against tampering." >&2
+    ;;
+esac
 
 # ── Detect OS ────────────────────────────────────────────────────────────────
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -55,8 +79,8 @@ fi
 
 # ── Download ──────────────────────────────────────────────────────────────────
 BINARY_NAME="mockly-${OS}-${ARCH}"
-DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${BINARY_NAME}"
-CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${VERSION}/checksums.txt"
+DOWNLOAD_URL="${BASE_URL}/${VERSION}/${BINARY_NAME}"
+CHECKSUMS_URL="${BASE_URL}/${VERSION}/checksums.txt"
 TMP_FILE=$(mktemp)
 TMP_CHECKSUMS=$(mktemp)
 trap 'rm -f "$TMP_FILE" "$TMP_CHECKSUMS"' EXIT

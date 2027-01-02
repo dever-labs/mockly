@@ -434,11 +434,16 @@ make helm-check        # scripts/helm-check.sh
 ```
 
 lints the chart with every file in `ci/`, validates the rendered manifests with
-[kubeconform](https://github.com/yannh/kubeconform) when it is installed, checks
-that the guards refuse what they should, and checks the release contract (a
+[kubeconform](https://github.com/yannh/kubeconform) when it is installed, loads
+each rendered `registry.yaml` with the server's own config loader when Go is
+installed, checks that the guards refuse what they should, and checks the
+release contract (a
 packaged chart with `image.tag` unset runs `ghcr.io/dever-labs/mockly:<appVersion>`,
 and the chart as it is in git refuses to render without an image version). CI
 runs the same script on every pull request and before a release is published.
+`scripts/helm-kind-test.sh` (the `helm-kind.yml` workflow) installs the chart
+with the `ci/` values files a bare cluster can run into a kind cluster, with the
+release image built from the checkout, and runs `helm test`.
 The values files in `ci/` name an `image.tag` for that reason.
 
 `version` in `Chart.yaml` is bumped by release-please (the line marked

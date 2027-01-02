@@ -52,6 +52,7 @@
         "clients/php/src/Installer.php",
         "clients/rust-testcontainers/Cargo.toml",
         "README.md",
+        "docs/ci-integration.md",
         "docs/clients/go.md",
         "docs/clients/java.md",
         "docs/clients/kotlin.md",

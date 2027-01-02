@@ -11,6 +11,8 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/dever-labs/mockly/internal/pack"
 )
 
 var (
@@ -95,6 +97,8 @@ func newRootCmd() *cobra.Command {
 WebSocket, gRPC, GraphQL, TCP, Redis, SMTP, MQTT, NATS, SNMP, DNS, AMQP, Kafka,
 LDAP, IMAP, FTP, Memcached, STOMP, CoAP, and SIP protocols in a single
 binary with a built-in web UI and REST management API.`,
+		// `mockly --version` (see pack.BuildVersion).
+		Version: pack.BuildVersion(),
 		// Errors and usage are printed by run, once.
 		SilenceErrors: true,
 		SilenceUsage:  true,

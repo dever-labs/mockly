@@ -45,6 +45,8 @@ public class MocklyServer implements AutoCloseable {
     /** The temp directory doStart created for the config, removed on stop. */
     private Path configDir;
     private final HttpClient httpClient;
+    /** The end of mockly's output, which is also copied to this JVM's stdout. */
+    private OutputTail output;
 
     private MocklyServer(Process process, Path configFile, int httpPort, int apiPort) {
         this.process = process;
@@ -434,12 +436,15 @@ public class MocklyServer implements AutoCloseable {
                 return doStart(binaryPath, config, httpPort, apiPort);
             } catch (IOException e) {
                 lastError = e;
-                if (config.getHttpPort() > 0 || config.getApiPort() > 0) {
-                    break;
+                // Only a port taken between picking it and mockly binding it is worth another
+                // try, on new ports; and only when the ports were picked here, not configured.
+                if (!isPortConflict(e.getMessage()) || config.getHttpPort() > 0 || config.getApiPort() > 0) {
+                    throw e;
                 }
             }
         }
-        throw new IOException("Failed to start Mockly server after " + maxAttempts + " attempts", lastError);
+        throw new IOException("Failed to start Mockly server after " + maxAttempts
+                + " attempts: every attempt hit a port conflict", lastError);
     }
 
     private static MocklyServer doStart(String binaryPath, MocklyConfig config, int httpPort, int apiPort)
@@ -471,8 +476,8 @@ public class MocklyServer implements AutoCloseable {
         cmd.addAll(config.getExtraArgs());
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
         pb.redirectErrorStream(true);
-        pb.inheritIO();
         pb.environment().putAll(RegistryTokens.toEnv(config.getRegistryTokens()));
 
         Process process;
@@ -484,6 +489,7 @@ public class MocklyServer implements AutoCloseable {
         }
         MocklyServer server = new MocklyServer(process, configFile, httpPort, apiPort);
         server.configDir = dir;
+        server.output = OutputTail.pump(process);
 
         try {
             server.waitReady(config.getStartupTimeoutMs());
@@ -601,8 +607,42 @@ public class MocklyServer implements AutoCloseable {
         return file;
     }
 
-    private static String yamlStr(String s) {
-        return "'" + s.replace("'", "''") + "'";
+    /**
+     * A YAML scalar for {@code s}: single-quoted, unless it holds a character a single-quoted
+     * scalar can't carry as is — a line break or other C0 control character, DEL or a C1 control
+     * (mockly's YAML parser rejects those, and folds NEL into a space), the line and paragraph
+     * separators, a BOM — then double-quoted with those written as escapes.
+     */
+    static String yamlStr(String s) {
+        boolean plain = true;
+        for (int i = 0; i < s.length() && plain; i++) {
+            plain = !needsEscape(s.charAt(i));
+        }
+        if (plain) {
+            return "'" + s.replace("'", "''") + "'";
+        }
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '"': sb.append("\\\""); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (needsEscape(c)) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c); // a surrogate pair (emoji) stays a pair: one UTF-8 character
+                    }
+            }
+        }
+        return sb.append('"').toString();
+    }
+
+    private static boolean needsEscape(char c) {
+        return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x2028 || c == 0x2029 || c == 0xFEFF;
     }
 
     private static int getFreePort() throws IOException {
@@ -633,12 +673,15 @@ public class MocklyServer implements AutoCloseable {
         }
     }
 
+    /** Whether mockly's output says a port it was given is taken (as Go reports it on each OS). */
     static boolean isPortConflict(String msg) {
         if (msg == null) return false;
         String lower = msg.toLowerCase(java.util.Locale.ROOT);
         return lower.contains("address already in use")
                 || lower.contains("eaddrinuse")
-                || lower.contains("bind: already in use");
+                || lower.contains("bind: already in use")
+                // Windows (WSAEADDRINUSE)
+                || lower.contains("only one usage of each socket address");
     }
 
     private void waitReady(int maxMs) throws IOException, InterruptedException {
@@ -647,7 +690,9 @@ public class MocklyServer implements AutoCloseable {
 
         while (System.currentTimeMillis() < deadline) {
             if (!process.isAlive()) {
-                throw new IOException("Mockly process exited unexpectedly with code " + process.exitValue());
+                String out = output == null ? "" : output.awaitText();
+                throw new IOException("Mockly process exited unexpectedly with code " + process.exitValue()
+                        + (out.isEmpty() ? "" : ":\n" + out));
             }
             try {
                 HttpRequest req = HttpRequest.newBuilder()
@@ -1266,5 +1311,47 @@ public class MocklyServer implements AutoCloseable {
             sep = '&';
         }
         return sb.toString();
+    }
+
+    /**
+     * Copies a process's (merged) output to {@link System#out}, as {@code inheritIO} would,
+     * keeping its last lines so a failed start can say why — a port conflict is retried.
+     */
+    static final class OutputTail {
+        private static final int MAX_LINES = 50;
+        private final java.util.ArrayDeque<String> lines = new java.util.ArrayDeque<>();
+        private final Thread thread;
+
+        private OutputTail(java.io.InputStream in) {
+            thread = new Thread(() -> {
+                try (java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(in, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        System.out.println(line); // mockly writes UTF-8 on every OS
+                        synchronized (lines) {
+                            if (lines.size() == MAX_LINES) lines.removeFirst();
+                            lines.addLast(line);
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // The stream closed: the process is gone.
+                }
+            }, "mockly-output");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        static OutputTail pump(Process process) {
+            return new OutputTail(process.getInputStream());
+        }
+
+        /** The kept lines, once the process has exited and its output is read to the end. */
+        String awaitText() throws InterruptedException {
+            thread.join(2000);
+            synchronized (lines) {
+                return String.join("\n", lines);
+            }
+        }
     }
 }

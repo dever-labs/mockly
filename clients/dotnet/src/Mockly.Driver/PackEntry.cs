@@ -1,6 +1,4 @@
 using System.Text;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Mockly.Driver;
@@ -42,7 +40,6 @@ public sealed record PackEntry(string Ref)
 
     private static readonly Regex PrefixSegment = new(@"\A[A-Za-z0-9._~-]+\z", RegexOptions.CultureInvariant);
     private static readonly Regex PackSegment = new(@"\A[a-z0-9]+(?:[._-][a-z0-9]+)*\z", RegexOptions.CultureInvariant);
-    private static readonly JsonSerializerOptions Quote = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>Added to every port the pack binds (0–65534).</summary>
     public int PortOffset { get; init; }
@@ -102,7 +99,8 @@ public sealed record PackEntry(string Ref)
     }
 
     // A JSON string is a valid YAML double-quoted scalar.
-    private static string Q(string s) => JsonSerializer.Serialize(s, Quote);
+    /// <summary>A YAML double-quoted scalar for <paramref name="s"/>.</summary>
+    internal static string Q(string s) => Internal.YamlScalar.Quote(s);
 
     /// <summary>
     /// Returns the <c>host/namespace/name</c> id of a pack reference — what the <c>pack</c> argument of

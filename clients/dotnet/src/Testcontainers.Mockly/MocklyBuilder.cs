@@ -315,5 +315,6 @@ public sealed partial class MocklyBuilder : ContainerBuilder<MocklyBuilder, Mock
 
     // JSON-serialized strings are valid YAML double-quoted scalars and safely
     // escape all special characters (quotes, backslashes, newlines, etc.).
-    private static string YamlStr(string value) => JsonSerializer.Serialize(value);
+    // Not JsonSerializer: it writes an emoji as a surrogate-pair escape, which YAML rejects.
+    private static string YamlStr(string value) => global::Mockly.Driver.Internal.YamlScalar.Quote(value);
 }

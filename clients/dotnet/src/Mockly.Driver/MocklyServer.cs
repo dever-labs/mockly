@@ -141,9 +141,7 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
                 TryKill(process);
                 process.Dispose();
                 DeleteDir(configDir);
-                if (stderrStr.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
-                    || stderrStr.Contains("EADDRINUSE", StringComparison.OrdinalIgnoreCase)
-                    || ex.Message.Contains("address already in use", StringComparison.OrdinalIgnoreCase))
+                if (IsPortConflict(stderrStr) || IsPortConflict(ex.Message))
                 {
                     continue;
                 }
@@ -165,6 +163,13 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
 
         throw new InvalidOperationException("Failed to start Mockly after 3 attempts (port conflict).");
     }
+
+    /// <summary>Whether mockly's output says a port it was given is taken (as Go reports it on each OS).</summary>
+    internal static bool IsPortConflict(string text)
+        => text.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
+           || text.Contains("EADDRINUSE", StringComparison.OrdinalIgnoreCase)
+           // Windows (WSAEADDRINUSE)
+           || text.Contains("only one usage of each socket address", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Writes the lock mockly used back to the project's lock file when it differs.</summary>
     private static void CopyBackLock(string src, string dst)
@@ -240,8 +245,9 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
     public Task AddMockAsync(Mock mock)
         => PostAsync("/api/mocks/http", mock);
 
-    public Task<IReadOnlyList<Mock>> ListMocksAsync()
-        => GetAsync<IReadOnlyList<Mock>>("/api/mocks/http");
+    // mockly answers `null` rather than `[]` for an empty list of mocks.
+    public async Task<IReadOnlyList<Mock>> ListMocksAsync()
+        => await GetAsync<IReadOnlyList<Mock>?>("/api/mocks/http") ?? [];
 
     public Task<Mock> UpdateMockAsync(string id, Mock mock)
         => PutAndReadAsync<Mock>($"/api/mocks/http/{Uri.EscapeDataString(id)}", mock);
@@ -277,8 +283,8 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
         => GetLogsAsync(matchedId, pack: null);
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, string? pack)
-        => GetAsync<IReadOnlyList<CallEntry>>(MocklyPaths.Logs("/api/logs", matchedId, pack));
+    public async Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, string? pack)
+        => await GetAsync<IReadOnlyList<CallEntry>?>(MocklyPaths.Logs("/api/logs", matchedId, pack)) ?? [];
 
     public Task ClearLogsAsync()
         => DeleteAsync("/api/logs");
@@ -290,8 +296,8 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
     public async Task<int> GetLogsCountAsync(string? matchedId, string? pack)
         => (await GetAsync<CountResponse>(MocklyPaths.Logs("/api/logs/count", matchedId, pack))).Count;
 
-    public Task<IReadOnlyList<Scenario>> ListScenariosAsync()
-        => GetAsync<IReadOnlyList<Scenario>>("/api/scenarios");
+    public async Task<IReadOnlyList<Scenario>> ListScenariosAsync()
+        => await GetAsync<IReadOnlyList<Scenario>?>("/api/scenarios") ?? [];
 
     public Task<Scenario> CreateScenarioAsync(Scenario scenario)
         => PostAndReadAsync<Scenario>("/api/scenarios", scenario);
@@ -453,26 +459,26 @@ public sealed class MocklyServer : IAsyncDisposable, IMocklyServer
             scenariosYaml.AppendLine("scenarios:");
             foreach (var scenario in scenarios)
             {
-                scenariosYaml.AppendLine($"  - id: \"{scenario.Id}\"");
-                scenariosYaml.AppendLine($"    name: \"{scenario.Name}\"");
-                if (scenario.Description is not null) scenariosYaml.AppendLine($"    description: \"{scenario.Description}\"");
+                scenariosYaml.AppendLine($"  - id: {PackEntry.Q(scenario.Id)}");
+                scenariosYaml.AppendLine($"    name: {PackEntry.Q(scenario.Name)}");
+                if (scenario.Description is not null) scenariosYaml.AppendLine($"    description: {PackEntry.Q(scenario.Description)}");
                 if (scenario.Patches.Count > 0)
                 {
                     scenariosYaml.AppendLine("    patches:");
                     foreach (var patch in scenario.Patches)
                     {
-                        scenariosYaml.AppendLine($"      - mock_id: \"{patch.MockId}\"");
+                        scenariosYaml.AppendLine($"      - mock_id: {PackEntry.Q(patch.MockId)}");
                         if (patch.Status.HasValue) scenariosYaml.AppendLine($"        status: {patch.Status}");
-                        if (patch.Body != null) scenariosYaml.AppendLine($"        body: \"{patch.Body}\"");
+                        if (patch.Body != null) scenariosYaml.AppendLine($"        body: {PackEntry.Q(patch.Body)}");
                         if (patch.Headers is { Count: > 0 })
                         {
                             scenariosYaml.AppendLine("        headers:");
                             foreach (var header in patch.Headers)
                             {
-                                scenariosYaml.AppendLine($"          \"{header.Key}\": \"{header.Value}\"");
+                                scenariosYaml.AppendLine($"          {PackEntry.Q(header.Key)}: {PackEntry.Q(header.Value)}");
                             }
                         }
-                        if (patch.Delay != null) scenariosYaml.AppendLine($"        delay: \"{patch.Delay}\"");
+                        if (patch.Delay != null) scenariosYaml.AppendLine($"        delay: {PackEntry.Q(patch.Delay)}");
                         if (patch.Disabled.HasValue) scenariosYaml.AppendLine($"        disabled: {patch.Disabled.Value.ToString().ToLowerInvariant()}");
                     }
                 }

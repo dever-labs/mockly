@@ -21,6 +21,10 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Mockly.Driver.Tests</_Parameter1>
     </AssemblyAttribute>
+    <!-- Testcontainers.Mockly writes its config with the same YAML quoting (Internal.YamlScalar). -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Testcontainers.Mockly</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <!-- Bundle the MSBuild targets file — NuGet auto-applies it to consuming projects -->

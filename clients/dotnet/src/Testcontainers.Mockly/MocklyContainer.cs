@@ -44,8 +44,8 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
         => ListMocksAsync(default);
 
     /// <inheritdoc cref="IMocklyServer.ListMocksAsync"/>
-    public Task<IReadOnlyList<Mock>> ListMocksAsync(CancellationToken cancellationToken = default)
-        => GetAsync<IReadOnlyList<Mock>>(GetOrCreateHttpClient(), "/api/mocks/http", cancellationToken);
+    public async Task<IReadOnlyList<Mock>> ListMocksAsync(CancellationToken cancellationToken = default)
+        => await GetListAsync<Mock>(GetOrCreateHttpClient(), "/api/mocks/http", cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public Task<Mock> UpdateMockAsync(string id, Mock mock)
@@ -132,8 +132,8 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
         => GetLogsAsync(matchedId, pack, default);
 
     /// <inheritdoc cref="IMocklyServer.GetLogsAsync(string?, string?)"/>
-    public Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, string? pack, CancellationToken cancellationToken = default)
-        => GetAsync<IReadOnlyList<CallEntry>>(GetOrCreateHttpClient(), MocklyPaths.Logs("/api/logs", matchedId, pack), cancellationToken);
+    public async Task<IReadOnlyList<CallEntry>> GetLogsAsync(string? matchedId, string? pack, CancellationToken cancellationToken = default)
+        => await GetListAsync<CallEntry>(GetOrCreateHttpClient(), MocklyPaths.Logs("/api/logs", matchedId, pack), cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public Task ClearLogsAsync()
@@ -164,8 +164,8 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
         => ListScenariosAsync(default);
 
     /// <inheritdoc cref="IMocklyServer.ListScenariosAsync"/>
-    public Task<IReadOnlyList<Scenario>> ListScenariosAsync(CancellationToken cancellationToken = default)
-        => GetAsync<IReadOnlyList<Scenario>>(GetOrCreateHttpClient(), "/api/scenarios", cancellationToken);
+    public async Task<IReadOnlyList<Scenario>> ListScenariosAsync(CancellationToken cancellationToken = default)
+        => await GetListAsync<Scenario>(GetOrCreateHttpClient(), "/api/scenarios", cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public Task<Scenario> CreateScenarioAsync(Scenario scenario)
@@ -372,6 +372,13 @@ public sealed class MocklyContainer : DockerContainer, IMocklyServer
         var json = await GetStringAsync(http, path, cancellationToken).ConfigureAwait(false);
         return JsonSerializer.Deserialize<T>(json, JsonOpts)
             ?? throw new JsonException($"Mockly API GET {path} returned an empty payload.");
+    }
+
+    /// <summary>As <see cref="GetAsync{T}"/> for a list; mockly answers <c>null</c> rather than <c>[]</c> for no mocks.</summary>
+    internal static async Task<IReadOnlyList<T>> GetListAsync<T>(HttpClient http, string path, CancellationToken cancellationToken)
+    {
+        var json = await GetStringAsync(http, path, cancellationToken).ConfigureAwait(false);
+        return JsonSerializer.Deserialize<List<T>>(json, JsonOpts) ?? [];
     }
 
     private static async Task<T> SendAndReadAsync<T>(HttpClient http, HttpMethod method, string path, object? body, CancellationToken cancellationToken)

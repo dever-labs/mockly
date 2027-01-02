@@ -5,12 +5,22 @@ on:
     branches: [main]
     paths:
       - 'clients/java/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/java-client.yml'
   pull_request:
     paths:
       - 'clients/java/**'
-      - 'internal/api/**'
+      - 'cmd/mockly/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '!internal/**/*_test.go'
+      - '!cmd/**/*_test.go'
       - '.github/workflows/java-client.yml'
   workflow_dispatch:
 
@@ -37,5 +47,76 @@ jobs:
           distribution: 'temurin'
           cache: maven
 
+      # The driver's real-binary tests run against mockly built from this
+      # checkout; they are skipped unless MOCKLY_BINARY is set.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+
       - name: Build & Test
         run: mvn -B verify
+
+      - name: Check the real-binary tests ran
+        shell: bash
+        run: test -f target/surefire-reports/TEST-io.mockly.driver.MocklyRealBinaryTest.xml && ! grep -q '<skipped' target/surefire-reports/TEST-io.mockly.driver.MocklyRealBinaryTest.xml
+
+  # The driver's unit and real-binary tests on Windows: mockly.exe, no chmod,
+  # killing the process. (The Testcontainers tests need Linux containers,
+  # which the runner doesn't have.)
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: clients/java
+        shell: bash
+
+    steps:
+      # The runner checks out with CRLF line endings by default; the tests
+      # compare against files as committed (.goreleaser.yaml, fixtures).
+      - name: Keep line endings as committed
+        working-directory: .
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '11'
+          distribution: 'temurin'
+          cache: maven
+
+      # The driver's real-binary tests run against mockly built from this
+      # checkout; they are skipped unless MOCKLY_BINARY is set.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+
+      - name: Build & Test
+        run: mvn -B verify
+
+      - name: Check the real-binary tests ran
+        shell: bash
+        run: test -f target/surefire-reports/TEST-io.mockly.driver.MocklyRealBinaryTest.xml && ! grep -q '<skipped' target/surefire-reports/TEST-io.mockly.driver.MocklyRealBinaryTest.xml
+

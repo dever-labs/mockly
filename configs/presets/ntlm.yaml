@@ -13,8 +13,8 @@
 # Mockly drives this handshake automatically when auth.type is "ntlm".
 # Any well-formed NTLM token sequence is accepted — no credential validation.
 #
-# Start:
-#   mockly start --config configs/presets/ntlm.yaml
+# Start:   mockly preset use ntlm
+#          mockly start --config configs/presets/ntlm.yaml
 #
 # Test with curl (simulating the handshake):
 #   # Step 1 — expect 401 + WWW-Authenticate: NTLM
@@ -35,7 +35,6 @@
 mockly:
   ui:
     enabled: true
-    port: 9091
   api:
     port: 9091
 

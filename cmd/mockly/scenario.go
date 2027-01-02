@@ -7,8 +7,6 @@ import (
 	"net/url"
 
 	"github.com/spf13/cobra"
-
-	"github.com/dever-labs/mockly/internal/config"
 )
 
 func scenarioCmd() *cobra.Command {
@@ -17,7 +15,7 @@ func scenarioCmd() *cobra.Command {
 		Short: "Manage test scenarios on a running Mockly instance",
 	}
 	cmd.AddCommand(scenarioListCmd(), scenarioActivateCmd(), scenarioDeactivateCmd(), scenarioActiveCmd())
-	return cmd
+	return addInsecureFlag(cmd)
 }
 
 func scenarioListCmd() *cobra.Command {
@@ -25,14 +23,11 @@ func scenarioListCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List all defined scenarios",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			resp, err := http.Get(fmt.Sprintf("http://localhost:%d/api/scenarios", cfg.Mockly.API.Port))
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
-			printResponse(resp)
-			return nil
+			return api.printCall(http.MethodGet, "/api/scenarios")
 		},
 	}
 }
@@ -42,24 +37,21 @@ func scenarioActiveCmd() *cobra.Command {
 		Use:   "active",
 		Short: "Show currently active scenarios",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			resp, err := http.Get(fmt.Sprintf("http://localhost:%d/api/scenarios/active", cfg.Mockly.API.Port))
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
-			printResponse(resp)
-			return nil
+			return api.printCall(http.MethodGet, "/api/scenarios/active")
 		},
 	}
 }
 
-// scenarioActivationURL is the management API endpoint that activates (POST)
+// scenarioActivationURL is the path of the management API endpoint that activates (POST)
 // or deactivates (DELETE) a scenario. A scenario of the local config is
 // addressed by its id alone; a pack's needs the pack ("host/namespace/name",
 // as `mockly scenario list` shows it in "source"), passed as ?pack=.
-func scenarioActivationURL(port int, id, pack string) string {
-	u := fmt.Sprintf("http://localhost:%d/api/scenarios/%s/activate", port, url.PathEscape(id))
+func scenarioActivationURL(id, pack string) string {
+	u := "/api/scenarios/" + url.PathEscape(id) + "/activate"
 	if pack != "" {
 		u += "?pack=" + url.QueryEscape(pack)
 	}
@@ -95,10 +87,13 @@ func scenarioActivateCmd() *cobra.Command {
 		Short: "Activate a scenario by ID",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			resp, err := http.Post(scenarioActivationURL(cfg.Mockly.API.Port, args[0], pack), "application/json", nil) // #nosec G107 -- URL constructed from trusted config
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
+			}
+			resp, err := api.do(http.MethodPost, scenarioActivationURL(args[0], pack), nil)
+			if err != nil {
+				return err
 			}
 			defer resp.Body.Close() //nolint:errcheck
 			if err := scenarioAPIError(resp, args[0]); err != nil {
@@ -119,11 +114,13 @@ func scenarioDeactivateCmd() *cobra.Command {
 		Short: "Deactivate a scenario by ID",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			req, _ := http.NewRequest(http.MethodDelete, scenarioActivationURL(cfg.Mockly.API.Port, args[0], pack), nil)
-			resp, err := http.DefaultClient.Do(req)
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
+			}
+			resp, err := api.do(http.MethodDelete, scenarioActivationURL(args[0], pack), nil)
+			if err != nil {
+				return err
 			}
 			defer resp.Body.Close() //nolint:errcheck
 			if err := scenarioAPIError(resp, args[0]); err != nil {

@@ -88,8 +88,6 @@ const stubEntrypoint = `# mockly.yaml — the entrypoint mock definition for thi
 # This is an ordinary Mockly config; everything "mockly start" understands works
 # here. Replace the example below with your own mocks.
 mockly:
-  ui:
-    port: 9090
   api:
     port: 9091
 protocols:

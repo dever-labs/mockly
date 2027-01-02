@@ -126,7 +126,10 @@ type MocklyConfig struct {
 
 type UIConfig struct {
 	Enabled bool `yaml:"enabled" json:"enabled"`
-	Port    int  `yaml:"port" json:"port"`
+	// Port is deprecated and ignored: the web UI is served on the
+	// management API port (mockly.api.port). It is still accepted so
+	// existing configs load; "mockly start" warns when it is set.
+	Port int `yaml:"port,omitempty" json:"port,omitempty"`
 }
 
 type APIConfig struct {
@@ -1706,7 +1709,7 @@ func (d Duration) MarshalYAML() (interface{}, error) {
 func defaults() Config {
 	return Config{
 		Mockly: MocklyConfig{
-			UI:  UIConfig{Enabled: true, Port: 9090},
+			UI:  UIConfig{Enabled: true},
 			API: APIConfig{Port: 9091},
 		},
 	}
@@ -2288,9 +2291,6 @@ func Save(path string, cfg *Config) error {
 // programmatically (e.g. the "generate" CLI commands) get the same
 // defaulting behavior as loading a YAML file through Load.
 func ApplyDefaults(cfg *Config) {
-	if cfg.Mockly.UI.Port == 0 {
-		cfg.Mockly.UI.Port = 9090
-	}
 	if cfg.Mockly.API.Port == 0 {
 		cfg.Mockly.API.Port = 9091
 	}

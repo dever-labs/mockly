@@ -1,4 +1,8 @@
+using System.Diagnostics;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
 using Mockly.Driver;
 using Mockly.Driver.Models;
 using Xunit;
@@ -125,5 +129,127 @@ public sealed class MocklyRealBinaryTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => MocklyServer.StartAsync(BinaryPath!, opts));
         Assert.Contains("invalid duration \"soon\"", ex.Message);
         Assert.DoesNotContain("after 3 attempts", ex.Message);
+    }
+
+    private static int FreePort()
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)socket.LocalEndPoint!).Port;
+    }
+
+    /// <summary>Starts <c>mockly</c> with these arguments, its output collected into <paramref name="output"/>.</summary>
+    private static Process Spawn(StringBuilder output, IDictionary<string, string> env, params string[] args)
+    {
+        var psi = new ProcessStartInfo(BinaryPath!, args) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var (k, v) in env) psi.Environment[k] = v;
+        var proc = new Process { StartInfo = psi };
+        proc.OutputDataReceived += (_, e) => { lock (output) output.AppendLine(e.Data); };
+        proc.ErrorDataReceived += (_, e) => { lock (output) output.AppendLine(e.Data); };
+        proc.Start();
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        return proc;
+    }
+
+    /// <summary>
+    /// A pack published to a local <c>mockly registry serve</c>, served with a port offset and a path
+    /// prefix, whose scenario and state are driven through the <c>pack</c> overloads (<c>?pack=</c>).
+    /// </summary>
+    [Fact]
+    public async Task Pack_FromALocalRegistry_ScenarioAndStateByPack()
+    {
+        if (!ShouldRun()) return;
+
+        var dir = Directory.CreateTempSubdirectory("mockly-dotnet-pack-e2e-").FullName;
+        var savedCache = Environment.GetEnvironmentVariable("MOCKLY_CACHE_DIR");
+        Environment.SetEnvironmentVariable("MOCKLY_CACHE_DIR", Path.Join(dir, "cache"));
+        using var http = new HttpClient();
+        var regPort = FreePort();
+        var servedPort = FreePort();
+        const int portOffset = 7;
+        var host = $"localhost:{regPort}";
+        const string token = "e2e-registry-token";
+        var regOut = new StringBuilder();
+        Process? registry = null;
+        MocklyServer? server = null;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Join(dir, "registry.yaml"),
+                $"listen: \"127.0.0.1:{regPort}\"\nstorage: {PackEntry.Q(Path.Join(dir, "storage"))}\ntokens:\n  - name: e2e\n    env: E2E_REGISTRY_TOKEN\n    publish: [\"*\"]\n");
+            registry = Spawn(regOut, new Dictionary<string, string> { ["E2E_REGISTRY_TOKEN"] = token },
+                "registry", "serve", "--config", Path.Join(dir, "registry.yaml"));
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (true)
+            {
+                try
+                {
+                    if ((await http.GetAsync($"http://127.0.0.1:{regPort}/readyz")).IsSuccessStatusCode) break;
+                }
+                catch (HttpRequestException) { }
+                Assert.True(DateTime.UtcNow < deadline && !registry.HasExited, $"registry not ready: {regOut}");
+                await Task.Delay(100);
+            }
+
+            // The pack declares servedPort - portOffset; the entry moves it to servedPort.
+            var src = Path.Join(dir, "src");
+            Directory.CreateDirectory(src);
+            await File.WriteAllTextAsync(Path.Join(src, "pack.yaml"), "description: .NET driver e2e pack\n");
+            await File.WriteAllTextAsync(Path.Join(src, "mockly.yaml"),
+                $"protocols:\n  http:\n    enabled: true\n    port: {servedPort - portOffset}\n    mocks:\n" +
+                "      - id: hello\n        request: {method: GET, path: /hello}\n        response: {status: 200, body: 'from-pack{{state \"mode\"}}'}\n" +
+                "scenarios:\n  - id: down\n    name: Down\n    patches:\n      - mock_id: hello\n        status: 503\n        body: pack-down\n");
+            var pubOut = new StringBuilder();
+            using (var pub = Spawn(pubOut, new Dictionary<string, string> { [RegistryTokens.EnvVarName(host)] = token },
+                       "publish", src, "-t", $"{host}/acme/hello:1.0.0"))
+            {
+                await pub.WaitForExitAsync();
+                Assert.True(pub.ExitCode == 0, $"mockly publish: {pubOut}");
+            }
+
+            var reference = $"{host}/acme/hello:^1.0.0";
+            server = await MocklyServer.StartAsync(BinaryPath!, new MocklyServerOptions
+            {
+                PackEntries = [new PackEntry(reference) { PortOffset = portOffset, PathPrefix = "/p", Allow = [PackCapabilities.Webhooks] }],
+            });
+            var pack = PackEntry.PackId(reference);
+            Assert.Equal($"{host}/acme/hello", pack);
+
+            async Task<(int, string)> Hit()
+            {
+                var resp = await http.GetAsync($"http://127.0.0.1:{servedPort}/p/hello");
+                return ((int)resp.StatusCode, await resp.Content.ReadAsStringAsync());
+            }
+
+            Assert.Equal((200, "from-pack"), await Hit());
+
+            // State: the pack's own namespace, not the local one.
+            await server.SetStateAsync(new() { ["mode"] = "-on" }, pack);
+            Assert.Equal((200, "from-pack-on"), await Hit());
+            Assert.Equal("-on", (await server.GetStateAsync(pack))["mode"]);
+            Assert.False((await server.GetStateAsync()).ContainsKey("mode"));
+
+            // The pack's scenario, addressed by pack.
+            await server.ActivateScenarioAsync("down", pack);
+            Assert.Equal((503, "pack-down"), await Hit());
+            Assert.Equal("Down", (await server.GetScenarioAsync("down", pack)).Name);
+            await server.DeactivateScenarioAsync("down", pack);
+            Assert.Equal((200, "from-pack-on"), await Hit());
+
+            await server.DeleteStateAsync("mode", pack);
+            Assert.Equal((200, "from-pack"), await Hit());
+        }
+        finally
+        {
+            if (server is not null) await server.StopAsync();
+            if (registry is not null)
+            {
+                if (!registry.HasExited) registry.Kill();
+                await registry.WaitForExitAsync();
+                registry.Dispose();
+            }
+            Environment.SetEnvironmentVariable("MOCKLY_CACHE_DIR", savedCache);
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

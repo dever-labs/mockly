@@ -6,6 +6,7 @@ on:
     paths:
       - 'clients/python/**'
       - 'clients/python-testcontainers/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'clients/python/**'
       - 'clients/python-testcontainers/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -43,6 +45,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
 
+      # The unit tests build the fake mockly (clients/fake-mockly) with Go;
+      # the smoke test (tests/test_real_binary.py) needs a real mockly and
+      # fails on CI without MOCKLY_BINARY.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -56,9 +76,10 @@ jobs:
       - name: Test
         run: pytest
 
-  # The driver's unit tests on Windows, which has its own code paths
-  # (mockly.exe, the installer's asset name). The tests that run the fake
-  # mockly (a Python script started as the binary) skip themselves there.
+  # The driver's unit and real-binary tests on Windows, which has its own
+  # code paths (mockly.exe, the installer's asset name, the stderr file,
+  # the port-conflict retry); the fake mockly is a Go executable, so the
+  # tests that start it run here too.
   ci-windows:
     runs-on: windows-latest
     permissions:
@@ -75,6 +96,24 @@ jobs:
         working-directory: . # clients/ isn't checked out yet
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      # The unit tests build the fake mockly (clients/fake-mockly) with Go;
+      # the smoke test (tests/test_real_binary.py) needs a real mockly and
+      # fails on CI without MOCKLY_BINARY.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

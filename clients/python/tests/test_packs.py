@@ -1,4 +1,4 @@
-"""Starting the driver with mock packs, against a fake mockly (tests/fixtures/fake_mockly.py).
+"""Starting the driver with mock packs, against a fake mockly (clients/fake-mockly, see conftest.py).
 
 The fake records how it was started to record.json beside itself, writes the
 content of write-lock (if any) as the new mockly.lock, and serves
@@ -7,26 +7,17 @@ content of write-lock (if any) as the new mockly.lock, and serves
 
 import json
 import os
-import shutil
 import subprocess
-import sys
 import time
 
 import pytest
 
 from mockly_driver import MocklyServer, PackEntry, registry_token_env_var
 
-FAKE = os.path.join(os.path.dirname(__file__), "fixtures", "fake_mockly.py")
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake mockly is a script")
-
 
 @pytest.fixture
-def fake(tmp_path, monkeypatch):
-    binary = tmp_path / "mockly"
-    shutil.copyfile(FAKE, binary)
-    binary.chmod(0o755)
-    monkeypatch.setenv("MOCKLY_BINARY_PATH", str(binary))
+def fake(fake_dir):
+    tmp_path = fake_dir
     servers = []
 
     class Fake:

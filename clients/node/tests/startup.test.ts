@@ -1,16 +1,15 @@
 // MocklyServer.create()'s retry on a port conflict, against the fake mockly
-// (tests/fixtures/fake_mockly.py): with a port-conflicts file holding N
+// (clients/fake-mockly, see tests/fakeMockly.ts): with a port-conflicts file holding N
 // beside it, its first N starts fail with mockly's "address already in use",
 // and every start appends its API port to attempts.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
+import { join } from 'path'
 import { MocklyServer } from '../src/index.js'
+import { installFake, noFake } from './fakeMockly.js'
 import { isPortConflict } from '../src/server.js'
 
-const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake_mockly.py')
 
 describe('isPortConflict', () => {
   it.each([
@@ -25,16 +24,13 @@ describe('isPortConflict', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('create() on a port conflict', () => {
+describe.skipIf(noFake)('create() on a port conflict', () => {
   let dir: string
   let server: MocklyServer | undefined
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'mockly-node-startup-test-'))
-    const bin = join(dir, 'mockly')
-    copyFileSync(FAKE, bin)
-    chmodSync(bin, 0o755)
-    process.env.MOCKLY_BINARY_PATH = bin
+    process.env.MOCKLY_BINARY_PATH = installFake(dir)
   })
 
   afterEach(async () => {

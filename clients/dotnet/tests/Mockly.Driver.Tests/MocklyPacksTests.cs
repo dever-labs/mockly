@@ -5,23 +5,17 @@ using Xunit;
 namespace Mockly.Driver.Tests;
 
 /// <summary>
-/// Starting with mock packs, against a fake mockly (Fixtures/fake_mockly.py) that records how
+/// Starting with mock packs, against the fake mockly (<see cref="FakeMockly"/>) that records how
 /// it was started to record.json beside itself, writes the content of write-lock (if any) as
 /// the new mockly.lock, and serves /api/protocols.
 /// </summary>
 public sealed class MocklyPacksTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("mockly-dotnet-packs-test-").FullName;
-    private readonly string _fake;
+    private readonly string? _fake;
     private MocklyServer? _server;
 
-    public MocklyPacksTests()
-    {
-        _fake = Path.Join(_dir, "mockly");
-        File.Copy(Path.Join(AppContext.BaseDirectory, "Fixtures", "fake_mockly.py"), _fake);
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(_fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    }
+    public MocklyPacksTests() => _fake = FakeMockly.CopyInto(_dir);
 
     public void Dispose()
     {
@@ -37,11 +31,15 @@ public sealed class MocklyPacksTests : IDisposable
 
     private async Task<Record> StartAsync(MocklyServerOptions opts)
     {
-        _server = await MocklyServer.StartAsync(_fake, opts);
+        _server = await MocklyServer.StartAsync(Fake, opts);
         return JsonSerializer.Deserialize<Record>(await File.ReadAllTextAsync(Path.Join(_dir, "record.json")))!;
     }
 
-    private static bool Skip => OperatingSystem.IsWindows();
+    // No Go to build the fake with (only off CI).
+    private bool Skip => _fake is null;
+
+    // Where the fake would be, for the tests that fail before starting it.
+    private string Fake => _fake ?? Path.Join(_dir, "mockly");
 
     [Fact]
     public async Task Packs_AreWrittenToTheConfig()
@@ -70,7 +68,7 @@ public sealed class MocklyPacksTests : IDisposable
     [Fact]
     public async Task InvalidPackEntry_IsRejectedBeforeStarting()
     {
-        var e = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(_fake,
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(Fake,
             new MocklyServerOptions { PackEntries = [new PackEntry("a/b") { PortOffset = 70000 }] }));
         Assert.Contains("port_offset 70000", e.Message);
         Assert.False(File.Exists(Path.Join(_dir, "record.json")));
@@ -106,7 +104,7 @@ public sealed class MocklyPacksTests : IDisposable
     public async Task DenyYankedWithOffline_IsRejectedBeforeStarting()
     {
         var opts = new MocklyServerOptions { Packs = ["a/b:1.0.0"], Offline = true, DenyYanked = true };
-        var ex = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(_fake, opts));
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(Fake, opts));
         Assert.Contains("can't be combined with Offline", ex.Message);
         await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.CreateAsync(opts));
         Assert.False(File.Exists(Path.Join(_dir, "record.json")));
@@ -119,7 +117,7 @@ public sealed class MocklyPacksTests : IDisposable
         await File.WriteAllTextAsync(Path.Join(_dir, "hang"), "");
         var watch = System.Diagnostics.Stopwatch.StartNew();
         await Assert.ThrowsAnyAsync<Exception>(() =>
-            MocklyServer.StartAsync(_fake, new MocklyServerOptions { StartupTimeout = TimeSpan.FromMilliseconds(300) }));
+            MocklyServer.StartAsync(Fake, new MocklyServerOptions { StartupTimeout = TimeSpan.FromMilliseconds(300) }));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed}");
     }
 
@@ -129,7 +127,7 @@ public sealed class MocklyPacksTests : IDisposable
     public async Task NonPositiveStartupTimeout_IsRejectedBeforeStarting(int ms)
     {
         var opts = new MocklyServerOptions { StartupTimeout = TimeSpan.FromMilliseconds(ms) };
-        var ex = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => MocklyServer.StartAsync(_fake, opts));
+        var ex = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => MocklyServer.StartAsync(Fake, opts));
         Assert.Contains("StartupTimeout must be positive", ex.Message);
         Assert.False(File.Exists(Path.Join(_dir, "record.json")));
     }
@@ -146,7 +144,7 @@ public sealed class MocklyPacksTests : IDisposable
     {
         var lockFile = Path.Join(_dir, "missing.lock");
         var opts = new MocklyServerOptions { Packs = ["a/b:1.0.0"], LockFile = lockFile };
-        var ex = await Assert.ThrowsAsync<FileNotFoundException>(() => MocklyServer.StartAsync(_fake, opts));
+        var ex = await Assert.ThrowsAsync<FileNotFoundException>(() => MocklyServer.StartAsync(Fake, opts));
         Assert.Equal($"lockFile {lockFile} does not exist", ex.Message);
         await Assert.ThrowsAsync<FileNotFoundException>(() => MocklyServer.CreateAsync(opts));
         Assert.False(File.Exists(Path.Join(_dir, "record.json")));
@@ -156,7 +154,7 @@ public sealed class MocklyPacksTests : IDisposable
     public async Task UpdateLockWithoutLockFile_IsRejected()
     {
         var opts = new MocklyServerOptions { Packs = ["a/b:1.0.0"], UpdateLock = true };
-        var ex = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(_fake, opts));
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => MocklyServer.StartAsync(Fake, opts));
         Assert.Contains("UpdateLock needs a LockFile", ex.Message);
     }
 
@@ -170,7 +168,7 @@ public sealed class MocklyPacksTests : IDisposable
         if (Environment.UserName == "root") return; // root reads it anyway
         var marker = $"leak/check-{Guid.NewGuid():N}";
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            MocklyServer.StartAsync(_fake, new MocklyServerOptions { Packs = [marker], LockFile = lockFile }));
+            MocklyServer.StartAsync(Fake, new MocklyServerOptions { Packs = [marker], LockFile = lockFile }));
         var leaked = Directory.EnumerateDirectories(Path.GetTempPath(), "mockly-*")
             .Select(d => Path.Join(d, "mockly.yaml"))
             .Where(f => File.Exists(f) && File.ReadAllText(f).Contains(marker));

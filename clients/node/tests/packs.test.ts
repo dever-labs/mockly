@@ -1,14 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
 import { MocklyServer, registryTokenEnvVar } from '../src/index.js'
+import { installFake, noFake } from './fakeMockly.js'
 
-// The fake mockly (tests/fixtures/fake_mockly.py) records how it was started
+// The fake mockly (clients/fake-mockly, see tests/fakeMockly.ts) records how it was started
 // to record.json beside itself, writes the content of write-lock (if any) as
 // the new mockly.lock, and serves /api/protocols.
-const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake_mockly.py')
 
 interface FakeRecord {
   args: string[]
@@ -17,16 +16,13 @@ interface FakeRecord {
   token_env: Record<string, string>
 }
 
-describe.skipIf(process.platform === 'win32')('starting with packs', () => {
+describe.skipIf(noFake)('starting with packs', () => {
   let dir: string
   let server: MocklyServer | undefined
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'mockly-node-packs-test-'))
-    const bin = join(dir, 'mockly')
-    copyFileSync(FAKE, bin)
-    chmodSync(bin, 0o755)
-    process.env.MOCKLY_BINARY_PATH = bin
+    process.env.MOCKLY_BINARY_PATH = installFake(dir)
   })
 
   afterEach(async () => {

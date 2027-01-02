@@ -6,6 +6,7 @@ on:
     paths:
       - 'clients/rust/**'
       - 'clients/rust-testcontainers/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'clients/rust/**'
       - 'clients/rust-testcontainers/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -43,6 +45,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
 
+      # The unit tests build the fake mockly (clients/fake-mockly) with Go;
+      # the smoke test (tests/real_binary_tests.rs) fails on CI without a
+      # real mockly in MOCKLY_BINARY.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+
       - name: Install Rust stable
         run: rustup update stable && rustup default stable
 
@@ -52,9 +72,10 @@ jobs:
       - name: Test
         run: cargo test
 
-  # The driver's unit tests on Windows, which has its own code paths
-  # (mockly.exe, the installer's asset name). The tests that run the fake
-  # mockly (a Python script started as the binary) are Unix-only.
+  # The driver's unit and real-binary tests on Windows, which has its own
+  # code paths (mockly.exe, the installer's asset name, killing the process,
+  # the port-conflict retry, stderr to a file). The fake mockly is a Go
+  # program, so the tests that start it run here too.
   ci-windows:
     runs-on: windows-latest
     permissions:
@@ -71,6 +92,24 @@ jobs:
         working-directory: . # clients/ isn't checked out yet
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      # The unit tests build the fake mockly (clients/fake-mockly) with Go;
+      # the smoke test (tests/real_binary_tests.rs) fails on CI without a
+      # real mockly in MOCKLY_BINARY.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
 
       - name: Install Rust stable
         run: rustup update stable && rustup default stable

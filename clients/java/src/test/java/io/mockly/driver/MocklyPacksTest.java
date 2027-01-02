@@ -3,25 +3,20 @@ package io.mockly.driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Starting with mock packs, against a fake mockly (src/test/resources/fake_mockly.py) that
+ * Starting with mock packs, against a fake mockly (clients/fake-mockly, see {@link FakeMockly}) that
  * records how it was started to record.json beside itself, writes the content of write-lock
  * (if any) as the new mockly.lock, and serves /api/protocols.
  */
-@DisabledOnOs(OS.WINDOWS)
 class MocklyPacksTest {
 
     @TempDir
@@ -31,11 +26,7 @@ class MocklyPacksTest {
 
     @BeforeEach
     void installFake() throws Exception {
-        fake = dir.resolve("mockly");
-        try (InputStream in = getClass().getResourceAsStream("/fake_mockly.py")) {
-            Files.copy(in, fake);
-        }
-        Files.setPosixFilePermissions(fake, PosixFilePermissions.fromString("rwxr-xr-x"));
+        fake = FakeMockly.installIn(dir);
     }
 
     @AfterEach

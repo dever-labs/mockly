@@ -6,13 +6,14 @@ namespace Mockly\Driver\Tests;
 
 use Mockly\Driver\Internal\ConfigWriter;
 use Mockly\Driver\MocklyServer;
+use Mockly\Driver\Tests\Fixtures\FakeMockly;
 use Mockly\Driver\PackEntry;
 use Mockly\Driver\RegistryTokens;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Starting with mock packs, against a fake mockly (Fixtures/fake_mockly.php) that records how it
+ * Starting with mock packs, against a fake mockly (clients/fake-mockly, see Fixtures/FakeMockly.php) that records how it
  * was started to record.json beside itself, writes the content of write-lock (if any) as the new
  * mockly.lock, and answers HTTP on the API port.
  */
@@ -24,14 +25,9 @@ final class MocklyPacksTest extends TestCase
 
     protected function setUp(): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            $this->markTestSkipped('the fake mockly is a script');
-        }
         $this->dir = sys_get_temp_dir() . '/mockly-php-packs-test-' . bin2hex(random_bytes(6));
         mkdir($this->dir);
-        $this->fake = $this->dir . '/mockly';
-        copy(__DIR__ . '/Fixtures/fake_mockly.php', $this->fake);
-        chmod($this->fake, 0755);
+        $this->fake = FakeMockly::copyTo($this->dir);
     }
 
     protected function tearDown(): void

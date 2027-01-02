@@ -6,6 +6,7 @@ on:
     paths:
       - 'clients/php/**'
       - 'clients/php-testcontainers/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'clients/php/**'
       - 'clients/php-testcontainers/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -43,6 +45,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
 
+      # The startup and pack tests build the fake mockly (clients/fake-mockly,
+      # Go); the real-binary tests need MOCKLY_BINARY (a failure on CI
+      # without it), here mockly built from this checkout.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+
       - name: Check PHP version
         run: php -v
 
@@ -52,9 +72,9 @@ jobs:
       - name: Test
         run: composer test
 
-  # The driver's unit tests on Windows, which has its own code paths
-  # (mockly.exe, the installer's asset name). The tests that run the fake
-  # mockly (a PHP script started as the binary) skip themselves there.
+  # The driver's unit and real-binary tests on Windows, which has its own
+  # code paths (mockly.exe, the installer's asset name, NUL for stdout, the
+  # stderr file, the port-conflict retry, process kill).
   ci-windows:
     runs-on: windows-latest
     permissions:
@@ -71,6 +91,24 @@ jobs:
         working-directory: . # clients/ isn't checked out yet
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+
+      # The startup and pack tests build the fake mockly (clients/fake-mockly,
+      # Go); the real-binary tests need MOCKLY_BINARY (a failure on CI
+      # without it), here mockly built from this checkout.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build mockly from source
+        working-directory: .
+        shell: bash
+        run: |
+          bin="${RUNNER_TEMP}/mockly${EXE}"
+          go build -o "$bin" ./cmd/mockly
+          echo "MOCKLY_BINARY=$bin" >> "$GITHUB_ENV"
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
 
       - name: Check PHP version
         run: php -v

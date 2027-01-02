@@ -73,6 +73,7 @@ func reloadConfig(path string, frozen bool) (*loadedConfig, error) {
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
+	printConfigWarnings(proj.cfg)
 	return &loadedConfig{Config: proj.cfg, proj: proj}, nil
 }
 

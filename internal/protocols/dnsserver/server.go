@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +107,9 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 
 	if fault != nil && s.scenarios.RollFault(fault.ErrorRate) {
 		rcode := dns.RcodeServerFailure
+		if n, err := strconv.Atoi(fault.Rcode); err == nil && n >= 1 && n <= 15 {
+			rcode = n // a numeric RCODE
+		}
 		switch strings.ToUpper(fault.Rcode) {
 		case "NXDOMAIN":
 			rcode = dns.RcodeNameError

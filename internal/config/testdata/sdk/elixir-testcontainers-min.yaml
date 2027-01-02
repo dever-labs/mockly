@@ -1,0 +1,8 @@
+# What clients/elixir-testcontainers/lib/mockly/testcontainers/container.ex writes (kept by hand in step with it; see TestRepoConfigsAreClean).
+mockly:
+  api:
+    port: 9091
+protocols:
+  http:
+    enabled: true
+    port: 8090

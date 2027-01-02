@@ -1,0 +1,27 @@
+# What clients/java/src/main/java/io/mockly/driver/MocklyServer.java writes (kept by hand in step with it; see TestRepoConfigsAreClean).
+mockly:
+  api:
+    port: 18081
+protocols:
+  http:
+    enabled: true
+    port: 18080
+scenarios:
+  - id: 'sc1'
+    name: 'Payments down'
+    description: 'It''s a "failing" payments API'
+    patches:
+      - mock_id: 'm1'
+        status: 503
+        body: '{"error":"unavailable"}'
+        headers:
+          'Content-Type': 'application/json'
+          'Retry-After': '5'
+        delay: '100ms'
+        disabled: true
+packs:
+  - ref: 'acme/payments:^1.0.0'
+  - ref: 'registry.example.com/acme/orders:1.2.0'
+    path_prefix: '/orders'
+    port_offset: 100
+    allow: ['webhooks', 'local-network', 'global-faults', 'snmp-traps']

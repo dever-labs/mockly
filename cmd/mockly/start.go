@@ -76,6 +76,7 @@ func startCmd() *cobra.Command {
 				}
 				return fmt.Errorf("%s: %d validation error(s) found", cfgFile, len(errs))
 			}
+			printConfigWarnings(cfg.Config)
 
 			// What the packs contributed, one line each, ahead of the
 			// servers they are served by.

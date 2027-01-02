@@ -38,7 +38,7 @@ func requireExplicitConfig(cmd *cobra.Command) error {
 }
 
 func configValidateCmd() *cobra.Command {
-	var frozenLockfile bool
+	var frozenLockfile, strict bool
 	cmd := &cobra.Command{
 		Use:   "validate [file]",
 		Short: "Validate a config file without starting any servers",
@@ -67,6 +67,10 @@ be exactly its content), so a config that validates this way is one a frozen
 start accepts from the same lock and cache. It is still offline: where a
 frozen start downloads a pack that is missing from the cache, validation
 fails and says to run "mockly fetch".
+
+A key Mockly does not read (a misspelling, or a setting at the wrong level)
+is printed as a warning, with its file and line, as "mockly start" does; with
+--strict such keys in your own config files fail the validation too.
 
 Exits non-zero if the file is missing or invalid, so this can be wired into
 a CI step or pre-commit hook.`,
@@ -102,6 +106,11 @@ a CI step or pre-commit hook.`,
 				}
 				return fmt.Errorf("%s: %d validation error(s) found", path, len(errs))
 			}
+			printConfigWarnings(cfg)
+			// Already printed as warnings by the load.
+			if n := len(cfg.UnknownKeys()); strict && n > 0 {
+				return fmt.Errorf("%s: %d unknown key(s) found (--strict)", path, n)
+			}
 			fmt.Printf("%s: valid\n", path)
 			if proj.merged != nil {
 				for _, p := range proj.merged.Packs {
@@ -112,5 +121,6 @@ a CI step or pre-commit hook.`,
 		},
 	}
 	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Validate the packs as \"mockly start --frozen-lockfile\" would use them: fail if mockly.lock is missing, empty or out of sync with packs:, and verify every cached pack against the digests pinned in mockly.lock. Still never downloads anything")
+	cmd.Flags().BoolVar(&strict, "strict", false, "Fail when the config files have keys Mockly does not read (by default they are warnings)")
 	return cmd
 }

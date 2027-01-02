@@ -13,8 +13,10 @@ func TestLoad_DefaultsWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Mockly.UI.Port != 9090 {
-		t.Errorf("want UI port 9090, got %d", cfg.Mockly.UI.Port)
+	// mockly.ui.port is deprecated (the UI is served on the API port) and
+	// has no default.
+	if cfg.Mockly.UI.Port != 0 {
+		t.Errorf("want no UI port, got %d", cfg.Mockly.UI.Port)
 	}
 	if cfg.Mockly.API.Port != 9091 {
 		t.Errorf("want API port 9091, got %d", cfg.Mockly.API.Port)
@@ -667,8 +669,8 @@ func TestLoad_IncludeIgnoresMocklySection(t *testing.T) {
 	if cfg.Mockly.API.Port != 9191 {
 		t.Errorf("API port = %d, want 9191 from the main file", cfg.Mockly.API.Port)
 	}
-	if !cfg.Mockly.UI.Enabled || cfg.Mockly.UI.Port != 9090 {
-		t.Errorf("UI = %+v, want the defaults (enabled, 9090), not the included file's", cfg.Mockly.UI)
+	if !cfg.Mockly.UI.Enabled || cfg.Mockly.UI.Port != 0 {
+		t.Errorf("UI = %+v, want the defaults (enabled, no port), not the included file's", cfg.Mockly.UI)
 	}
 }
 

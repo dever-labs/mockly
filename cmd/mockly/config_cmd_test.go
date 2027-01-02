@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -255,8 +256,8 @@ scenarios:
 			t.Fatalf("warning printed %d times at start, want 1\nstderr: %s", n, readFile(t, p.stderr))
 		}
 
-		apiURL := fmt.Sprintf("http://127.0.0.1:%d", api)
-		if err := postJSON(apiURL+"/api/mocks/http", map[string]any{
+		mgmt := &mgmtAPI{base: fmt.Sprintf("http://127.0.0.1:%d", api), client: http.DefaultClient}
+		if err := mgmt.postJSON("/api/mocks/http", map[string]any{
 			"id":       "get-user",
 			"request":  map[string]any{"method": "GET", "path": "/users/1"},
 			"response": map[string]any{"status": 200, "body": "alice"},
@@ -264,7 +265,7 @@ scenarios:
 			t.Fatalf("adding the mock: %v", err)
 		}
 		wantHTTP(t, httpPort, "GET", "/users/1", 200, "alice")
-		if err := postJSON(apiURL+"/api/scenarios/outage/activate", nil); err != nil {
+		if err := mgmt.postJSON("/api/scenarios/outage/activate", nil); err != nil {
 			t.Fatalf("activating the scenario: %v", err)
 		}
 		wantHTTP(t, httpPort, "GET", "/users/1", 503, "down")

@@ -12,10 +12,14 @@ import (
 func faultCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fault",
-		Short: "Control direct HTTP fault injection on a running Mockly instance",
+		Short: "Control fault injection on a running Mockly instance",
+		Long: `Control fault injection on a running Mockly instance. "fault set" sets the
+HTTP protocol's direct fault; "fault clear" and "fault status" cover the
+direct faults of every protocol (the other protocols' faults are set through
+the management API's /api/fault/{protocol}, or by a scenario).`,
 	}
 	cmd.AddCommand(faultSetCmd(), faultClearCmd(), faultStatusCmd())
-	return cmd
+	return addInsecureFlag(cmd)
 }
 
 func faultSetCmd() *cobra.Command {
@@ -51,8 +55,6 @@ func faultSetCmd() *cobra.Command {
   # Combine: 200ms latency + 500 errors 10% of the time
   mockly fault set --delay 200ms --status 500 --error-rate 0.1`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-
 			fault := config.HTTPFault{
 				Status:    status,
 				Body:      body,
@@ -82,7 +84,11 @@ func faultSetCmd() *cobra.Command {
 					OverLimitStatus:   rateLimitStatus,
 				}
 			}
-			if err := postJSON(fmt.Sprintf("http://localhost:%d/api/fault/http", cfg.Mockly.API.Port), fault); err != nil {
+			api, err := loadMgmtAPI()
+			if err != nil {
+				return err
+			}
+			if err := api.postJSON("/api/fault/http", fault); err != nil {
 				return err
 			}
 			fmt.Println("HTTP fault injection enabled.")
@@ -103,17 +109,19 @@ func faultSetCmd() *cobra.Command {
 func faultClearCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "clear",
-		Short: "Disable direct HTTP fault injection",
+		Short: "Clear the direct faults of every protocol",
+		Long: `Clear the direct fault of every protocol (DELETE /api/fault), not just the
+HTTP fault "mockly fault set" sets. Faults that come from an active scenario
+stay until the scenario is deactivated.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			req, _ := http.NewRequest(http.MethodDelete,
-				fmt.Sprintf("http://localhost:%d/api/fault", cfg.Mockly.API.Port), nil)
-			resp, err := http.DefaultClient.Do(req)
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
-			fmt.Println("HTTP fault injection cleared.")
+			if _, err := api.call(http.MethodDelete, "/api/fault", nil); err != nil {
+				return err
+			}
+			fmt.Println("Fault injection cleared for all protocols.")
 			return nil
 		},
 	}
@@ -122,16 +130,13 @@ func faultClearCmd() *cobra.Command {
 func faultStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show current global fault configuration",
+		Short: "Show the direct fault configuration of every protocol",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			resp, err := http.Get(fmt.Sprintf("http://localhost:%d/api/fault", cfg.Mockly.API.Port))
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
-			printResponse(resp)
-			return nil
+			return api.printCall(http.MethodGet, "/api/fault")
 		},
 	}
 }

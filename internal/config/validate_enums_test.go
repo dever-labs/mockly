@@ -250,8 +250,8 @@ func TestValidateValues_SkipsPackEntries(t *testing.T) {
 
 func TestDefaults(t *testing.T) {
 	cfg := Defaults()
-	if !cfg.Mockly.UI.Enabled || cfg.Mockly.UI.Port != 9090 || cfg.Mockly.API.Port != 9091 {
-		t.Errorf("Defaults().Mockly = %+v, want the UI enabled on 9090 and the API on 9091", cfg.Mockly)
+	if !cfg.Mockly.UI.Enabled || cfg.Mockly.UI.Port != 0 || cfg.Mockly.API.Port != 9091 {
+		t.Errorf("Defaults().Mockly = %+v, want the UI enabled (no separate port) and the API on 9091", cfg.Mockly)
 	}
 	if cfg.Protocols != (ProtocolsConfig{}) {
 		t.Errorf("Defaults() enables protocols: %+v", cfg.Protocols)

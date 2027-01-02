@@ -4,6 +4,9 @@ Mockly is driven by a YAML config file. Every section is optional.
 
 ```yaml
 mockly:
+  # ui:
+  #   enabled: true # Serve the web UI, on the management API port (default: true).
+  #                 # (ui.port is deprecated and ignored.)
   api:
     port: 9091   # Management API + Web UI port (default: 9091)
     # cors:      # CORS for the management API. Defaults to wide-open ("*").
@@ -550,6 +553,11 @@ tls:
     client_auth: true
     uris: [spiffe://example.org/ns/default/sa/mockly]
 ```
+
+With `mockly.api.tls` enabled, the [runtime CLI commands](../reference/cli.md#runtime-commands)
+(`mockly list`, `mockly fault`, ...) reach the API over https and trust the
+certificate in `mockly.api.tls.cert_file`; with an in-memory certificate they
+need `--insecure`.
 
 All `generate` fields are optional; omitted ones fall back to
 `common_name: localhost`, `dns_names: [localhost]`,

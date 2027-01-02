@@ -98,6 +98,7 @@ a CI step or pre-commit hook.`,
 			}
 			defer proj.Close() //nolint:errcheck // nothing is served from it
 			cfg := proj.cfg
+			warnDeprecatedUIPort(os.Stderr, cfg)
 			errs := config.Validate(cfg)
 			if len(errs) > 0 {
 				for _, e := range errs {

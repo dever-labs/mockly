@@ -1,0 +1,119 @@
+openapi: 3.0.3
+info: { title: examples, version: "1" }
+paths:
+  /media-example:
+    get:
+      operationId: mediaExample
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              # The media type's example wins over the schema's.
+              example: { id: 7, name: from-media-example }
+              schema:
+                type: object
+                properties:
+                  id: { type: integer, example: 1 }
+                  name: { type: string }
+  /named-examples:
+    get:
+      operationId: namedExamples
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object }
+              examples:
+                # Sorted by name: "a-external" comes first but has only an
+                # externalValue, so "b-inline" is used.
+                a-external:
+                  externalValue: https://example.com/pet.json
+                b-inline:
+                  value: { id: 2, name: from-named-example }
+                c-other:
+                  value: { id: 3 }
+  /ref-example:
+    get:
+      operationId: refExample
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              examples:
+                pet:
+                  $ref: '#/components/examples/Pet'
+  /json-string-example:
+    get:
+      operationId: jsonStringExample
+      responses:
+        '200':
+          description: ok
+          content:
+            application/problem+json:
+              example: '{"type":"about:blank","status":200}'
+  /xml:
+    get:
+      operationId: xmlExample
+      responses:
+        '200':
+          description: ok
+          content:
+            application/xml:
+              example: <pet><id>1</id></pet>
+  /text:
+    get:
+      operationId: textExamples
+      responses:
+        '200':
+          description: ok
+          content:
+            text/plain:
+              examples:
+                greeting:
+                  value: hello, world
+  /text-schema:
+    get:
+      operationId: textSchema
+      responses:
+        '200':
+          description: ok
+          content:
+            text/csv:
+              schema: { type: string, example: "id,name\n1,rex" }
+  /xml-object-schema:
+    get:
+      operationId: xmlObjectSchema
+      responses:
+        '200':
+          description: ok
+          content:
+            application/xml:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+  /binary-example:
+    get:
+      operationId: binaryExample
+      responses:
+        '200':
+          description: ok
+          content:
+            application/octet-stream:
+              example: raw-bytes
+  /binary-schema:
+    get:
+      operationId: binarySchema
+      responses:
+        '200':
+          description: ok
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+components:
+  examples:
+    Pet:
+      value: { id: 9, name: from-components }

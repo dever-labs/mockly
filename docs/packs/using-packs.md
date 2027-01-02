@@ -632,8 +632,8 @@ before any server starts.
 **Port conflicts — before anything large is downloaded.** Each version's
 `manifest.json` (about 1 KB) lists the ports the pack binds. Mockly fetches
 the manifests, applies `port_offset`, and checks them against your config —
-including the management API port and, when enabled, the UI port, after
-`--api-port`/`--ui-port` are applied.
+including the management API port (which also serves the web UI), after
+`--api-port` is applied.
 
 ```
 Error: pack: port 8080 conflict: localhost:5055/acme-test/redis-on-8080:1.0.0 wants it for redis, but local config already binds it for http

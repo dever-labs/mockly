@@ -18,7 +18,6 @@
 mockly:
   ui:
     enabled: true
-    port: 9091
   api:
     port: 9091
 

@@ -62,11 +62,12 @@ func startCmd() *cobra.Command {
 			if offline && denyYanked {
 				return fmt.Errorf("--deny-yanked needs the network (it reads each pack's index.json), so it can't be combined with --offline")
 			}
-			// Also applies --ui-port/--api-port.
+			// Also applies --api-port (--ui-port is deprecated and ignored).
 			proj, err := loadEffectiveProject(cmd.Context(), cfgFile, offlineOptions(pack.InstallOptions{Mode: mode, DenyYanked: denyYanked}, offline))
 			if err != nil {
 				return err
 			}
+			warnDeprecatedUIPort(os.Stderr, proj.cfg)
 			cfg := &loadedConfig{Config: proj.cfg, proj: proj}
 			if errs := config.Validate(cfg.Config); len(errs) > 0 {
 				cfg.Close() //nolint:errcheck,gosec // never served
@@ -84,7 +85,8 @@ func startCmd() *cobra.Command {
 			return runServers(cfg, watch, frozenLockfile)
 		},
 	}
-	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Override UI port")
+	cmd.Flags().IntVar(&uiPort, "ui-port", 0, "Deprecated and ignored: the web UI is served on the management API port (--api-port)")
+	_ = cmd.Flags().MarkDeprecated("ui-port", "it is ignored: the web UI is served on the management API port (use --api-port)")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override API port")
 	cmd.Flags().BoolVar(&frozenLockfile, "frozen-lockfile", false, "Strict mode for CI: fail if mockly.lock is missing, empty or out of sync with packs:, never resolve versions or write the lock, and verify every pack against the digests pinned in mockly.lock — cached packs included (the cached tarball must have the pinned digest and the extracted files must be exactly its content). Packs missing from the cache are still downloaded (unless --offline)")
 	cmd.Flags().BoolVar(&offline, "offline", false, offlineFlagHelp)
@@ -451,6 +453,43 @@ func startServers(ctx context.Context, errCh chan<- error, cfg *config.Config, r
 	return ps, reloaders
 }
 
+// wireMetrics, with api.metrics.enabled, gives apiSrv the registry behind
+// GET /metrics: every HTTP mock request logged until ctx ends is observed,
+// and mockly_active_mocks counts httpSrv's mocks (nil: no HTTP server).
+func wireMetrics(ctx context.Context, cfg *config.Config, apiSrv *api.Server, log *logger.Logger, httpSrv api.HTTPProtocol) {
+	if cfg.Mockly.API.Metrics == nil || !cfg.Mockly.API.Metrics.Enabled {
+		return
+	}
+	metricsReg := metrics.New(func() float64 {
+		if httpSrv == nil {
+			return 0
+		}
+		return float64(len(httpSrv.GetMocks()))
+	})
+	apiSrv.SetMetrics(metricsReg)
+
+	// Observe every completed HTTP mock request (logged with
+	// Protocol == "http") as Prometheus counters/histograms.
+	ch, cancelSub := log.Subscribe("metrics")
+	go func() {
+		defer cancelSub()
+		for {
+			select {
+			case e, ok := <-ch:
+				if !ok {
+					return
+				}
+				if e.Protocol == "http" {
+					// Duration is in milliseconds, the histogram in seconds.
+					metricsReg.ObserveHTTPRequest(e.MatchedID, e.Method, e.Status, float64(e.Duration)/1000.0)
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
 // runServers serves loaded until a signal or a server's error, then stops
 // the servers and closes loaded — and every config a --watch reload
 // replaced it with — once they have stopped (see loadedConfig).
@@ -488,44 +527,20 @@ func runServers(loaded *loadedConfig, watch, frozen bool) error {
 
 	apiSrv := api.New(cfg, store, sc, log, wh, httpSrv, wsSrv, grpcSrv, graphqlSrv, tcpSrv, redisSrv, smtpSrv, mqttSrv, natsSrv, snmpSrv, dnsSrv, amqpSrv, kafkaSrv, ldapSrv, imapSrv, ftpSrv, memcachedSrv, stompSrv, coapSrv, sipSrv)
 
-	if cfg.Mockly.API.Metrics != nil && cfg.Mockly.API.Metrics.Enabled {
-		metricsReg := metrics.New(func() float64 {
-			if httpSrv == nil {
-				return 0
-			}
-			return float64(len(httpSrv.GetMocks()))
-		})
-		apiSrv.SetMetrics(metricsReg)
-
-		// Observe every completed HTTP mock request (logged with
-		// Protocol == "http") as Prometheus counters/histograms.
-		ch, cancelSub := log.Subscribe("metrics")
-		go func() {
-			defer cancelSub()
-			for {
-				select {
-				case e, ok := <-ch:
-					if !ok {
-						return
-					}
-					if e.Protocol == "http" {
-						metricsReg.ObserveHTTPRequest(e.MatchedID, e.Method, e.Status, float64(e.Duration)/1000.0)
-					}
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-	}
+	wireMetrics(ctx, cfg, apiSrv, log, httpSrv)
 
 	if cfg.Mockly.UI.Enabled {
 		apiSrv.AttachUI(assets.DistFS())
 	}
 
 	rt.launch(ctx, errCh, apiSrv.Start)
-	fmt.Printf("→ Management API    on http://localhost:%d/api\n", cfg.Mockly.API.Port)
+	apiScheme := "http"
+	if cfg.Mockly.API.TLS != nil && cfg.Mockly.API.TLS.Enabled {
+		apiScheme = "https"
+	}
+	fmt.Printf("→ Management API    on %s://localhost:%d/api\n", apiScheme, cfg.Mockly.API.Port)
 	if cfg.Mockly.UI.Enabled {
-		fmt.Printf("→ Web UI            on http://localhost:%d\n", cfg.Mockly.API.Port)
+		fmt.Printf("→ Web UI            on %s://localhost:%d\n", apiScheme, cfg.Mockly.API.Port)
 	}
 
 	if watch {

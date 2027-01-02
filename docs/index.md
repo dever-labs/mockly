@@ -37,8 +37,9 @@ mockly start --config mockly.yaml
 
 ```yaml
 # mockly.yaml
-mockly:
+protocols:
   http:
+    enabled: true
     port: 8080
     mocks:
       - id: get-user

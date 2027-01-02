@@ -262,6 +262,21 @@ func TestBuildRRs_TypeNS(t *testing.T) {
 	}
 }
 
+func TestBuildRRs_TypePTR(t *testing.T) {
+	mock := config.DNSMock{Records: []string{"host.example.com"}}
+	rrs := buildRRs("1.0.0.127.in-addr.arpa", dns.TypePTR, mock)
+	if len(rrs) != 1 {
+		t.Fatalf("want 1 PTR record, got %d", len(rrs))
+	}
+	ptr, ok := rrs[0].(*dns.PTR)
+	if !ok {
+		t.Fatalf("want *dns.PTR, got %T", rrs[0])
+	}
+	if ptr.Ptr != "host.example.com." {
+		t.Errorf("want 'host.example.com.', got %q", ptr.Ptr)
+	}
+}
+
 func TestBuildRRs_TypeSRV(t *testing.T) {
 	mock := config.DNSMock{Records: []string{"10 5 443 svc.example.com"}}
 	rrs := buildRRs("_svc._tcp.example.com", dns.TypeSRV, mock)

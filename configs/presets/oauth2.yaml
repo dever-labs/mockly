@@ -18,7 +18,6 @@
 mockly:
   ui:
     enabled: true
-    port: 9091
   api:
     port: 9091
 
@@ -75,23 +74,25 @@ protocols:
             Content-Type: application/json
           body: '{{ jwks_json "mockly-rsa-key-1" }}'
 
-      # ── Authorization endpoint (browser authorization_code flow) ─────────
-      # Mocks the redirect a real authorization server would issue after a
-      # user logs in: a 302 straight to the caller's redirect_uri with a
-      # mock ?code= and the original ?state= echoed back. Also stashes the
-      # request's "nonce" (if any) keyed by that code, so the /token
-      # response below can echo it into the signed id_token's "nonce"
-      # claim — letting clients that validate nonce per the OIDC Core spec
-      # (e.g. Backstage's oidc provider) complete a full login against this
-      # preset. There's no login page and no redirect_uri allow-list check.
-      - id: authorize
+      # ── Authorization endpoint (Authorization Code flow) ─────────────────
+      # Stashes the request's "nonce" (if any) keyed by the generated code,
+      # so the /token response below can echo it into the signed id_token's
+      # "nonce" claim — letting clients that validate nonce per the OIDC
+      # Core spec (e.g. Backstage's oidc provider) complete a full login.
+      - id: oauth2-authorize
         request:
           method: GET
           path: /oauth2/authorize
+          query:
+            response_type: "*"
+            client_id: "*"
+            redirect_uri: "*"
+            state: "*"
         response:
           status: 302
           headers:
-            Location: '{{- state_set_ttl "oauth2:nonce:mock-auth-code-001" .query.nonce 300 -}}{{.query.redirect_uri}}?code=mock-auth-code-001{{if .query.state}}&state={{.query.state}}{{end}}'
+            Location: '{{- $code := uuid -}}{{- state_set_ttl (printf "oauth2:nonce:%s" $code) .query.nonce 300 -}}{{.query.redirect_uri}}?code={{$code}}&state={{.query.state}}'
+            Set-Cookie: "idp-session=active; Path=/; HttpOnly"
           body: ""
 
       # ── Token endpoint — authorization_code / password / client_credentials
@@ -112,7 +113,7 @@ protocols:
               "expires_in": 3600,
               "refresh_token": "mock-refresh-token-opaque-string-001",
               "refresh_expires_in": 86400,
-              "id_token": "{{ jwt_sign (dict "iss" "http://localhost:8080" "aud" "my-app" "sub" "user-123" "nonce" (state "oauth2:nonce:mock-auth-code-001")) "mockly-rsa-key-1" }}",
+              "id_token": "{{ jwt_sign (dict "iss" "http://localhost:8080" "aud" "my-app" "sub" "user-123" "nonce" (state (printf "oauth2:nonce:%s" .request.body.code))) "mockly-rsa-key-1" }}",
               "scope": "openid profile email"
             }
 
@@ -258,6 +259,13 @@ scenarios:
     name: Auth Server Down
     description: Token and userinfo endpoints return 503. Test your app behaviour when the auth server is unreachable.
     patches:
+      - mock_id: oauth2-authorize
+        status: 503
+        headers:
+          Content-Type: application/json
+          Location: ""
+          Set-Cookie: ""
+        body: '{"error":"temporarily_unavailable","error_description":"The authorization server is temporarily unavailable."}'
       - mock_id: token-success
         status: 503
         body: '{"error":"temporarily_unavailable","error_description":"The authorization server is temporarily unavailable."}'

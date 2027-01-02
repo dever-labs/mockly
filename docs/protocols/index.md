@@ -31,4 +31,7 @@ protocol-specific features (streaming, sequences, faults, etc.).
 Every protocol shares the same core concepts — matching, templated
 responses, state conditions, and scenarios — documented once in
 [Configuration](../getting-started/configuration.md); this section covers
-what's unique to each protocol.
+what's unique to each protocol. A `state: {key, value}` condition can be set
+on the mocks of every protocol above that has `mocks`; SMTP (accept/reject
+`rules`), IMAP (mailboxes) and FTP (files) have no mocks and no state
+conditions.

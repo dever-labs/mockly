@@ -106,3 +106,22 @@ func TestGRPCServer_GRPCFault_NotFound(t *testing.T) {
 		t.Fatalf("fault status code = %v, want %v (err=%v)", status.Code(err), codes.NotFound, err)
 	}
 }
+
+func TestGRPCServer_GRPCFault_NumericCode(t *testing.T) {
+	port := freePort(t)
+	sc := scenarios.New(nil)
+	srv := grpcserver.New(&config.GRPCConfig{Enabled: true, Port: port}, state.New(), sc, logger.New(100))
+	startServer(t, srv)
+
+	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dial gRPC: %v", err)
+	}
+	defer conn.Close() //nolint:errcheck
+
+	sc.SetDirectFaults(config.ProtocolFaults{GRPC: &config.GRPCFault{Code: "5", ErrorRate: 0}})
+	_, err = invokeGRPC(t, conn)
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("fault status code = %v, want %v (err=%v)", status.Code(err), codes.NotFound, err)
+	}
+}

@@ -69,3 +69,18 @@ func TestDecodePayload_InvalidHex(t *testing.T) {
 		t.Errorf("invalid hex should be returned as-is, got %q", string(b))
 	}
 }
+
+func TestMatchTCPPattern_PrefixWildcard(t *testing.T) {
+	if !matchTCPPattern("GET *", "GET key", []byte("GET key")) {
+		t.Error("prefix wildcard should match")
+	}
+	if !matchTCPPattern("GET *", "GET *", []byte("GET *")) {
+		t.Error("prefix wildcard should still match the literal pattern")
+	}
+	if matchTCPPattern("GET *", "SET key", []byte("SET key")) {
+		t.Error("prefix wildcard should not match other prefixes")
+	}
+	if !matchTCPPattern("*", "anything", []byte("anything")) {
+		t.Error("lone * should match anything")
+	}
+}

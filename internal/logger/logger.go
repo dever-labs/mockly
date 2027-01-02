@@ -224,11 +224,23 @@ func (l *Logger) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	// No CORS headers here: whoever serves this sets them (the management
+	// API's CORS middleware, as configured by api.cors).
+
+	if r.Method == http.MethodHead {
+		// Only the headers: a HEAD stream would never end.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 
 	subID := fmt.Sprintf("%d", time.Now().UnixNano())
 	ch, cancel := l.Subscribe(subID)
 	defer cancel()
+
+	// Send the headers now, not with the first entry: the client sees the
+	// stream is open even while nothing is logged.
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
 
 	for {
 		select {

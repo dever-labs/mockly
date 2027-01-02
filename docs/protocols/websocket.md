@@ -31,6 +31,24 @@ protocols:
             respond_binary: "yv4="  # base64 for 0xCA 0xFE
 ```
 
+## State conditions
+
+Several mocks may share a `path`. As with HTTP mocks, the first match wins: a connection is served by the first of them in list order whose `state` condition holds (a mock without `state` always applies), and the upgrade is refused with `404` when none applies. The list is your config's mocks in order, then mocks added through the management API (`POST /api/mocks/websocket` appends), then packs' mocks. So a mock added over the API at a path a config mock already serves without a `state` condition never answers. To change what that path serves, update the existing mock (`PUT /api/mocks/websocket/{id}`) or give the mocks `state` conditions.
+
+The condition is checked once, when the client connects. Changing state later does not affect connections that are already open: they keep the mock they connected to.
+
+```yaml
+      - id: feed-maintenance
+        path: /ws/feed
+        state: { key: mode, value: maintenance }
+        on_connect:
+          send: '{"event":"maintenance"}'
+      - id: feed
+        path: /ws/feed
+        on_connect:
+          send: '{"event":"connected"}'
+```
+
 ## See also
 
 - [Configuration](../getting-started/configuration.md) — matching, templated responses, state conditions, and scenarios shared by every protocol

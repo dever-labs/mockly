@@ -76,8 +76,12 @@ var maxBuiltTarballBytes int64 = MaxTarballBytes
 //   - the files to bundle are copied into a staging directory, and the mock
 //     config is loaded from there with LoadPackConfig: sandboxed (no
 //     environment variables, nothing outside the bundled files) and
-//     validated. The manifest's footprint and the mock summaries are
-//     computed from that load;
+//     validated. A key of the config files that Mockly does not read, and a
+//     value a server does not implement (config.ValidateValues), are errors
+//     here, not the warnings they are for a consumer: a published version
+//     can't be fixed.
+//     The manifest's footprint and the mock summaries are computed from
+//     that load;
 //   - the finished tarball must be within MaxTarballBytes and is then put
 //     through CheckLoadable: extracted and loaded once more, exactly as
 //     `mockly start` loads a cached pack.
@@ -230,6 +234,16 @@ func Build(sourceDir string, ref Reference, opts BuildOptions) (*BuildResult, er
 	cfg, warnings, err := LoadPackConfig(&CachedPack{Dir: stage, Manifest: manifest}, label)
 	if err != nil {
 		return nil, notLoadableError(err)
+	}
+	if err := unknownKeysError(cfg, stage); err != nil {
+		return nil, err
+	}
+	if errs := config.ValidateValues(cfg); len(errs) > 0 {
+		msg := fmt.Sprintf("pack: the pack's config has %d unsupported value(s) — a consumer's Mockly would only warn about them, but a published pack can't be fixed, so fix them:", len(errs))
+		for _, e := range errs {
+			msg += "\n  - " + e.Error()
+		}
+		return nil, errors.New(msg)
 	}
 	manifest.Footprint = ComputeFootprint(cfg)
 	if stagedHook != nil {
@@ -801,4 +815,21 @@ func summarizeMocks(cfg *config.Config) []MockSummary {
 		}
 	}
 	return out
+}
+
+// unknownKeysError refuses a pack whose config files (staged under stage)
+// have keys that no config field reads: see config.Config.UnknownKeys.
+func unknownKeysError(cfg *config.Config, stage string) error {
+	keys := cfg.UnknownKeys()
+	if len(keys) == 0 {
+		return nil
+	}
+	msg := fmt.Sprintf("pack: the pack's config has %d key(s) Mockly does not read — misspelt, or at the wrong level; a published pack can't be fixed, so fix or remove them:", len(keys))
+	for _, k := range keys {
+		if rel, err := filepath.Rel(stage, k.File); err == nil {
+			k.File = filepath.ToSlash(rel)
+		}
+		msg += "\n  - " + k.String()
+	}
+	return errors.New(msg)
 }

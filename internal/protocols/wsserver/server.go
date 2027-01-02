@@ -67,20 +67,47 @@ func (s *Server) SetMocks(mocks []config.WebSocketMock) {
 // path is not a valid routing pattern — config.Validate rejects those, so
 // only one set at runtime can be — is left out and logged, rather than
 // taking the server down.
+//
+// Mocks that share a path are routed together: a connection to that path
+// is served by the first of them, in list order, whose state condition
+// holds when the client connects (see serveGroup).
 func (s *Server) route(mocks []config.WebSocketMock) {
-	paths := make([]string, len(mocks))
-	for i := range mocks {
-		paths[i] = mocks[i].Path
+	var paths []string
+	var groups [][]config.WebSocketMock
+	byPath := map[string]int{}
+	for _, m := range mocks {
+		g, ok := byPath[m.Path]
+		if !ok {
+			g = len(paths)
+			byPath[m.Path] = g
+			paths = append(paths, m.Path)
+			groups = append(groups, nil)
+		}
+		groups[g] = append(groups[g], m)
 	}
 	router, bad := config.NewWebSocketRouter(paths, func(i int) http.HandlerFunc {
-		mock := mocks[i]
-		return func(w http.ResponseWriter, r *http.Request) { s.handleConn(w, r, &mock) }
+		group := groups[i]
+		return func(w http.ResponseWriter, r *http.Request) { s.serveGroup(w, r, group) }
 	})
 	for i, err := range bad {
-		fmt.Fprintf(os.Stderr, "warn: websocket mock %q is not served: %v\n", mocks[i].ID, err)
+		for _, m := range groups[i] {
+			fmt.Fprintf(os.Stderr, "warn: websocket mock %q is not served: %v\n", m.ID, err)
+		}
 	}
 	var h http.Handler = router
 	s.router.Store(&h)
+}
+
+// serveGroup serves a connection with the first mock of group whose state
+// condition holds, or answers 404 (refusing the upgrade) when none does.
+func (s *Server) serveGroup(w http.ResponseWriter, r *http.Request, group []config.WebSocketMock) {
+	for i := range group {
+		if engine.MatchState(group[i].State, s.store, group[i].Source) {
+			s.handleConn(w, r, &group[i])
+			return
+		}
+	}
+	http.NotFound(w, r)
 }
 
 // GetMocks returns the current mock list.

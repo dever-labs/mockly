@@ -194,6 +194,8 @@ func buildRRs(name string, qtype uint16, mock config.DNSMock) []dns.RR {
 			out = append(out, &dns.TXT{Hdr: hdr, Txt: []string{record}})
 		case dns.TypeNS:
 			out = append(out, &dns.NS{Hdr: hdr, Ns: normalizeDNSName(record)})
+		case dns.TypePTR:
+			out = append(out, &dns.PTR{Hdr: hdr, Ptr: normalizeDNSName(record)})
 		case dns.TypeSRV:
 			fields := strings.Fields(record)
 			priority, weight, port := uint16(10), uint16(5), uint16(0)

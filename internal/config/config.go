@@ -672,6 +672,7 @@ type GRPCMock struct {
 	Response map[string]interface{} `yaml:"response" json:"response,omitempty"`
 	Error    *GRPCError             `yaml:"error,omitempty" json:"error,omitempty"`
 	Delay    Duration               `yaml:"delay,omitempty" json:"delay,omitempty"`
+	State    *StateCondition        `yaml:"state,omitempty" json:"state,omitempty"`
 
 	// ClientStream, when true, makes the handler drain every message the
 	// client sends (until it half-closes) before responding, instead of
@@ -786,7 +787,8 @@ type TCPConfig struct {
 }
 
 // TCPMock matches incoming raw TCP data and sends a response.
-// Match is an exact string, a "re:…" regex, or "hex:…" hex bytes.
+// Match is an exact string, a text prefix ending in "*", a "re:…" regex, or
+// "hex:…" hex bytes (matched as a prefix).
 // Response can be a plain string or "hex:…" hex bytes.
 type TCPMock struct {
 	ID       string          `yaml:"id" json:"id"`

@@ -319,6 +319,9 @@ func (s *Server) buildRouter() http.Handler {
 			AllowedHeaders: headers,
 		}))
 	}
+	// HEAD is answered by the GET route (a monitor's HEAD /api/health),
+	// the body dropped by net/http.
+	r.Use(middleware.GetHead)
 
 	// Registered outside the JSON-content-type group below: Prometheus
 	// scrapers expect the text exposition format's own content type. The
@@ -332,6 +335,10 @@ func (s *Server) buildRouter() http.Handler {
 		}
 		s.metrics.Handler().ServeHTTP(w, req)
 	})
+
+	// Server-sent events, not JSON: also outside the group below. Its CORS
+	// headers are the CORS middleware's above, as for every other route.
+	r.Get("/api/logs/stream", s.streamLogs)
 
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.SetHeader("Content-Type", "application/json"))
@@ -501,7 +508,6 @@ func (s *Server) buildRouter() http.Handler {
 
 		r.Get("/api/logs", s.getLogs)
 		r.Delete("/api/logs", s.clearLogs)
-		r.Get("/api/logs/stream", s.streamLogs)
 		r.Get("/api/logs/count", s.getLogsCount)
 
 		// Call verification
@@ -513,12 +519,57 @@ func (s *Server) buildRouter() http.Handler {
 		r.Post("/api/reset", s.reset)
 	})
 
-	// Serve embedded UI with SPA fallback for all non-/api routes.
+	// Anything no route matches: a JSON error under /api, whether or not the
+	// UI is attached (a mistyped API URL is not a page of the UI), else the
+	// UI with its SPA fallback, if attached.
+	var ui http.Handler
 	if s.uiFiles != nil {
-		r.Handle("/*", spaHandler(s.uiFiles))
+		ui = spaHandler(s.uiFiles)
 	}
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case isAPIPath(req.URL.Path):
+			w.Header().Set("Content-Type", "application/json")
+			writeError(w, http.StatusNotFound, "no such endpoint: "+req.Method+" "+req.URL.Path)
+		case ui != nil:
+			ui.ServeHTTP(w, req)
+		default:
+			http.NotFound(w, req)
+		}
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		if allow := allowedMethods(r, req.URL.Path); allow != "" {
+			w.Header().Set("Allow", allow)
+		}
+		if !isAPIPath(req.URL.Path) {
+			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		writeError(w, http.StatusMethodNotAllowed, "method "+req.Method+" not allowed on "+req.URL.Path)
+	})
 
 	return r
+}
+
+// isAPIPath reports whether path is the management API's: /api or below.
+func isAPIPath(path string) bool {
+	return path == "/api" || strings.HasPrefix(path, "/api/")
+}
+
+// allowedMethods lists, for an Allow header, the methods r has a route for
+// at path, and HEAD where it has GET.
+func allowedMethods(r chi.Routes, path string) string {
+	var allowed []string
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if r.Match(chi.NewRouteContext(), m, path) {
+			allowed = append(allowed, m)
+			if m == http.MethodGet {
+				allowed = append(allowed, http.MethodHead) // middleware.GetHead
+			}
+		}
+	}
+	return strings.Join(allowed, ", ")
 }
 
 // AttachUI registers an embedded file system to be served as the single-page app.
@@ -1516,13 +1567,13 @@ func decodeBody(r *http.Request, v interface{}) error {
 }
 
 // spaHandler serves static files and falls back to index.html for unknown paths
-// so that React Router's client-side routing works on direct URL loads.
+// (and for directories, which it does not list) so that React Router's
+// client-side routing works on direct URL loads.
 func spaHandler(files http.FileSystem) http.Handler {
 	fs := http.FileServer(files)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f, err := files.Open(r.URL.Path)
-		if err != nil {
-			// Not found → serve index.html so the SPA can handle routing
+		if r.URL.Path != "/" && !isServableFile(files, r.URL.Path) {
+			// Not a file → serve index.html so the SPA can handle routing
 			r2 := *r
 			urlCopy := *r.URL
 			r2.URL = &urlCopy
@@ -1530,15 +1581,19 @@ func spaHandler(files http.FileSystem) http.Handler {
 			fs.ServeHTTP(w, &r2)
 			return
 		}
-		_ = f.Close()
 		fs.ServeHTTP(w, r)
 	})
 }
 
-// UIFileServer returns a handler that serves the embedded static UI.
-// The files parameter should be an http.FileSystem of the embedded assets.
-func UIFileServer(files http.FileSystem) http.Handler {
-	return http.FileServer(files)
+// isServableFile reports whether name is a regular file of files.
+func isServableFile(files http.FileSystem, name string) bool {
+	f, err := files.Open(name)
+	if err != nil {
+		return false
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	fi, err := f.Stat()
+	return err == nil && !fi.IsDir()
 }
 
 // urlParam is chi.URLParam, decoded. chi matches routes on the escaped path

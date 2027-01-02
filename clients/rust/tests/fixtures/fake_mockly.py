@@ -5,7 +5,12 @@
 # script, optionally writes a new mockly.lock (the content of write-lock
 # beside this script) the way `mockly start` does when it resolves packs,
 # and serves the management API's /api/protocols until it is killed (or,
-# with a hang file beside this script, never serves it).
+# with a hang file beside this script, never serves it). Each start appends
+# its API port to attempts beside this script; with a port-conflicts file
+# holding N, the first N starts fail the way mockly does when a port it was
+# given is taken. With a log-requests file, every request logs over 128 KiB to
+# stderr first, as mockly logs request-time errors there (more than a pipe
+# holds, so a driver that never reads the pipe hangs the request).
 import http.server
 import json
 import os
@@ -57,6 +62,23 @@ if os.path.exists(write_lock):
     with open(write_lock) as src, open(lock, "w") as dst:
         dst.write(src.read())
 
+attempts = os.path.join(here, "attempts")
+previous = 0
+if os.path.exists(attempts):
+    with open(attempts) as f:
+        previous = len(f.read().split())
+with open(attempts, "a") as f:
+    f.write(api_port + "\n")
+conflicts = os.path.join(here, "port-conflicts")
+if os.path.exists(conflicts):
+    with open(conflicts) as f:
+        if previous < int(f.read().strip() or 0):
+            sys.stderr.write(
+                "Error: http mock server listen :%s (listener default): "
+                "listen tcp :%s: bind: address already in use\n" % (api_port, api_port)
+            )
+            sys.exit(1)
+
 fail = os.path.join(here, "fail")
 if os.path.exists(fail):
     with open(fail) as f:
@@ -67,8 +89,14 @@ if os.path.exists(os.path.join(here, "hang")):
     time.sleep(60)  # never ready: exercises the startup timeout
 
 
+log_requests = os.path.exists(os.path.join(here, "log-requests"))
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if log_requests:
+            sys.stderr.write("warn: a request-time error\n" * 5000)
+            sys.stderr.flush()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

@@ -1,7 +1,8 @@
-import http from 'http'
+import http, { type IncomingMessage } from 'http'
 import https from 'https'
 import tls from 'tls'
-import { createWriteStream, existsSync, mkdirSync, chmodSync } from 'fs'
+import { createHash } from 'crypto'
+import { createWriteStream, existsSync, mkdirSync, chmodSync, renameSync, rmSync } from 'fs'
 import { join, resolve, dirname } from 'path'
 import { createRequire } from 'module'
 
@@ -129,23 +130,66 @@ export async function install(opts: InstallOptions = {}): Promise<string> {
     )
   }
 
-  // 5. Download
+  // 5. Download, and verify against the release's checksums file
   const version = opts.version ?? process.env.MOCKLY_VERSION ?? DEFAULT_MOCKLY_VERSION
-  const baseUrl = opts.baseUrl ?? process.env.MOCKLY_DOWNLOAD_BASE_URL ?? GITHUB_BASE
-  const asset = getAssetName()
+  let baseUrl = opts.baseUrl ?? process.env.MOCKLY_DOWNLOAD_BASE_URL ?? GITHUB_BASE
+  while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1)
+  // Only https, unless opted out, before any request.
+  requireSecure(baseUrl)
+  if (!baseUrl.startsWith('https://')) {
+    console.warn(`WARNING: downloading over an insecure connection (${baseUrl}); the checksum does not protect against tampering.`)
+  }
+  const asset = assetName(process.platform, process.arch)
   const url = `${baseUrl}/${version}/${asset}`
+  const checksumsUrl = `${baseUrl}/${version}/${CHECKSUMS_ASSET}`
 
   mkdirSync(binDir, { recursive: true })
 
-  console.log(`mockly-node: downloading ${asset} from ${url}`)
-  await downloadFile(url, binPath)
+  const listing = (await downloadFile(checksumsUrl, readText)).toString('utf-8')
+  const want = parseChecksum(listing, asset)
+  if (!want) throw new Error(`${checksumsUrl} has no sha256 for ${asset}`)
 
-  if (process.platform !== 'win32') {
-    chmodSync(binPath, 0o755)
+  console.log(`mockly-node: downloading ${asset} from ${url}`)
+  // A temporary file beside the binary, renamed into place once verified, so
+  // a failed or corrupt download never leaves a binary at binPath.
+  const tmp = join(binDir, `.mockly-download-${process.pid}-${Date.now()}`)
+  try {
+    const got = await downloadFile(url, (res) => saveTo(res, tmp))
+    if (got !== want) {
+      throw new Error(`checksum mismatch for ${url}: ${CHECKSUMS_ASSET} lists sha256 ${want}, the download has ${got}`)
+    }
+    if (process.platform !== 'win32') {
+      chmodSync(tmp, 0o755)
+    }
+    renameSync(tmp, binPath)
+  } finally {
+    rmSync(tmp, { force: true })
   }
 
   console.log(`mockly-node: installed at ${binPath}`)
   return binPath
+}
+
+/**
+ * The release asset listing every other asset's sha256 (goreleaser's
+ * checksum.name_template in .goreleaser.yaml). A mirror set with
+ * MOCKLY_DOWNLOAD_BASE_URL must serve it beside the binaries.
+ */
+const CHECKSUMS_ASSET = 'checksums.txt'
+
+/**
+ * Finds `asset`'s sha256 in a sha256sum-style listing ("<hex>  <name>" per
+ * line; a "*" before the name marks binary mode), or returns null.
+ * @internal
+ */
+export function parseChecksum(listing: string, asset: string): string | null {
+  for (const line of listing.split('\n')) {
+    const fields = line.trim().split(/\s+/)
+    if (fields.length === 2 && fields[1].replace(/^\*/, '') === asset && /^[0-9a-fA-F]{64}$/.test(fields[0])) {
+      return fields[0].toLowerCase()
+    }
+  }
+  return null
 }
 
 /** Maps `${process.platform}-${process.arch}` to the platform sub-package name. */
@@ -179,167 +223,222 @@ function getBundledBinaryPath(ext: string): string | null {
 
 
 
-const ARCH_MAP: Record<string, string> = {
-  x64: 'amd64',
-  arm64: 'arm64',
-}
-
-function getAssetName(): string {
-  const os = process.platform === 'win32' ? 'windows'
-    : process.platform === 'darwin' ? 'darwin'
-    : 'linux'
-
-  const arch = ARCH_MAP[process.arch]
-  if (!arch) {
+/**
+ * The release asset holding the binary for a Node platform/arch: goreleaser's
+ * archive name_template "mockly-{{ .Os }}-{{ .Arch }}" (.goreleaser.yaml),
+ * with ".exe" on Windows. Windows has an amd64 build only, which Windows on
+ * Arm runs emulated.
+ * @internal
+ */
+export function assetName(platform: string, arch: string): string {
+  const os = ({ linux: 'linux', darwin: 'darwin', win32: 'windows' } as Record<string, string>)[platform]
+  const goArch = ({ x64: 'amd64', arm64: 'arm64' } as Record<string, string>)[arch]
+  if (!os || !goArch) {
     throw new Error(
-      `Unsupported architecture: ${process.arch}.\n` +
-      `Supported: x64 (amd64), arm64.\n` +
+      `Unsupported platform: ${platform}/${arch}.\n` +
+      `Supported: linux, darwin and win32 on x64 (amd64) or arm64.\n` +
       `For other platforms, build from source: https://github.com/dever-labs/mockly`
     )
   }
-
-  return `mockly-${os}-${arch}${process.platform === 'win32' ? '.exe' : ''}`
+  // No windows/arm64 build: Windows on Arm runs the amd64 one emulated.
+  if (os === 'windows') return 'mockly-windows-amd64.exe'
+  return `mockly-${os}-${goArch}`
 }
 
 // ─── Download ─────────────────────────────────────────────────────────────────
 
-function getProxyUrl(): string | undefined {
-  return (
-    process.env.HTTPS_PROXY ??
-    process.env.https_proxy ??
-    process.env.npm_config_https_proxy ??
-    process.env.HTTP_PROXY ??
-    process.env.http_proxy ??
-    process.env.npm_config_proxy
+/**
+ * The proxy for a URL: HTTPS_PROXY (and the other spellings) first for an
+ * https:// URL, HTTP_PROXY first for an http:// one.
+ */
+function getProxyUrl(url: string): string | undefined {
+  const env = process.env
+  const httpsProxy = env.HTTPS_PROXY ?? env.https_proxy ?? env.npm_config_https_proxy
+  const httpProxy = env.HTTP_PROXY ?? env.http_proxy ?? env.npm_config_proxy
+  return url.startsWith('https://') ? httpsProxy ?? httpProxy : httpProxy ?? httpsProxy
+}
+
+/** Consumes a 200 response's body. */
+type Consume<T> = (res: IncomingMessage) => Promise<T>
+
+/**
+ * MOCKLY_ALLOW_INSECURE_DOWNLOAD=1 allows an http:// base URL and a redirect
+ * from https to http. The checksums come from the same server as the binary,
+ * so over plain HTTP they catch a corrupted download, not a tampered one.
+ */
+const ALLOW_INSECURE_ENV = 'MOCKLY_ALLOW_INSECURE_DOWNLOAD'
+
+function allowInsecure(): boolean {
+  return process.env[ALLOW_INSECURE_ENV] === '1' // exactly 1, as install.sh
+}
+
+/**
+ * Refuses a URL that isn't https unless MOCKLY_ALLOW_INSECURE_DOWNLOAD=1:
+ * checksums.txt comes from the same origin as the binary, so over http it
+ * proves nothing.
+ * @internal
+ */
+export function requireSecure(url: string): void {
+  if (url.startsWith('https://') || allowInsecure()) return
+  throw new Error(
+    `Refusing to download Mockly from ${url}: not https. Use an https mirror, or set ${ALLOW_INSECURE_ENV}=1 ` +
+    'to allow it (checksums.txt then comes over the same insecure connection).'
   )
 }
 
-function downloadFile(url: string, dest: string): Promise<void> {
-  const proxyUrl = getProxyUrl()
-  return proxyUrl ? downloadViaProxy(url, dest, proxyUrl) : downloadDirect(url, dest)
+const MAX_REDIRECTS = 10
+
+/** Checks a redirect hop: https unless the opt-in is set, and at most 10 of them. @internal */
+export function checkRedirect(from: string, to: string, hops: number): void {
+  if (hops >= MAX_REDIRECTS) throw new Error(`stopped after ${MAX_REDIRECTS} redirects (at ${from})`)
+  requireSecure(to)
 }
 
-function downloadDirect(url: string, dest: string): Promise<void> {
+const REDIRECTS = new Set([301, 302, 303, 307, 308])
+
+/**
+ * GETs url (through HTTPS_PROXY / HTTP_PROXY when set) and hands a 200
+ * response to consume, following redirects.
+ */
+function downloadFile<T>(url: string, consume: Consume<T>, hops = 0): Promise<T> {
   return new Promise((resolve, reject) => {
-    const get = (u: string) => {
-      https.get(u, { headers: { 'User-Agent': 'mockly-install' } }, (res) => {
-        if (res.statusCode === 301 || res.statusCode === 302) {
-          if (!res.headers.location) {
-            reject(new Error(`HTTP ${res.statusCode} from ${u} — redirect with no Location header`))
-            return
-          }
-          if (!res.headers.location.startsWith('https://')) {
-            reject(new Error(`Refusing redirect to non-HTTPS URL: ${res.headers.location}`))
-            return
-          }
-          get(res.headers.location)
+    const fail = (err: Error) => reject(new Error(`downloading ${url}: ${err.message}`))
+    // done releases the connection (a proxy tunnel) once the body is read.
+    const onResponse = (res: IncomingMessage, done: () => void) => {
+      if (REDIRECTS.has(res.statusCode ?? 0)) {
+        res.resume()
+        done()
+        if (!res.headers.location) {
+          reject(new Error(`HTTP ${res.statusCode} from ${url} — redirect with no Location header`))
           return
         }
-        if (res.statusCode !== 200) {
-          reject(new Error(`HTTP ${res.statusCode} from ${u}`))
-          return
-        }
-        const ws = createWriteStream(dest)
-        res.on('error', (err) => {
-          // Ensure the write stream is cleaned up if the response stream errors.
-          ws.destroy()
+        const next = new URL(res.headers.location, url).toString()
+        try {
+          checkRedirect(url, next, hops)
+        } catch (err) {
           reject(err)
-        })
-        res.pipe(ws)
-        ws.on('finish', resolve)
-        ws.on('error', reject)
-      }).on('error', reject)
+          return
+        }
+        downloadFile(next, consume, hops + 1).then(resolve, reject)
+        return
+      }
+      if (res.statusCode !== 200) {
+        res.resume()
+        done()
+        reject(new Error(`HTTP ${res.statusCode} from ${url}`))
+        return
+      }
+      consume(res).then(
+        (value) => { done(); resolve(value) },
+        (err: Error) => { done(); fail(err) },
+      )
     }
-    get(url)
+    const proxyUrl = getProxyUrl(url)
+    if (!proxyUrl) {
+      const client = url.startsWith('https://') ? https : http
+      client.get(url, { headers: { 'User-Agent': 'mockly-install' } }, (res) => onResponse(res, () => {})).on('error', fail)
+    } else if (url.startsWith('https://')) {
+      viaConnectTunnel(url, proxyUrl, onResponse, fail)
+    } else {
+      // Plain HTTP through a proxy: the request line carries the absolute URL.
+      const proxy = new URL(proxyUrl)
+      http.get({
+        host: proxy.hostname,
+        port: parseInt(proxy.port, 10) || 3128,
+        path: url,
+        headers: { Host: new URL(url).host, 'User-Agent': 'mockly-install', ...proxyAuth(proxy) },
+      }, (res) => onResponse(res, () => {})).on('error', fail)
+    }
+  })
+}
+
+function proxyAuth(proxy: URL): Record<string, string> {
+  if (!proxy.username) return {}
+  const auth = Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password || '')}`).toString('base64')
+  return { 'Proxy-Authorization': `Basic ${auth}` }
+}
+
+/** Streams the body to dest and resolves with its sha256 in hex. */
+function saveTo(res: IncomingMessage, dest: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const ws = createWriteStream(dest)
+    const fail = (err: Error) => {
+      ws.destroy()
+      reject(err)
+    }
+    res.on('data', (chunk: Buffer) => hash.update(chunk))
+    res.on('error', (err) => fail(new Error(`the download was cut off before the end (${err.message})`)))
+    ws.on('error', fail)
+    // 'close', not 'finish': the file is closed before it is renamed (Windows).
+    ws.on('close', () => {
+      if (!ws.writableFinished) return // destroyed: already rejected
+      if (res.complete) resolve(hash.digest('hex'))
+      else reject(new Error('the download was cut off before the end'))
+    })
+    res.pipe(ws)
+  })
+}
+
+/** Reads a small body (the checksums file) into memory. */
+function readText(res: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    res.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > 1 << 20) res.destroy(new Error('the checksums file is larger than 1 MiB'))
+      else chunks.push(chunk)
+    })
+    res.on('error', reject)
+    res.on('end', () => {
+      if (res.complete) resolve(Buffer.concat(chunks))
+      else reject(new Error('the download was cut off before the end'))
+    })
   })
 }
 
 /**
- * Downloads via HTTP CONNECT proxy (for environments where HTTPS_PROXY /
- * HTTP_PROXY is set but MOCKLY_DOWNLOAD_BASE_URL cannot be used).
+ * GETs an https:// URL through an HTTP CONNECT proxy (for environments where
+ * HTTPS_PROXY / HTTP_PROXY is set but MOCKLY_DOWNLOAD_BASE_URL cannot be used).
  *
  * For Artifactory, prefer setting MOCKLY_DOWNLOAD_BASE_URL instead — it is
  * simpler and avoids CONNECT tunnel complexity.
  */
-function downloadViaProxy(targetUrl: string, dest: string, proxyUrl: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const target = new URL(targetUrl)
-    const proxy = new URL(proxyUrl)
-
-    const connectOpts: http.RequestOptions = {
-      host: proxy.hostname,
-      port: parseInt(proxy.port, 10) || 3128,
-      method: 'CONNECT',
-      path: `${target.hostname}:443`,
-      headers: {},
-    }
-
-    if (proxy.username) {
-      const password = proxy.password || ''
-      const auth = Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(password)}`).toString('base64')
-      ;(connectOpts.headers as Record<string, string>)['Proxy-Authorization'] = `Basic ${auth}`
-    }
-
-    const connectReq = http.request(connectOpts)
-
-    connectReq.on('connect', (_res, socket) => {
-      // Wrap the plain socket in TLS to complete the HTTPS tunnel
-      const tlsSocket = tls.connect({ socket, servername: target.hostname })
-
-      const req = https.request(
-        {
-          createConnection: () => tlsSocket,
-          hostname: target.hostname,
-          path: target.pathname + target.search,
-          method: 'GET',
-          headers: { 'User-Agent': 'mockly-install' },
-        },
-        (res) => {
-          if (res.statusCode === 301 || res.statusCode === 302) {
-            if (!res.headers.location) {
-              tlsSocket.destroy()
-              reject(new Error(`HTTP ${res.statusCode} from ${targetUrl} — redirect with no Location header`))
-              return
-            }
-            if (!res.headers.location.startsWith('https://')) {
-              tlsSocket.destroy()
-              reject(new Error(`Refusing redirect to non-HTTPS URL: ${res.headers.location}`))
-              return
-            }
-            tlsSocket.destroy()
-            downloadViaProxy(res.headers.location, dest, proxyUrl).then(resolve).catch(reject)
-            return
-          }
-          if (res.statusCode !== 200) {
-            tlsSocket.destroy()
-            reject(new Error(`HTTP ${res.statusCode} from ${targetUrl} (via proxy ${proxyUrl})`))
-            return
-          }
-          const ws = createWriteStream(dest)
-          res.pipe(ws)
-          res.on('error', (err) => {
-            tlsSocket.destroy()
-            ws.destroy()
-            reject(err)
-          })
-          ws.on('finish', () => {
-            tlsSocket.destroy()
-            resolve()
-          })
-          ws.on('error', (err) => {
-            tlsSocket.destroy()
-            reject(err)
-          })
-        }
-      )
-      req.on('error', (err) => {
-        tlsSocket.destroy()
-        reject(err)
-      })
-      req.end()
-    })
-
-    connectReq.on('error', reject)
-    connectReq.end()
+function viaConnectTunnel(
+  targetUrl: string,
+  proxyUrl: string,
+  onResponse: (res: IncomingMessage, done: () => void) => void,
+  fail: (err: Error) => void,
+): void {
+  const target = new URL(targetUrl)
+  const proxy = new URL(proxyUrl)
+  const connectReq = http.request({
+    host: proxy.hostname,
+    port: parseInt(proxy.port, 10) || 3128,
+    method: 'CONNECT',
+    path: `${target.hostname}:${target.port || 443}`,
+    headers: proxyAuth(proxy),
   })
+  connectReq.on('connect', (_res, socket) => {
+    // Wrap the plain socket in TLS to complete the HTTPS tunnel
+    const tlsSocket = tls.connect({ socket, servername: target.hostname })
+    const req = https.request(
+      {
+        createConnection: () => tlsSocket,
+        hostname: target.hostname,
+        path: target.pathname + target.search,
+        method: 'GET',
+        headers: { 'User-Agent': 'mockly-install' },
+      },
+      (res) => onResponse(res, () => tlsSocket.destroy()),
+    )
+    req.on('error', (err) => {
+      tlsSocket.destroy()
+      fail(err)
+    })
+    req.end()
+  })
+  connectReq.on('error', fail)
+  connectReq.end()
 }

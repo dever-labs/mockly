@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,17 @@ func runFakeMockly() {
 	_ = os.WriteFile(os.Getenv("MOCKLY_DRIVER_FAKE_RECORD"), data, 0o644)
 	if newLock := os.Getenv("MOCKLY_DRIVER_FAKE_WRITE_LOCK"); newLock != "" {
 		_ = os.WriteFile(lockPath, []byte(newLock), 0o644)
+	}
+	// Each start appends its API port to MOCKLY_DRIVER_FAKE_ATTEMPTS; the
+	// first MOCKLY_DRIVER_FAKE_PORT_CONFLICTS starts fail the way mockly
+	// does when a port it was given is taken.
+	if attempts := os.Getenv("MOCKLY_DRIVER_FAKE_ATTEMPTS"); attempts != "" {
+		prev, _ := os.ReadFile(attempts)
+		_ = os.WriteFile(attempts, append(prev, apiPort+"\n"...), 0o644)
+		if conflicts, _ := strconv.Atoi(os.Getenv("MOCKLY_DRIVER_FAKE_PORT_CONFLICTS")); bytes.Count(prev, []byte("\n")) < conflicts {
+			fmt.Fprintf(os.Stderr, "Error: http mock server listen :%[1]s (listener default): listen tcp :%[1]s: bind: address already in use\n", apiPort)
+			os.Exit(1)
+		}
 	}
 	if os.Getenv("MOCKLY_DRIVER_FAKE_HANG") == "1" {
 		time.Sleep(time.Minute) // never ready: exercises the startup timeout

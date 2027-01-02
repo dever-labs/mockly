@@ -93,16 +93,12 @@ export class MocklyServer {
         return server
       } catch (err) {
         await server.stop()
-        const msg = (err as Error).message
-        if (isPortConflict(msg) && attempt < MAX_ATTEMPTS - 1) {
-          lastError = err as Error
-          continue
-        }
-        throw err
+        if (!isPortConflict((err as Error).message)) throw err
+        lastError = err as Error
       }
     }
 
-    throw lastError ?? new Error('Failed to start Mockly after multiple port allocation attempts')
+    throw new Error(`Failed to start Mockly after ${MAX_ATTEMPTS} attempts: ${lastError?.message}`)
   }
 
   /** Kills the Mockly process and waits for it to exit. */
@@ -135,7 +131,8 @@ export class MocklyServer {
 
   /** Returns all configured HTTP mocks. */
   async listMocks(): Promise<HttpMock[]> {
-    return this._get<HttpMock[]>('/api/mocks/http')
+    // mockly answers null, not [], when it has no HTTP mocks.
+    return (await this._get<HttpMock[] | null>('/api/mocks/http')) ?? []
   }
 
   /** Replaces an existing mock definition and returns the updated mock. */
@@ -514,8 +511,14 @@ function checkOptions(opts: MocklyServerOptions): void {
   registryTokenEnv(opts.registryTokens) // fail fast on an invalid host
 }
 
-function isPortConflict(errorMessage: string): boolean {
-  return /address already in use|EADDRINUSE|bind/i.test(errorMessage)
+/**
+ * Whether a failed start lost a port: mockly prints Go's "bind: address
+ * already in use" on Unix and WSAEADDRINUSE's text ("Only one usage of each
+ * socket address ... is normally permitted") on Windows.
+ * @internal
+ */
+export function isPortConflict(errorMessage: string): boolean {
+  return /address already in use|EADDRINUSE|only one usage of each socket address/i.test(errorMessage)
 }
 
 /** Appends the set (non-empty) query parameters to path, URL-encoded. */

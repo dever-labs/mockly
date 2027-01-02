@@ -189,10 +189,15 @@ final class ConfigWriter
         return "\"{$escaped}\"";
     }
 
+    /**
+     * Whether a failed start lost a port: mockly prints Go's "bind: address already in use" on
+     * Unix and WSAEADDRINUSE's text ("Only one usage of each socket address ... is normally
+     * permitted") on Windows.
+     */
     public static function isPortConflict(string $errorMsg): bool
     {
         $msg = strtolower($errorMsg);
-        foreach (['address already in use', 'eaddrinuse', 'bind:'] as $token) {
+        foreach (['address already in use', 'eaddrinuse', 'only one usage of each socket address'] as $token) {
             if (str_contains($msg, $token)) {
                 return true;
             }

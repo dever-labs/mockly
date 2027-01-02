@@ -207,6 +207,7 @@ Returns the path to an existing binary, or `null` if not found.
 | `MOCKLY_VERSION` | Binary version to download | `v0.18.0`<!-- x-release-please-version --> |
 | `MOCKLY_DOWNLOAD_BASE_URL` | Override the GitHub releases base URL (for mirrors/Artifactory) | `https://github.com/dever-labs/mockly/releases/download` |
 | `MOCKLY_NO_INSTALL` | If set, `Installer::install()` throws instead of downloading | — |
+| `MOCKLY_ALLOW_INSECURE_DOWNLOAD` | Set to `1` to allow downloading over plain http (an `http://` mirror, or a redirect to one). Refused otherwise | — |
 | `HTTPS_PROXY` / `HTTP_PROXY` | Route downloads through an HTTP proxy | — |
 
 ---
@@ -224,6 +225,10 @@ export HTTPS_PROXY=http://proxy.corp.example.com:3128
 ```bash
 export MOCKLY_DOWNLOAD_BASE_URL=https://artifactory.corp.example.com/mockly/releases/download
 ```
+
+Every download is verified against the release's `checksums.txt`, so a mirror must serve it next to the binaries (`<base>/<version>/checksums.txt`); a missing file, an unlisted asset or a mismatch fails the install.
+
+Downloads must use https, redirects included: an `http://` base URL, or a redirect to http, is refused unless `MOCKLY_ALLOW_INSECURE_DOWNLOAD=1` is set (exactly `1`; over http, `checksums.txt` comes over the same unprotected connection, so it proves nothing).
 
 ### Air-gap / pre-staged binary
 

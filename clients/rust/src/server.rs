@@ -90,7 +90,9 @@ impl MocklyServer {
             .client
             .get(format!("{}/api/mocks/http", self.api_base))
             .send()?;
-        expect_json(resp, 200, "list_mocks")
+        // mockly answers null, not [], when it has no HTTP mocks.
+        let mocks: Option<Vec<Mock>> = expect_json(resp, 200, "list_mocks")?;
+        Ok(mocks.unwrap_or_default())
     }
 
     pub fn update_mock(
@@ -524,21 +526,23 @@ fn start_with_retries(
 ) -> Result<MocklyServer, Box<dyn std::error::Error>> {
     let mut last_err: Box<dyn std::error::Error> = "no attempts made".into();
 
-    for attempt in 0..=max_retries {
+    for _ in 0..=max_retries {
         let http_port = get_free_port()?;
         let api_port = get_free_port()?;
 
         match start(bin, http_port, api_port, &opts.scenarios, packs) {
             Ok(server) => return Ok(server),
-            Err(e) if attempt < max_retries && is_port_conflict(&e.to_string()) => {
-                last_err = e;
-                continue;
-            }
+            Err(e) if is_port_conflict(&e.to_string()) => last_err = e,
             Err(e) => return Err(e),
         }
     }
 
-    Err(last_err)
+    Err(format!(
+        "Failed to start Mockly after {} attempts (port conflict): {}",
+        max_retries + 1,
+        last_err
+    )
+    .into())
 }
 
 fn start(
@@ -577,9 +581,13 @@ fn start(
         cmd.arg("--deny-yanked");
     }
     cmd.envs(env);
+    // stderr goes to a file, not a pipe: mockly logs request-time errors
+    // there, and a pipe nobody reads blocks it once full. It is read back if
+    // the start fails.
+    let stderr_path = config_dir.path().join("mockly.stderr");
     let child = cmd
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(std::fs::File::create(&stderr_path)?)
         .spawn()
         .map_err(|e| format!("Failed to spawn Mockly binary: {}", e))?;
 
@@ -607,8 +615,8 @@ fn start(
         }
         Err(e) => {
             let _ = server.proc.kill();
-            let stderr = collect_stderr(&mut server.proc);
             let _ = server.proc.wait();
+            let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
             Err(format!(
                 "Mockly did not become ready within timeout: {}
 stderr: {}",
@@ -769,19 +777,6 @@ fn wait_ready(
         timeout.as_millis()
     )
     .into())
-}
-
-fn collect_stderr(child: &mut Child) -> String {
-    use std::io::Read;
-    child
-        .stderr
-        .take()
-        .map(|mut s| {
-            let mut buf = String::new();
-            let _ = s.read_to_string(&mut buf);
-            buf
-        })
-        .unwrap_or_default()
 }
 
 fn expect_json<T: serde::de::DeserializeOwned>(

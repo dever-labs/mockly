@@ -166,6 +166,9 @@ type usage struct {
 	byNamespace map[string]int64
 	maxTotal    int64 // 0: no cap
 	maxPerNS    int64 // 0: no cap
+	// reservations counts reserve calls, so a test can tell a look (fits)
+	// from a reservation.
+	reservations int
 }
 
 // load measures what is stored under root.
@@ -202,6 +205,7 @@ func (u *usage) reserve(namespace string, size int64) (done func(stored bool), e
 	if u.byNamespace == nil {
 		u.byNamespace = map[string]int64{}
 	}
+	u.reservations++
 	u.total += size
 	u.byNamespace[namespace] += size
 	var once sync.Once

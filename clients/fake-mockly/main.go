@@ -141,9 +141,10 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	_, err = f.WriteString(apiPort + "\n")
-	f.Close()
-	if err != nil {
+	if _, err := f.WriteString(apiPort + "\n"); err != nil {
+		fatal(err)
+	}
+	if err := f.Close(); err != nil {
 		fatal(err)
 	}
 	if b, err := os.ReadFile(at("port-conflicts")); err == nil {

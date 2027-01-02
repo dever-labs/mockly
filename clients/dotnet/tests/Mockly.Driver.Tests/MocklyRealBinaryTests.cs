@@ -162,8 +162,6 @@ public sealed class MocklyRealBinaryTests
         if (!ShouldRun()) return;
 
         var dir = Directory.CreateTempSubdirectory("mockly-dotnet-pack-e2e-").FullName;
-        var savedCache = Environment.GetEnvironmentVariable("MOCKLY_CACHE_DIR");
-        Environment.SetEnvironmentVariable("MOCKLY_CACHE_DIR", Path.Join(dir, "cache"));
         using var http = new HttpClient();
         var regPort = FreePort();
         var servedPort = FreePort();
@@ -171,14 +169,15 @@ public sealed class MocklyRealBinaryTests
         var host = $"localhost:{regPort}";
         const string token = "e2e-registry-token";
         var regOut = new StringBuilder();
-        Process? registry = null;
+        await File.WriteAllTextAsync(Path.Join(dir, "registry.yaml"),
+            $"listen: \"127.0.0.1:{regPort}\"\nstorage: {PackEntry.Q(Path.Join(dir, "storage"))}\ntokens:\n  - name: e2e\n    env: E2E_REGISTRY_TOKEN\n    publish: [\"*\"]\n");
+        using var registry = Spawn(regOut, new Dictionary<string, string> { ["E2E_REGISTRY_TOKEN"] = token },
+            "registry", "serve", "--config", Path.Join(dir, "registry.yaml"));
+        var savedCache = Environment.GetEnvironmentVariable("MOCKLY_CACHE_DIR");
+        Environment.SetEnvironmentVariable("MOCKLY_CACHE_DIR", Path.Join(dir, "cache"));
         MocklyServer? server = null;
         try
         {
-            await File.WriteAllTextAsync(Path.Join(dir, "registry.yaml"),
-                $"listen: \"127.0.0.1:{regPort}\"\nstorage: {PackEntry.Q(Path.Join(dir, "storage"))}\ntokens:\n  - name: e2e\n    env: E2E_REGISTRY_TOKEN\n    publish: [\"*\"]\n");
-            registry = Spawn(regOut, new Dictionary<string, string> { ["E2E_REGISTRY_TOKEN"] = token },
-                "registry", "serve", "--config", Path.Join(dir, "registry.yaml"));
             var deadline = DateTime.UtcNow.AddSeconds(15);
             while (true)
             {
@@ -186,7 +185,10 @@ public sealed class MocklyRealBinaryTests
                 {
                     if ((await http.GetAsync($"http://127.0.0.1:{regPort}/readyz")).IsSuccessStatusCode) break;
                 }
-                catch (HttpRequestException) { }
+                catch (HttpRequestException)
+                {
+                    // Not listening yet: keep polling until the deadline.
+                }
                 Assert.True(DateTime.UtcNow < deadline && !registry.HasExited, $"registry not ready: {regOut}");
                 await Task.Delay(100);
             }
@@ -242,12 +244,8 @@ public sealed class MocklyRealBinaryTests
         finally
         {
             if (server is not null) await server.StopAsync();
-            if (registry is not null)
-            {
-                if (!registry.HasExited) registry.Kill();
-                await registry.WaitForExitAsync();
-                registry.Dispose();
-            }
+            if (!registry.HasExited) registry.Kill();
+            await registry.WaitForExitAsync();
             Environment.SetEnvironmentVariable("MOCKLY_CACHE_DIR", savedCache);
             Directory.Delete(dir, recursive: true);
         }

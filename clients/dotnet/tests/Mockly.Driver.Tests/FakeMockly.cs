@@ -78,7 +78,15 @@ internal static class FakeMockly
         var outDir = Directory.CreateTempSubdirectory("mockly-dotnet-fake-").FullName;
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
-            try { Directory.Delete(outDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try
+            {
+                Directory.Delete(outDir, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Only a temp dir left behind; not worth failing the run over.
+                Console.Error.WriteLine($"could not remove the fake mockly build {outDir}: {e.Message}");
+            }
         };
         var output = Path.Join(outDir, ExeName);
         var psi = new ProcessStartInfo("go", ["build", "-o", output, "."])

@@ -146,7 +146,7 @@ def test_serves_and_drives_a_pack_from_a_local_registry(tmp_path, monkeypatch):
                 if get(f"http://127.0.0.1:{reg_port}/readyz")[0] == 200:
                     break
             except OSError:
-                pass
+                pass  # not listening yet: keep polling until the deadline
             if time.monotonic() > deadline or registry.poll() is not None:
                 pytest.fail("registry not ready: " + (tmp_path / "registry.log").read_text())
             time.sleep(0.1)

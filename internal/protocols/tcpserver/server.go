@@ -13,6 +13,7 @@ import (
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
 	"github.com/dever-labs/mockly/internal/tlsutil"
@@ -86,6 +87,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close() //nolint:errcheck
+	defer connguard.Recover(s.log, "tcp")
 
 	buf := make([]byte, config.DefaultTCPReadBufferSize)
 	for {

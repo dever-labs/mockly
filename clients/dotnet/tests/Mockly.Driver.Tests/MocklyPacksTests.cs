@@ -20,7 +20,7 @@ public sealed class MocklyPacksTests : IDisposable
     public void Dispose()
     {
         _server?.StopAsync().GetAwaiter().GetResult();
-        Directory.Delete(_dir, recursive: true);
+        FakeMockly.DeleteDir(_dir);
     }
 
     private sealed record Record(

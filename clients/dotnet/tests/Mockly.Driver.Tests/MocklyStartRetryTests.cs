@@ -15,7 +15,7 @@ public sealed class MocklyStartRetryTests : IDisposable
 
     public MocklyStartRetryTests() => _fake = FakeMockly.CopyInto(_dir);
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => FakeMockly.DeleteDir(_dir);
 
     // No Go to build the fake with (only off CI).
     private bool Skip => _fake is null;

@@ -32,6 +32,28 @@ internal static class FakeMockly
         return dst;
     }
 
+    /// <summary>
+    /// Deletes a test's directory with the fake in it. On Windows the exe can stay locked for a
+    /// moment after the fake has exited (the image is unmapped, or scanned, after the exit is
+    /// signalled), so this retries for a while before giving up.
+    /// </summary>
+    public static void DeleteDir(string dir)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+                return;
+            }
+            catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
+
     private static bool TryLink(string src, string dst)
     {
         try

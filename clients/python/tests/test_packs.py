@@ -7,6 +7,7 @@ content of write-lock (if any) as the new mockly.lock, and serves
 
 import json
 import os
+import re
 import subprocess
 import time
 
@@ -29,7 +30,13 @@ def fake(fake_dir):
             return server
 
         def record(self):
-            return json.loads((tmp_path / "record.json").read_text())
+            rec = json.loads((tmp_path / "record.json").read_text())
+            # Text files written on Windows (the driver's config, the locks
+            # these tests write) have CRLF line endings; compare them as LF.
+            for key in ("config", "lock_before"):
+                if rec[key] is not None:
+                    rec[key] = rec[key].replace("\r\n", "\n")
+            return rec
 
     yield Fake()
     for s in servers:
@@ -110,7 +117,7 @@ def test_non_positive_startup_timeout_is_rejected(fake, ms):
 
 def test_missing_lock_file_fails_fast_without_update_lock(fake):
     lock = fake.dir / "missing.lock"
-    with pytest.raises(ValueError, match=f"lock_file {lock} does not exist"):
+    with pytest.raises(ValueError, match=re.escape(f"lock_file {lock} does not exist")):
         fake.start(packs=["a/b:1.0.0"], lock_file=lock)
     assert not (fake.dir / "record.json").exists()
 

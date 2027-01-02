@@ -177,7 +177,7 @@ await server.ActivateScenarioAsync("payments-down", "registry.example.com/acme/p
 | Variable | Description |
 |----------|-------------|
 | `MOCKLY_BINARY_PATH` | Absolute path to a pre-staged Mockly binary (skips download) |
-| `MOCKLY_VERSION` | Version to download, e.g. `v0.18.0`<!-- x-release-please-version --> |
+| `MOCKLY_VERSION` | Version to download, e.g. `v0.19.0`<!-- x-release-please-version --> |
 | `MOCKLY_DOWNLOAD_BASE_URL` | Base URL override for binary downloads (Artifactory / mirror) |
 | `MOCKLY_NO_INSTALL` | Set to any value to throw instead of downloading |
 | `MOCKLY_ALLOW_INSECURE_DOWNLOAD` | Set to `1` to allow downloading over plain http (an `http://` mirror, or a redirect to one). Refused otherwise |

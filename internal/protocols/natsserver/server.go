@@ -9,6 +9,7 @@ package natsserver
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -111,6 +112,25 @@ type Server struct {
 
 	ready     chan struct{}
 	readyOnce sync.Once
+
+	// wrapConn, if set, wraps the internal mock client's in-process
+	// connection (tests use it to hold back what the client writes).
+	wrapConn func(net.Conn) net.Conn
+}
+
+// inProcessConn connects the internal mock client to ns in-process,
+// through wrap when set.
+type inProcessConn struct {
+	ns   *natslib.Server
+	wrap func(net.Conn) net.Conn
+}
+
+func (p inProcessConn) InProcessConn() (net.Conn, error) {
+	c, err := p.ns.InProcessConn()
+	if err != nil || p.wrap == nil {
+		return c, err
+	}
+	return p.wrap(c), nil
 }
 
 // New creates a Server.
@@ -225,7 +245,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("nats server did not become ready in time")
 	}
 
-	nc, err := nats.Connect("", nats.InProcessServer(ns))
+	nc, err := nats.Connect("", nats.InProcessServer(inProcessConn{ns: ns, wrap: s.wrapConn}))
 	if err != nil {
 		return fmt.Errorf("connecting internal mock client: %w", err)
 	}

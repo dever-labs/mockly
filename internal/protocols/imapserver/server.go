@@ -3,8 +3,11 @@ package imapserver
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 )
 
@@ -65,18 +69,91 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 }
 
+// Limits on one command, so a client can't make the server buffer without
+// end: a line (between literals) and the whole command with its literals.
+const (
+	maxLineBytes    = 64 * 1024
+	maxCommandBytes = 1024 * 1024
+)
+
+var errCommandTooLong = errors.New("command too long")
+
+// readLine reads one CRLF-terminated line of at most maxLineBytes, without
+// its line ending.
+func readLine(reader *bufio.Reader) (string, error) {
+	var b []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if len(b)+len(chunk) > maxLineBytes {
+			return "", errCommandTooLong
+		}
+		b = append(b, chunk...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(b), "\r\n"), nil
+	}
+}
+
+// literalSuffix matches the {n} or {n+} announcing a literal at the end of
+// a command line.
+var literalSuffix = regexp.MustCompile(`\{(\d{1,7})(\+?)\}$`)
+
+// readCommand reads one command, following literals (RFC 3501 4.3): a line
+// ending in {n} is answered with a continuation request ({n+}, LITERAL+,
+// is not), then n bytes and the rest of the command are read. The literal
+// stays in the returned text as "{n}\r\n<bytes>", as SEARCH parses it.
+func readCommand(reader *bufio.Reader, conn net.Conn) (string, error) {
+	line, err := readLine(reader)
+	if err != nil {
+		return "", err
+	}
+	cmd := line
+	for {
+		m := literalSuffix.FindStringSubmatch(line)
+		if m == nil {
+			return cmd, nil
+		}
+		n, _ := strconv.Atoi(m[1])
+		if len(cmd)+n > maxCommandBytes {
+			return "", errCommandTooLong
+		}
+		if m[2] == "" {
+			_, _ = conn.Write([]byte("+ Ready for literal data\r\n"))
+		}
+		lit := make([]byte, n)
+		if _, err := io.ReadFull(reader, lit); err != nil {
+			return "", err
+		}
+		if line, err = readLine(reader); err != nil {
+			return "", err
+		}
+		cmd += "\r\n" + string(lit) + line
+		if len(cmd) > maxCommandBytes {
+			return "", errCommandTooLong
+		}
+	}
+}
+
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close() //nolint:errcheck
+	defer connguard.Recover(s.log, "imap")
 	reader := bufio.NewReader(conn)
 	state := "NOT_AUTHENTICATED"
 	selected := config.IMAPMailbox{}
 	_, _ = conn.Write([]byte("* OK IMAP4rev1 Mockly IMAP Server ready\r\n"))
 	for {
-		line, err := reader.ReadString('\n')
+		line, err := readCommand(reader, conn)
+		if errors.Is(err, errCommandTooLong) {
+			_, _ = conn.Write([]byte("* BYE Command too long\r\n"))
+			return
+		}
 		if err != nil {
 			return
 		}
-		line = strings.TrimRight(line, "\r\n")
 		parts := strings.Fields(line)
 		if len(parts) < 2 {
 			continue
@@ -96,6 +173,10 @@ func (s *Server) handleConn(conn net.Conn) {
 				_, _ = fmt.Fprintf(conn, "%s NO LOGIN failed\r\n", tag)
 			}
 		case "LIST":
+			if state == "NOT_AUTHENTICATED" {
+				_, _ = fmt.Fprintf(conn, "%s NO Authenticate first\r\n", tag)
+				continue
+			}
 			for _, mb := range s.GetMailboxes() {
 				_, _ = fmt.Fprintf(conn, "* LIST (\\HasNoChildren) \"/\" %s\r\n", quoteMailbox(mb.Name))
 			}
@@ -107,6 +188,10 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 			mb, ok := s.findMailbox(strings.Join(args, " "))
 			if !ok {
+				// A failed SELECT closes any selected mailbox (RFC 3501
+				// 6.3.1): FETCH/SEARCH must not go on reading it.
+				selected = config.IMAPMailbox{}
+				state = "AUTHENTICATED"
 				_, _ = fmt.Fprintf(conn, "%s NO Mailbox not found\r\n", tag)
 				continue
 			}
@@ -160,11 +245,20 @@ func (s *Server) handleConn(conn net.Conn) {
 				_, _ = fmt.Fprintf(conn, "%s %s %s\r\n", tag, resp, msg)
 				continue
 			}
-			seqs := make([]string, 0, len(selected.Messages))
-			for _, msg := range selected.Messages {
+			matches, err := searchMessages(selected.Messages, rawArgs(line))
+			if err != nil {
+				_, _ = fmt.Fprintf(conn, "%s BAD %v\r\n", tag, err)
+				continue
+			}
+			seqs := make([]string, 0, len(matches))
+			for _, msg := range matches {
 				seqs = append(seqs, strconv.Itoa(msg.SeqNum))
 			}
-			_, _ = fmt.Fprintf(conn, "* SEARCH %s\r\n%s OK SEARCH completed\r\n", strings.Join(seqs, " "), tag)
+			reply := "* SEARCH"
+			if len(seqs) > 0 {
+				reply += " " + strings.Join(seqs, " ")
+			}
+			_, _ = fmt.Fprintf(conn, "%s\r\n%s OK SEARCH completed\r\n", reply, tag)
 		case "LOGOUT":
 			_, _ = fmt.Fprintf(conn, "* BYE IMAP4rev1 Server logging out\r\n%s OK LOGOUT completed\r\n", tag)
 			return
@@ -172,6 +266,26 @@ func (s *Server) handleConn(conn net.Conn) {
 			_, _ = fmt.Fprintf(conn, "%s BAD Unknown command\r\n", tag)
 		}
 	}
+}
+
+// rawArgs returns the text of line after its tag and command.
+func rawArgs(line string) string {
+	fields := 0
+	inField := false
+	for i, r := range line {
+		if r == ' ' || r == '\t' {
+			if inField {
+				fields++
+				inField = false
+			}
+			continue
+		}
+		if !inField && fields == 2 {
+			return line[i:]
+		}
+		inField = true
+	}
+	return ""
 }
 
 func firstArg(args []string) string {

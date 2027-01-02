@@ -161,7 +161,8 @@ func (s *Server) matchMock(data []byte) (config.TCPMock, bool) {
 	return config.TCPMock{}, false
 }
 
-// matchTCPPattern supports: "re:…" regex, "hex:…" hex prefix, or exact string.
+// matchTCPPattern supports: "re:…" regex, "hex:…" hex prefix, a text prefix
+// ending in "*" (a lone "*" matches anything), or exact string.
 func matchTCPPattern(pattern, text string, raw []byte) bool {
 	if strings.HasPrefix(pattern, "re:") {
 		re, err := engine.CachedRegex(pattern[3:])
@@ -179,6 +180,9 @@ func matchTCPPattern(pattern, text string, raw []byte) bool {
 			return false
 		}
 		return string(raw[:len(want)]) == string(want)
+	}
+	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+		return strings.HasPrefix(text, prefix)
 	}
 	return text == pattern
 }

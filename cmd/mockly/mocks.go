@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -13,20 +14,17 @@ import (
 )
 
 func listCmd() *cobra.Command {
-	return &cobra.Command{
+	return addInsecureFlag(&cobra.Command{
 		Use:   "list",
-		Short: "List all active mocks",
+		Short: "List all active HTTP mocks",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			resp, err := http.Get(fmt.Sprintf("http://localhost:%d/api/mocks/http", cfg.Mockly.API.Port))
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
-			printResponse(resp)
-			return nil
+			return api.printCall(http.MethodGet, "/api/mocks/http")
 		},
-	}
+	})
 }
 
 // addCmd is the parent "mockly add ..." command group: "add http" adds a
@@ -39,7 +37,7 @@ func addCmd() *cobra.Command {
 		Short: "Add a mock at runtime",
 	}
 	cmd.AddCommand(addHTTPCmd(), addPageCmd())
-	return cmd
+	return addInsecureFlag(cmd)
 }
 
 func addHTTPCmd() *cobra.Command {
@@ -48,9 +46,6 @@ func addHTTPCmd() *cobra.Command {
 		Use:   "http",
 		Short: "Add an HTTP mock at runtime",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			apiAddr := fmt.Sprintf("http://localhost:%d", cfg.Mockly.API.Port)
-
 			statusCode := 200
 			if _, err := fmt.Sscan(status, &statusCode); err != nil {
 				return usageErrorf(cmd, "invalid status code %q: %w", status, err)
@@ -68,7 +63,11 @@ func addHTTPCmd() *cobra.Command {
 				Request:  config.HTTPRequest{Method: method, Path: path},
 				Response: config.HTTPResponse{Status: statusCode, Body: config.NewHTTPBodyLiteral(body), Delay: delay},
 			}
-			if err := postJSON(apiAddr+"/api/mocks/http", mock); err != nil {
+			api, err := loadMgmtAPI()
+			if err != nil {
+				return err
+			}
+			if err := api.postJSON("/api/mocks/http", mock); err != nil {
 				return err
 			}
 			fmt.Println("Mock added.")
@@ -112,8 +111,10 @@ func addPageCmd() *cobra.Command {
 			if (file == "") == (dir == "") {
 				return usageErrorf(cmd, "exactly one of --file or --dir is required")
 			}
-			cfg, _ := config.Load(cfgFile)
-			apiAddr := fmt.Sprintf("http://localhost:%d", cfg.Mockly.API.Port)
+			api, err := loadMgmtAPI()
+			if err != nil {
+				return err
+			}
 
 			cwd, err := os.Getwd()
 			if err != nil {
@@ -138,7 +139,7 @@ func addPageCmd() *cobra.Command {
 					Request:  config.HTTPRequest{Method: "GET", Path: urlPath},
 					Response: config.HTTPResponse{Status: 200, Headers: headers, Body: config.NewHTTPBodyLiteral(string(data))},
 				}
-				if err := postJSON(apiAddr+"/api/mocks/http", mock); err != nil {
+				if err := api.postJSON("/api/mocks/http", mock); err != nil {
 					return err
 				}
 				fmt.Println("Page mock added.")
@@ -155,7 +156,7 @@ func addPageCmd() *cobra.Command {
 				return err
 			}
 			for _, m := range mocks {
-				if err := postJSON(apiAddr+"/api/mocks/http", m); err != nil {
+				if err := api.postJSON("/api/mocks/http", m); err != nil {
 					return fmt.Errorf("adding mock %q: %w", m.ID, err)
 				}
 			}
@@ -175,58 +176,56 @@ func deleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <id>",
 		Short: "Delete a mock by ID",
-		Args:  cobra.ExactArgs(1),
+		Long: `Delete a mock by ID from a running Mockly instance. The mock is an HTTP mock
+unless --protocol names another protocol's mocks (any protocol of the
+management API's /api/mocks/{protocol}, e.g. websocket or grpc). A mock that
+does not exist is an error.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
-			cfg, _ := config.Load(cfgFile)
-			apiAddr := fmt.Sprintf("http://localhost:%d/api/mocks/%s/%s", cfg.Mockly.API.Port, protocol, id)
-			req, _ := http.NewRequest(http.MethodDelete, apiAddr, nil)
-			resp, err := http.DefaultClient.Do(req)
+			api, err := loadMgmtAPI()
 			if err != nil {
 				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
+			if _, err := api.call(http.MethodDelete, "/api/mocks/"+url.PathEscape(protocol)+"/"+url.PathEscape(id), nil); err != nil {
+				return err
+			}
 			fmt.Printf("Deleted mock %s.\n", id)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&protocol, "protocol", "http", "Protocol (http, websocket, grpc)")
-	return cmd
+	cmd.Flags().StringVar(&protocol, "protocol", "http", "Protocol of the mock (http, websocket, grpc, ...)")
+	return addInsecureFlag(cmd)
 }
 
 func statusCmd() *cobra.Command {
-	return &cobra.Command{
+	return addInsecureFlag(&cobra.Command{
 		Use:   "status",
 		Short: "Show the status of all protocol servers",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			resp, err := http.Get(fmt.Sprintf("http://localhost:%d/api/protocols", cfg.Mockly.API.Port))
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
-			printResponse(resp)
-			return nil
+			return api.printCall(http.MethodGet, "/api/protocols")
 		},
-	}
+	})
 }
 
 func resetCmd() *cobra.Command {
-	return &cobra.Command{
+	return addInsecureFlag(&cobra.Command{
 		Use:   "reset",
 		Short: "Reset all state and clear logs",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _ := config.Load(cfgFile)
-			resp, err := http.Post(
-				fmt.Sprintf("http://localhost:%d/api/reset", cfg.Mockly.API.Port),
-				"application/json", nil,
-			)
+			api, err := loadMgmtAPI()
 			if err != nil {
-				return fmt.Errorf("could not reach Mockly API (is it running?): %w", err)
+				return err
 			}
-			defer resp.Body.Close() //nolint:errcheck
+			if _, err := api.call(http.MethodPost, "/api/reset", nil); err != nil {
+				return err
+			}
 			fmt.Println("State and logs reset.")
 			return nil
 		},
-	}
+	})
 }

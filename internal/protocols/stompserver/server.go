@@ -16,6 +16,7 @@ import (
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
 )
@@ -131,6 +132,7 @@ func (s *Server) handleConn(client *clientConn) {
 		s.removeClient(client)
 		_ = client.conn.Close()
 	}()
+	defer connguard.Recover(s.log, "stomp")
 	reader := bufio.NewReader(client.conn)
 	for {
 		cmd, headers, body, err := readSTOMPFrame(reader)
@@ -147,8 +149,10 @@ func (s *Server) handleConn(client *clientConn) {
 			id := headers["id"]
 			dest := headers["destination"]
 			s.addSubscription(client, id, dest)
+			s.writeReceipt(client, headers)
 		case "UNSUBSCRIBE":
 			s.removeSubscription(client, headers["id"])
+			s.writeReceipt(client, headers)
 		case "SEND":
 			dest := headers["destination"]
 			fault := s.scenarios.EffectiveSTOMPFault()
@@ -173,16 +177,20 @@ func (s *Server) handleConn(client *clientConn) {
 				if responseDest == "" {
 					responseDest = dest
 				}
-				s.deliver(responseDest, mock.Response)
+				reqCtx := engine.RequestContext{
+					Method:    "SEND",
+					Path:      dest,
+					Body:      body,
+					Headers:   headers,
+					Namespace: mock.Source,
+				}
+				s.deliver(responseDest, mock.Response, engine.Render(mock.Response.Body, reqCtx))
 			}
-		case "ACK", "NACK":
-			if receipt := headers["receipt"]; receipt != "" {
-				s.writeFrame(client, "RECEIPT", map[string]string{"receipt-id": receipt}, "")
-			}
+			s.writeReceipt(client, headers)
+		case "ACK", "NACK", "BEGIN", "COMMIT", "ABORT":
+			s.writeReceipt(client, headers)
 		case "DISCONNECT":
-			if receipt := headers["receipt"]; receipt != "" {
-				s.writeFrame(client, "RECEIPT", map[string]string{"receipt-id": receipt}, "")
-			}
+			s.writeReceipt(client, headers)
 			return
 		}
 	}
@@ -217,7 +225,10 @@ func readSTOMPFrame(reader *bufio.Reader) (string, map[string]string, string, er
 		if idx < 0 {
 			continue
 		}
-		headers[line[:idx]] = line[idx+1:]
+		// A repeated header keeps its first value (STOMP 1.2).
+		if _, seen := headers[line[:idx]]; !seen {
+			headers[line[:idx]] = line[idx+1:]
+		}
 	}
 	const maxBody = 10 * 1024 * 1024
 	if clStr := strings.TrimSpace(headers["content-length"]); clStr != "" {
@@ -242,6 +253,14 @@ func readSTOMPFrame(reader *bufio.Reader) (string, map[string]string, string, er
 		return "", nil, "", fmt.Errorf("stomp: body too large")
 	}
 	return cmd, headers, string(bytes.TrimSuffix(body, []byte{0})), nil
+}
+
+// writeReceipt answers a client frame's receipt header, if it has one: any
+// client frame other than CONNECT may ask for a RECEIPT (STOMP 1.2).
+func (s *Server) writeReceipt(client *clientConn, headers map[string]string) {
+	if receipt := headers["receipt"]; receipt != "" {
+		s.writeFrame(client, "RECEIPT", map[string]string{"receipt-id": receipt}, "")
+	}
 }
 
 func (s *Server) writeFrame(client *clientConn, cmd string, headers map[string]string, body string) {
@@ -288,7 +307,9 @@ func (s *Server) removeClient(client *clientConn) {
 	}
 }
 
-func (s *Server) deliver(dest string, resp *config.STOMPResponse) {
+// deliver sends a MESSAGE frame with body to every subscriber of dest. The
+// frame carries a content-length, so a body may hold NUL bytes.
+func (s *Server) deliver(dest string, resp *config.STOMPResponse, body string) {
 	s.mu.RLock()
 	subs := make([]*subscription, 0, len(s.subscriptions[dest]))
 	for _, sub := range s.subscriptions[dest] {
@@ -303,7 +324,8 @@ func (s *Server) deliver(dest string, resp *config.STOMPResponse) {
 		for k, v := range resp.Headers {
 			headers[k] = v
 		}
-		s.writeFrame(sub.client, "MESSAGE", headers, resp.Body)
+		headers["content-length"] = strconv.Itoa(len(body))
+		s.writeFrame(sub.client, "MESSAGE", headers, body)
 	}
 }
 

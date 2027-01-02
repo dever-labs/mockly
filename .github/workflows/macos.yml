@@ -1,0 +1,62 @@
+name: macOS
+
+# The Go unit tests on macOS, where mockly ships binaries (and the Homebrew
+# cask) but ci.yml never runs them: ./... as ci.yml's Linux job runs it, without
+# -race (the Linux job covers that, and it would double the time) and without
+# the testcontainers tests, which are behind build tags and need Docker.
+#
+# Not a required check, and macOS minutes are dear: it runs on main, weekly,
+# and on pull requests that touch the code with per-OS paths (the pack cache,
+# file locks, the registry's storage and the CLI around them), the protocol
+# servers (whose tests bind sockets, where macOS differs) or the module.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/pack/**"
+      - "internal/registry/**"
+      - "cmd/mockly/**"
+      - "internal/protocols/**"
+      - "**/*_darwin.go"
+      - "**/*_unix.go"
+      - "**/*_other.go"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/macos.yml"
+  push:
+    branches: [main]
+    paths:
+      - "**/*.go"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/macos.yml"
+  schedule:
+    - cron: "7 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  test:
+    name: Unit Tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      - name: Run tests
+        run: go test ./...

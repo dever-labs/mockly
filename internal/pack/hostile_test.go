@@ -29,10 +29,11 @@ import (
 const hostileBudget = 64 << 20
 
 // hostileTotalBudget is what an operation may allocate in total, garbage
-// included: hostileBudget, except on Windows. There the Go runtime makes
-// two copies of the path on every file syscall — an extended-length
-// (`\\?\`) copy for a path over 248 characters (os.fixLongPath) and a
-// UTF-16 one (syscall.UTF16PtrFromString), against one byte copy on Unix —
+// included: hostileBudget, except on Windows and macOS. On Windows the Go
+// runtime makes two copies of the path on every file syscall — an
+// extended-length (`\\?\`) copy for a path over 248 characters
+// (os.fixLongPath) and a UTF-16 one (syscall.UTF16PtrFromString), against
+// one byte copy on Unix —
 // and a directory entry keeps its full path (for os.SameFile). For the
 // 9,900 files of 254-byte paths in their own directories that is about 4 KiB
 // more garbage per file on extraction and 2 KiB on re-verification: CI
@@ -40,9 +41,16 @@ const hostileBudget = 64 << 20
 // with the same peak heap growth as on Linux (31 and 38 MiB). Garbage is
 // not content held in memory; the peak, judged against hostileBudget
 // everywhere, is the bound that matters.
+//
+// On macOS, where the runtime walks directories through libc
+// (os/dir_darwin.go) rather than getdents, CI measured Verify at 70.5 MiB in
+// total for those 9,900 directories, with the same 37 MiB peak as on Linux.
 var hostileTotalBudget = func() uint64 {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return 2 * hostileBudget
+	case "darwin":
+		return hostileBudget * 3 / 2
 	}
 	return hostileBudget
 }()

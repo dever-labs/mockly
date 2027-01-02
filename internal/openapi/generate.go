@@ -117,22 +117,11 @@ func generateMock(method, path string, op *openapi3.Operation) (*config.HTTPMock
 	var warning string
 
 	if ct, mt := pickMediaType(resp.Content); mt != nil {
-		if isTextualContentType(ct) {
-			value, err := exampleValue(mt)
-			if err != nil {
-				warning = fmt.Sprintf("%s %s: %v", method, path, err)
-			} else if value != nil {
-				encoded, err := json.MarshalIndent(value, "", "  ")
-				if err != nil {
-					warning = fmt.Sprintf("%s %s: encoding example body: %v", method, path, err)
-				} else {
-					body = string(encoded)
-				}
-			}
-			headers["Content-Type"] = ct
-		} else {
-			warning = fmt.Sprintf("%s %s: response content-type %q isn't textual, body left empty", method, path, ct)
-			headers["Content-Type"] = ct
+		headers["Content-Type"] = ct
+		var err error
+		body, err = exampleBody(ct, mt)
+		if err != nil {
+			warning = fmt.Sprintf("%s %s: %v", method, path, err)
 		}
 	}
 
@@ -272,25 +261,78 @@ func isTextualContentType(ct string) bool {
 	}
 }
 
-// exampleValue returns the best example for a media type: an explicit
-// example, the first of multiple named examples, or one synthesised from
-// the schema.
-func exampleValue(mt *openapi3.MediaType) (any, error) {
-	if mt.Example != nil {
-		return mt.Example, nil
+// exampleBody returns the response body for media type mt served as ct.
+//
+//   - A string example of a non-JSON type is the body verbatim: an XML or
+//     plain-text document, a CSV, or the content of a binary type.
+//   - A JSON type's example written as a string that already holds a JSON
+//     object or array is used as-is rather than encoded a second time.
+//   - A binary type without a string example gets an empty body and an
+//     error saying so, which the caller turns into a warning.
+//   - Anything else is JSON-encoded. That includes a structured example (or
+//     schema value) of an XML or text type, which has no faithful encoding
+//     there: a JSON rendering is still closer to the intended payload than
+//     no body at all, and it is what earlier versions served.
+func exampleBody(ct string, mt *openapi3.MediaType) (string, error) {
+	value, explicit := exampleValue(mt)
+	str, isString := value.(string)
+	isJSON := isJSONContentType(ct)
+	switch {
+	case !isJSON && explicit && isString:
+		return str, nil
+	case !isTextualContentType(ct):
+		// A schema's placeholder string is no stand-in for a binary body.
+		return "", fmt.Errorf("response content-type %q isn't textual and has no string example, body left empty", ct)
+	case isJSON && explicit && isString && isJSONDocument(str):
+		return str, nil
+	case !isJSON && isString:
+		// The schema's value for a text type, e.g. type: string.
+		return str, nil
+	case value == nil:
+		return "", nil
 	}
-	if len(mt.Examples) > 0 {
-		var keys []string
-		for k := range mt.Examples {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		if ex := mt.Examples[keys[0]]; ex != nil && ex.Value != nil {
-			return ex.Value.Value, nil
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("encoding example body: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// isJSONContentType reports whether ct is JSON (application/json, or a
+// +json/json-like type such as application/problem+json).
+func isJSONContentType(ct string) bool {
+	return strings.Contains(ct, "json")
+}
+
+// isJSONDocument reports whether s is a JSON object or array.
+func isJSONDocument(s string) bool {
+	t := strings.TrimSpace(s)
+	return (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Valid([]byte(t))
+}
+
+// exampleValue returns the best example for a media type: an explicit
+// example, else the first (by name) of its named examples that has an
+// inline value, else one synthesised from the schema. explicit reports
+// whether the value came from the spec's example/examples rather than the
+// schema.
+func exampleValue(mt *openapi3.MediaType) (value any, explicit bool) {
+	if mt.Example != nil {
+		return mt.Example, true
+	}
+	keys := make([]string, 0, len(mt.Examples))
+	for k := range mt.Examples {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		// An example with only an externalValue (a URL Mockly doesn't
+		// fetch) has no Value.Value; the next one may.
+		if ex := mt.Examples[k]; ex != nil && ex.Value != nil && ex.Value.Value != nil {
+			return ex.Value.Value, true
 		}
 	}
 	if mt.Schema != nil {
-		return schemaexample.Generate(mt.Schema, 0), nil
+		return schemaexample.Generate(mt.Schema, 0), false
 	}
-	return nil, nil
+	return nil, false
 }

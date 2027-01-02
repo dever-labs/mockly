@@ -2865,8 +2865,10 @@ func TestHTTPServer_Start_ClosesEarlierListenersWhenLaterOneFailsToBind(t *testi
 	securePort := freePort(t)
 
 	// Occupy the "secure" listener's port so the server's own bind attempt
-	// for it fails with "address already in use".
-	occupied, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", securePort))
+	// for it fails with "address already in use". On every interface, as the
+	// server binds it: on macOS a listener on 127.0.0.1 alone doesn't stop
+	// another from binding the wildcard address.
+	occupied, err := net.Listen("tcp", fmt.Sprintf(":%d", securePort))
 	if err != nil {
 		t.Fatalf("failed to occupy port: %v", err)
 	}
@@ -2898,11 +2900,11 @@ func TestHTTPServer_Start_ClosesEarlierListenersWhenLaterOneFailsToBind(t *testi
 
 	// The default listener (bound successfully before the failure) must
 	// have been closed too, not leaked: a fresh bind to the same port
-	// should now succeed.
+	// should now succeed (on the wildcard address, as above).
 	deadline := time.Now().Add(2 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", defaultPort))
+		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", defaultPort))
 		if err == nil {
 			_ = ln.Close()
 			return

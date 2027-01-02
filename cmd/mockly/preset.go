@@ -47,36 +47,10 @@ Examples:
   mockly preset use openai --api-port 9095`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			data, err := presets.Read(args[0])
+			cfg, err := presetConfig(args[0], httpPort, apiPort)
 			if err != nil {
 				return err
 			}
-
-			// Write to a temp file so config.Load can parse it.
-			tmpFile, err := os.CreateTemp("", "mockly-preset-*.yaml")
-			if err != nil {
-				return fmt.Errorf("creating temp file: %w", err)
-			}
-			defer os.Remove(tmpFile.Name()) //nolint:errcheck
-
-			if _, err := tmpFile.Write(data); err != nil {
-				return fmt.Errorf("writing temp file: %w", err)
-			}
-			_ = tmpFile.Close() // best-effort close before config.Load reads the file
-
-			cfg, err := config.Load(tmpFile.Name())
-			if err != nil {
-				return err
-			}
-
-			if httpPort > 0 && cfg.Protocols.HTTP != nil {
-				cfg.Protocols.HTTP.Port = httpPort
-			}
-			if apiPort > 0 {
-				cfg.Mockly.API.Port = apiPort
-				cfg.Mockly.UI.Port = apiPort
-			}
-
 			fmt.Printf("Starting preset: %s\n", args[0])
 			return runServers(&loadedConfig{Config: cfg}, false, false)
 		},
@@ -84,6 +58,41 @@ Examples:
 	cmd.Flags().IntVar(&httpPort, "http-port", 0, "Override the HTTP mock server port")
 	cmd.Flags().IntVar(&apiPort, "api-port", 0, "Override the management API/UI port")
 	return cmd
+}
+
+// presetConfig loads the bundled preset name, with its HTTP port (when it
+// has an HTTP server) and management API port replaced by httpPort and
+// apiPort when they are set (> 0).
+func presetConfig(name string, httpPort, apiPort int) (*config.Config, error) {
+	data, err := presets.Read(name)
+	if err != nil {
+		return nil, err
+	}
+
+	// Write to a temp file so config.Load can parse it.
+	tmpFile, err := os.CreateTemp("", "mockly-preset-*.yaml")
+	if err != nil {
+		return nil, fmt.Errorf("creating temp file: %w", err)
+	}
+	defer os.Remove(tmpFile.Name()) //nolint:errcheck
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("writing temp file: %w", err)
+	}
+	_ = tmpFile.Close() // best-effort close before config.Load reads the file
+
+	cfg, err := config.Load(tmpFile.Name())
+	if err != nil {
+		return nil, err
+	}
+	if httpPort > 0 && cfg.Protocols.HTTP != nil {
+		cfg.Protocols.HTTP.Port = httpPort
+	}
+	if apiPort > 0 {
+		cfg.Mockly.API.Port = apiPort
+	}
+	return cfg, nil
 }
 
 func presetShowCmd() *cobra.Command {

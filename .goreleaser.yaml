@@ -37,8 +37,11 @@ builds:
     ignore:
       - goos: windows
         goarch: arm64
-    # Matches the previous `go build -ldflags="-s -w"` exactly — no version
-    # symbols are injected since cmd/mockly has no `main.version` var today.
+    # Matches the previous `go build -ldflags="-s -w"` exactly. No version is
+    # injected: `mockly --version` prints the module version the Go toolchain
+    # stamps from git (v0.18.0 on a release tag), not goreleaser's snapshot
+    # version, which the binaries CI's build job hands to the npm and NuGet
+    # packages would otherwise carry.
     ldflags:
       - -s -w
 

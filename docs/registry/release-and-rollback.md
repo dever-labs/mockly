@@ -312,7 +312,11 @@ and scan, both config jobs and the SBOM: those cannot be affected by it.
 `ci.yml` additionally runs the chart's own checks (`scripts/helm-check.sh`,
 also `make helm-check`) as a job of its own on every pull request, and
 `publish-release` waits for it: a release is not published with a chart that
-fails them. Helm is pinned in `ci.yml` and `deploy.yml` (`HELM_VERSION`) to
+fails them. The script also loads the `registry.yaml` each `ci/` values file
+renders with the server's config loader. `helm-kind.yml` installs the chart
+into a kind cluster with the image built from the checkout and runs
+`helm test`, on pull requests that touch the chart, the image or the registry,
+on `main` and weekly; it is not a required check. Helm is pinned in `ci.yml` and `deploy.yml` (`HELM_VERSION`) to
 the version the homelab's Flux helm-controller is built with.
 
 ### DAST: `dast.yml`

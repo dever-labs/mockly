@@ -15,6 +15,7 @@ import (
 	"github.com/dever-labs/mockly/internal/config"
 	"github.com/dever-labs/mockly/internal/engine"
 	"github.com/dever-labs/mockly/internal/logger"
+	"github.com/dever-labs/mockly/internal/protocols/connguard"
 	"github.com/dever-labs/mockly/internal/scenarios"
 	"github.com/dever-labs/mockly/internal/state"
 	"github.com/dever-labs/mockly/internal/webhook"
@@ -205,12 +206,19 @@ func (s *Server) serveForever(ln *udpListener, ag *agent) error {
 			return fmt.Errorf("snmp server read: %w", err)
 		}
 		req := append([]byte(nil), buf[:n]...)
-		resp, err := ag.respond(req)
+		resp, err := s.respond(ag, req)
 		if err != nil || resp == nil {
 			continue
 		}
 		_ = ln.WriteTo(resp, addr)
 	}
+}
+
+// respond is ag.respond with a panic answering nothing instead of taking
+// the process down.
+func (s *Server) respond(ag *agent, req []byte) ([]byte, error) {
+	defer connguard.Recover(s.log, "snmp")
+	return ag.respond(req)
 }
 
 func isClosedConnError(err error) bool {

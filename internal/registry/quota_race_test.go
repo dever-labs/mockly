@@ -163,3 +163,29 @@ func TestQuotaIsRecheckedUnderThePackLock(t *testing.T) {
 		}
 	})
 }
+
+// TestEarlyQuotaCheckReservesNothing: the quota check made before an
+// upload is read is a look. It used to reserve the bytes and give them
+// back right away, and a concurrent publish to the same namespace that was
+// checked in between counted them and was refused with 507 (#519).
+func TestEarlyQuotaCheckReservesNothing(t *testing.T) {
+	const quota = 100_000
+	s := newServer(t, func(c *registry.Config) {
+		c.MaxNamespaceBytes, c.MaxStorageBytes = quota, quota
+	})
+	ref := s.ref("team/a:1.0.0")
+	if got := s.srv.EarlyQuotaCheck(ref, quota); got != "" {
+		t.Fatalf("early check of an upload the size of the quota: refused (%s)", got)
+	}
+	if n := s.srv.Reservations(); n != 0 {
+		t.Fatalf("the early check reserved quota %d time(s), want none", n)
+	}
+	done, err := s.srv.ReserveQuota("team", quota)
+	if err != nil {
+		t.Fatalf("reserving the whole quota after the early check: %v", err)
+	}
+	done(false)
+	if got := s.srv.EarlyQuotaCheck(ref, quota+1); got == "" {
+		t.Fatal("early check let an upload over the quota through")
+	}
+}

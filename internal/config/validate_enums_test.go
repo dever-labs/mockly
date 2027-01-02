@@ -68,11 +68,11 @@ func TestValidateEnums_SequenceExhausted(t *testing.T) {
 func TestValidateEnums_DNSRecordType(t *testing.T) {
 	cfg := defaults()
 	cfg.Protocols.DNS = &DNSConfig{Enabled: true, Mocks: []DNSMock{
-		{ID: "a", Type: "a"}, {ID: "aaaa", Type: "AAAA"}, {ID: "srv", Type: "SRV"},
+		{ID: "a", Type: "a"}, {ID: "aaaa", Type: "AAAA"}, {ID: "srv", Type: "SRV"}, {ID: "ptr", Type: "ptr"},
 	}}
 	wantNoErrors(t, &cfg)
 	cfg.Protocols.DNS.Mocks = append(cfg.Protocols.DNS.Mocks, DNSMock{ID: "bad", Type: "AAA"})
-	wantOneError(t, &cfg, `protocols.dns.mocks[3] ("bad")`, `type "AAA"`, "A, AAAA, CNAME, MX, TXT, NS, SRV")
+	wantOneError(t, &cfg, `protocols.dns.mocks[4] ("bad")`, `type "AAA"`, "A, AAAA, CNAME, MX, TXT, NS, PTR, SRV")
 	cfg.Protocols.DNS.Mocks = []DNSMock{{ID: "none"}}
 	wantOneError(t, &cfg, "type must be set")
 }

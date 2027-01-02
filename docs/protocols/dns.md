@@ -19,6 +19,11 @@ protocols:
         type: MX
         records:
           - "10 mail.example.com"
+      - id: reverse-api-host
+        name: "1.0.0.127.in-addr.arpa"
+        type: PTR
+        records:
+          - "api.example.com"
 ```
 
 ## See also

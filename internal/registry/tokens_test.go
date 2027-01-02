@@ -224,6 +224,42 @@ func TestTokenExpiry(t *testing.T) {
 	}
 }
 
+// TestTokenExpiryWarningRepeatsDaily: the expiry warnings given when the
+// tokens are loaded are repeated once a day while the server runs (on a
+// look at the watched files), not on every look.
+func TestTokenExpiryWarningRepeatsDaily(t *testing.T) {
+	start := time.Now()
+	clock := &testClock{now: start}
+	var logs syncBuffer
+	s := newServerLogging(t, func(c *registry.Config) {
+		c.Tokens = append(c.Tokens, registry.TokenConfig{Name: "temp", SHA256: sha("temp-secret"), Expires: start.Add(10 * 24 * time.Hour).Format(time.RFC3339)})
+	}, &logs)
+	s.srv.SetClock(clock.Now)
+	warnings := func() int { return strings.Count(logs.String(), "token expires soon") }
+	if got := warnings(); got != 1 {
+		t.Fatalf("%d expiry warnings at startup, want 1:\n%s", got, logs.String())
+	}
+	for _, tc := range []struct {
+		after time.Duration
+		want  int
+	}{
+		{time.Minute, 1},
+		{23 * time.Hour, 1},
+		{24*time.Hour + time.Minute, 2}, // a day after the startup warning
+		{25 * time.Hour, 2},
+		{48 * time.Hour, 2}, // a day after the second: not yet
+		{48*time.Hour + 2*time.Minute, 3},
+	} {
+		clock.mu.Lock()
+		clock.now = start.Add(tc.after)
+		clock.mu.Unlock()
+		s.srv.PollConfig()
+		if got := warnings(); got != tc.want {
+			t.Fatalf("%v after startup: %d expiry warnings, want %d", tc.after, got, tc.want)
+		}
+	}
+}
+
 func TestTokenExpiryPrivate(t *testing.T) {
 	expires := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	s := newServer(t, func(c *registry.Config) {

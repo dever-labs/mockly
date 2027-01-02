@@ -2,6 +2,7 @@ package registry
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"sort"
 	"time"
 
@@ -129,3 +130,21 @@ func (s *Server) PollConfig() { s.pollConfig() }
 // SetReloadInterval changes how often Serve looks at the watched config
 // files. Call it before Serve.
 func (s *Server) SetReloadInterval(d time.Duration) { s.reloadEvery = d }
+
+// EarlyQuotaCheck is the storage and quota check made before a publish's
+// body is read (refuseForStorage): the outcome label, "" to go ahead.
+func (s *Server) EarlyQuotaCheck(ref pack.Reference, need int64) string {
+	return s.refuseForStorage(httptest.NewRecorder(), ref, need)
+}
+
+// Reservations is how many times quota space was reserved.
+func (s *Server) Reservations() int {
+	s.usage.mu.Lock()
+	defer s.usage.mu.Unlock()
+	return s.usage.reservations
+}
+
+// ReserveQuota is the reservation made when a version is stored.
+func (s *Server) ReserveQuota(namespace string, size int64) (done func(stored bool), err error) {
+	return s.usage.reserve(namespace, size)
+}

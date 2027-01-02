@@ -88,16 +88,18 @@ func cacheVerifyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "verify",
 		Short: "Re-hash every cached pack and report (or remove) corrupt ones",
-		Long: `Check every pack in the local download cache the way --frozen-lockfile
-checks the packs it uses: the kept pack.tar.gz must still have the digest the
-entry is stored under, and the extracted files must be exactly its content.
+		Long: `Check every pack in the local download cache the way
+"mockly start --frozen-lockfile" checks the packs it uses: the kept
+pack.tar.gz must still have the digest the entry is stored under, and the
+extracted files must be exactly its content.
 
 Corrupt entries are reported and the command exits non-zero. With --remove
 they are deleted instead, and the command succeeds; each is downloaded again,
 and verified against mockly.lock, the next time it is needed.
 
-Without --frozen-lockfile, "mockly start" trusts a cached pack once it is
-stored, so an edited cache entry is served as it is: this is how to find one.`,
+A plain "mockly start" (not "mockly start --frozen-lockfile") trusts a cached
+pack once it is stored, so an edited cache entry is served as it is: this is
+how to find one.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			entries, err := pack.ListCached()

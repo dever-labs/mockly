@@ -9,16 +9,11 @@ import (
 )
 
 // driverFlagSources are the SDK files that spell out `mockly start`'s flags:
-// the fake mocklys the drivers' unit tests run instead of the binary, and the
+// the fake mockly the drivers' unit tests run instead of the binary, and the
 // drivers that build the command line. A flag they use that `mockly start`
 // lacks would pass the unit tests and fail against the real binary.
 var driverFlagSources = []string{
-	"clients/node/tests/fixtures/fake_mockly.py",
-	"clients/python/tests/fixtures/fake_mockly.py",
-	"clients/rust/tests/fixtures/fake_mockly.py",
-	"clients/java/src/test/resources/fake_mockly.py",
-	"clients/dotnet/tests/Mockly.Driver.Tests/Fixtures/fake_mockly.py",
-	"clients/php/tests/Fixtures/fake_mockly.php",
+	"clients/fake-mockly/main.go",
 	"clients/go/packs_options_test.go",
 	"clients/go/mocklydriver.go",
 	"clients/node/src/server.ts",

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'clients/java/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - 'clients/java/**'
+      - 'clients/fake-mockly/**'
       - 'cmd/mockly/**'
       - 'internal/**'
       - 'go.mod'
@@ -48,7 +50,8 @@ jobs:
           cache: maven
 
       # The driver's real-binary tests run against mockly built from this
-      # checkout; they are skipped unless MOCKLY_BINARY is set.
+      # checkout; they are skipped unless MOCKLY_BINARY is set. The unit tests
+      # build their fake mockly (clients/fake-mockly) with this Go too.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
@@ -71,8 +74,9 @@ jobs:
         run: test -f target/surefire-reports/TEST-io.mockly.driver.MocklyRealBinaryTest.xml && ! grep -q '<skipped' target/surefire-reports/TEST-io.mockly.driver.MocklyRealBinaryTest.xml
 
   # The driver's unit and real-binary tests on Windows: mockly.exe, no chmod,
-  # killing the process. (The Testcontainers tests need Linux containers,
-  # which the runner doesn't have.)
+  # killing the process, the start retry and packs against the fake mockly.
+  # (The Testcontainers tests need Linux containers, which the runner doesn't
+  # have.)
   windows:
     runs-on: windows-latest
     permissions:
@@ -98,7 +102,8 @@ jobs:
           cache: maven
 
       # The driver's real-binary tests run against mockly built from this
-      # checkout; they are skipped unless MOCKLY_BINARY is set.
+      # checkout; they are skipped unless MOCKLY_BINARY is set. The unit tests
+      # build their fake mockly (clients/fake-mockly) with this Go too.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod

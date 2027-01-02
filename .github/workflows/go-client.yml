@@ -79,6 +79,25 @@ jobs:
       - name: Test
         run: go test ./...
 
+      # The smoke and pack end-to-end tests against a real mockly.exe built
+      # from this commit (as ci-real-binary does on Linux): the Windows start,
+      # port-conflict and stop paths against the real binary.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build mockly
+        run: go build -o "${RUNNER_TEMP}/mockly.exe" ./cmd/mockly
+        working-directory: .
+        shell: bash
+
+      - name: Test against the real binary
+        run: go test -tags integration -run Integration ./ -timeout 120s
+        env:
+          MOCKLY_BINARY: ${{ runner.temp }}/mockly.exe
+          MOCKLY_BINARY_PATH: ${{ runner.temp }}/mockly.exe
+
   # The driver against a real mockly built from this commit: a smoke test of
   # the management API and the pack end-to-end test (integration tag).
   ci-real-binary:

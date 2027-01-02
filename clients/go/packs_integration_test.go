@@ -111,7 +111,14 @@ tokens:
     mocks:
       - id: hello
         request: {method: GET, path: /hello}
-        response: {status: 200, body: from-pack}
+        response: {status: 200, body: 'from-pack{{state "mode"}}'}
+scenarios:
+  - id: down
+    name: Down
+    patches:
+      - mock_id: hello
+        status: 503
+        body: pack-down
 `, packPort))
 	pub := exec.Command(bin, "publish", src, "-t", host+"/acme/hello:1.0.0")
 	pub.Env = append(os.Environ(), tokenVar+"="+token)
@@ -167,6 +174,41 @@ tokens:
 	logs, err := s.GetLogs("hello", InPack(host+"/acme/hello"))
 	if err != nil || len(logs) != 1 {
 		t.Errorf("GetLogs(InPack) = %v, %v; want 1 entry", logs, err)
+	}
+
+	// The scenario and state helpers with InPack reach the pack's own
+	// scenario and state namespace, not the local ones.
+	pack := InPack(host + "/acme/hello")
+	hello := fmt.Sprintf("http://127.0.0.1:%d/hello", packPort)
+	if _, err := s.SetState(map[string]string{"mode": "-on"}, pack); err != nil {
+		t.Fatalf("SetState(InPack): %v", err)
+	}
+	if status, body = httpGet(t, hello); status != 200 || body != "from-pack-on" {
+		t.Errorf("after SetState(InPack): %d %q", status, body)
+	}
+	if state, err := s.GetState(pack); err != nil || state["mode"] != "-on" {
+		t.Errorf("GetState(InPack) = %v, %v; want mode=-on", state, err)
+	}
+	if state, err := s.GetState(); err != nil || state["mode"] != "" {
+		t.Errorf("GetState() = %v, %v; want no mode in the local state", state, err)
+	}
+	if err := s.ActivateScenario("down", pack); err != nil {
+		t.Fatalf("ActivateScenario(InPack): %v", err)
+	}
+	if status, body = httpGet(t, hello); status != 503 || body != "pack-down" {
+		t.Errorf("with the pack's scenario active: %d %q", status, body)
+	}
+	if sc, err := s.GetScenario("down", pack); err != nil || sc.Name != "Down" {
+		t.Errorf("GetScenario(InPack) = %+v, %v", sc, err)
+	}
+	if err := s.DeactivateScenario("down", pack); err != nil {
+		t.Fatalf("DeactivateScenario(InPack): %v", err)
+	}
+	if err := s.DeleteState("mode", pack); err != nil {
+		t.Fatalf("DeleteState(InPack): %v", err)
+	}
+	if status, body = httpGet(t, hello); status != 200 || body != "from-pack" {
+		t.Errorf("after DeactivateScenario and DeleteState(InPack): %d %q", status, body)
 	}
 
 	// 3. Frozen with no lock fails instead of resolving.

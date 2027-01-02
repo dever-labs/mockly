@@ -11,12 +11,16 @@ import io.mockly.driver.model.ScenarioPatch;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -144,5 +148,105 @@ class MocklyRealBinaryTest {
                 .build();
         IOException e = assertThrows(IOException.class, () -> MocklyServer.create(config).stop());
         assertTrue(e.getMessage().contains("no-such-flag"), e.getMessage());
+    }
+
+    /**
+     * A pack published to a local {@code mockly registry serve}, pulled in with a port offset, a
+     * path prefix and allow, and its scenario and state driven through the pack overloads.
+     */
+    @Test
+    void servesAPackAndDrivesItsScenarioAndState(@TempDir Path dir) throws Exception {
+        String bin = System.getenv("MOCKLY_BINARY");
+        int regPort = freePort();
+        int servedPort = freePort();
+        String host = "localhost:" + regPort;
+        String token = "e2e-registry-token";
+
+        Files.writeString(dir.resolve("registry.yaml"), "listen: \"127.0.0.1:" + regPort + "\"\nstorage: '"
+                + dir.resolve("storage") + "'\ntokens:\n  - name: e2e\n    env: E2E_REGISTRY_TOKEN\n    publish: [\"*\"]\n");
+        Path registryLog = dir.resolve("registry.log");
+        ProcessBuilder rb = new ProcessBuilder(bin, "registry", "serve", "--config", dir.resolve("registry.yaml").toString())
+                .redirectErrorStream(true).redirectOutput(registryLog.toFile());
+        rb.environment().put("E2E_REGISTRY_TOKEN", token);
+        Process registry = rb.start();
+        MocklyServer server = null;
+        try {
+            long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+            while (!ready("http://127.0.0.1:" + regPort + "/readyz")) {
+                if (System.nanoTime() > deadline || !registry.isAlive()) {
+                    fail("registry not ready: " + Files.readString(registryLog));
+                }
+                Thread.sleep(100);
+            }
+
+            // The pack declares servedPort - 7; the entry's offset moves it to servedPort.
+            Path src = dir.resolve("src");
+            Files.createDirectories(src);
+            Files.writeString(src.resolve("pack.yaml"), "description: java driver e2e pack\n");
+            Files.writeString(src.resolve("mockly.yaml"), "protocols:\n  http:\n    enabled: true\n    port: " + (servedPort - 7)
+                    + "\n    mocks:\n      - id: hello\n        request: {method: GET, path: /hello}\n"
+                    + "        response: {status: 200, body: 'from-pack{{state \"mode\"}}'}\n"
+                    + "scenarios:\n  - id: down\n    name: Down\n    patches:\n      - mock_id: hello\n"
+                    + "        status: 503\n        body: pack-down\n");
+            ProcessBuilder pb = new ProcessBuilder(bin, "publish", src.toString(), "-t", host + "/acme/hello:1.0.0")
+                    .redirectErrorStream(true);
+            pb.environment().put(RegistryTokens.envVarName(host), token);
+            Process pub = pb.start();
+            String pubOut = new String(pub.getInputStream().readAllBytes());
+            assertEquals(0, pub.waitFor(), "mockly publish: " + pubOut);
+
+            String ref = host + "/acme/hello:^1.0.0";
+            server = MocklyServer.create(MocklyConfig.builder().binaryPath(bin)
+                    .pack(PackEntry.of(ref).withPortOffset(7).withPathPrefix("/p").withAllow(PackEntry.WEBHOOKS))
+                    .build());
+            String hello = "http://127.0.0.1:" + servedPort + "/p/hello";
+            String pack = PackEntry.packId(ref);
+            assertEquals(host + "/acme/hello", pack);
+            assertEquals("200 from-pack", get(hello));
+
+            // The pack's own state namespace, not the local one.
+            server.setState(Map.of("mode", "-on"), pack);
+            assertEquals("200 from-pack-on", get(hello));
+            assertEquals("-on", server.getState(pack).get("mode"));
+            assertFalse(server.getState().containsKey("mode"), server.getState().toString());
+
+            // The pack's scenario.
+            assertEquals("Down", server.getScenario("down", pack).getName());
+            server.activateScenario("down", pack);
+            assertEquals("503 pack-down", get(hello));
+            server.deactivateScenario("down", pack);
+            assertEquals("200 from-pack-on", get(hello));
+
+            server.deleteState("mode", pack);
+            assertEquals("200 from-pack", get(hello));
+        } finally {
+            if (server != null) server.stop();
+            registry.destroy();
+            registry.waitFor();
+        }
+    }
+
+    private String get(String url) throws Exception {
+        HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        return r.statusCode() + " " + r.body();
+    }
+
+    private boolean ready(String url) {
+        try {
+            return http.send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
+                    HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket s = new ServerSocket(0)) {
+            return s.getLocalPort();
+        }
     }
 }

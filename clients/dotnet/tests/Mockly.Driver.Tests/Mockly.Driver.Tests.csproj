@@ -20,6 +20,5 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Mockly.Driver\Mockly.Driver.csproj" />
-    <None Include="Fixtures\fake_mockly.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

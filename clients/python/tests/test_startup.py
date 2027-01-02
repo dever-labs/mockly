@@ -1,10 +1,8 @@
 """MocklyServer.create()'s retry on a port conflict, against the fake mockly
-(tests/fixtures/fake_mockly.py): with a port-conflicts file holding N beside
+(clients/fake-mockly, see conftest.py): with a port-conflicts file holding N beside
 it, its first N starts fail with mockly's "address already in use", and every
 start appends its API port to attempts."""
 
-import os
-import shutil
 import sys
 import urllib.request
 
@@ -12,18 +10,10 @@ import pytest
 
 from mockly_driver import MocklyServer
 
-FAKE = os.path.join(os.path.dirname(__file__), "fixtures", "fake_mockly.py")
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake mockly is a script")
-
 
 @pytest.fixture
-def fake(tmp_path, monkeypatch):
-    binary = tmp_path / "mockly"
-    shutil.copyfile(FAKE, binary)
-    binary.chmod(0o755)
-    monkeypatch.setenv("MOCKLY_BINARY_PATH", str(binary))
-    return tmp_path
+def fake(fake_dir):
+    return fake_dir
 
 
 def attempts(fake) -> list[str]:
@@ -58,6 +48,7 @@ def test_does_not_retry_another_failure(fake):
     assert len(attempts(fake)) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no execute permission to take away")
 def test_does_not_retry_a_binary_that_cannot_be_launched(fake):
     (fake / "mockly").chmod(0o644)
     with pytest.raises(RuntimeError, match="failed to launch mockly"):

@@ -1,8 +1,9 @@
-//! Starting with mock packs, against a fake mockly (tests/fixtures/fake_mockly.py)
-//! that records how it was started to record.json beside itself, writes the
-//! content of write-lock (if any) as the new mockly.lock, and serves
-//! /api/protocols.
-#![cfg(unix)]
+//! Starting with mock packs, against the fake mockly (clients/fake-mockly,
+//! see tests/common) that records how it was started to record.json beside
+//! itself, writes the content of write-lock (if any) as the new mockly.lock,
+//! and serves /api/protocols.
+
+mod common;
 
 use mockly_driver::{
     pack_id_with_default_host, registry_token_env_var, MocklyServer, PackEntry, PackOptions,
@@ -10,24 +11,15 @@ use mockly_driver::{
 };
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 struct Fake {
     dir: tempfile::TempDir,
     bin: PathBuf,
 }
 
-fn fake() -> Fake {
-    let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("mockly");
-    fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_mockly.py"),
-        &bin,
-    )
-    .unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-    Fake { dir, bin }
+fn fake() -> Option<Fake> {
+    common::fake().map(|(dir, bin)| Fake { dir, bin })
 }
 
 impl Fake {
@@ -52,7 +44,7 @@ fn args(rec: &serde_json::Value) -> Vec<String> {
 
 #[test]
 fn packs_are_written_to_the_config() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let _s = f
         .start(PackOptions {
             packs: vec![
@@ -72,14 +64,14 @@ fn packs_are_written_to_the_config() {
 
 #[test]
 fn create_without_packs_has_no_packs_block() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let _s = f.start(PackOptions::default()).unwrap();
     assert!(!f.record()["config"].as_str().unwrap().contains("packs:"));
 }
 
 #[test]
 fn frozen_lockfile_and_offline_flags() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let _s = f
         .start(PackOptions {
             packs: vec!["a/b:1.0.0".into()],
@@ -97,7 +89,7 @@ fn frozen_lockfile_and_offline_flags() {
 
 #[test]
 fn deny_yanked_flag() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let _s = f
         .start(PackOptions {
             packs: vec!["a/b:1.0.0".into()],
@@ -110,7 +102,7 @@ fn deny_yanked_flag() {
 
 #[test]
 fn deny_yanked_with_offline_is_rejected_before_starting() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let packs = PackOptions {
         packs: vec!["a/b:1.0.0".into()],
         offline: true,
@@ -133,7 +125,7 @@ fn deny_yanked_with_offline_is_rejected_before_starting() {
 
 #[test]
 fn zero_startup_timeout_is_rejected() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let err = f
         .start(PackOptions {
             startup_timeout: Some(std::time::Duration::ZERO),
@@ -148,7 +140,7 @@ fn zero_startup_timeout_is_rejected() {
 
 #[test]
 fn huge_startup_timeout_does_not_overflow() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let server = f
         .start(PackOptions {
             startup_timeout: Some(std::time::Duration::MAX),
@@ -160,7 +152,7 @@ fn huge_startup_timeout_does_not_overflow() {
 
 #[test]
 fn missing_lock_file_fails_fast_without_update_lock() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let lock = f.dir.path().join("missing.lock");
     let err = f
         .start(PackOptions {
@@ -177,7 +169,7 @@ fn missing_lock_file_fails_fast_without_update_lock() {
 
 #[test]
 fn update_lock_without_lock_file_is_rejected() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let err = f
         .start(PackOptions {
             update_lock: true,
@@ -191,7 +183,7 @@ fn update_lock_without_lock_file_is_rejected() {
 
 #[test]
 fn startup_timeout_is_honoured() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     fs::write(f.dir.path().join("hang"), "").unwrap();
     let t = std::time::Instant::now();
     let err = f
@@ -212,7 +204,7 @@ fn startup_timeout_is_honoured() {
 
 #[test]
 fn lock_is_copied_in_and_not_written_back_by_default() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let lock = f.dir.path().join("project.lock");
     fs::write(&lock, "version: 1\nend: true\n").unwrap();
     fs::write(
@@ -236,7 +228,7 @@ fn lock_is_copied_in_and_not_written_back_by_default() {
 
 #[test]
 fn update_lock_writes_the_new_lock_back() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let lock = f.dir.path().join("project.lock"); // does not exist yet
     fs::write(
         f.dir.path().join("write-lock"),
@@ -260,7 +252,7 @@ fn update_lock_writes_the_new_lock_back() {
 
 #[test]
 fn config_dir_is_removed_on_drop() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let s = f.start(PackOptions::default()).unwrap();
     let cfg = PathBuf::from(&args(&f.record())[2]);
     assert_eq!(cfg.file_name().unwrap(), "mockly.yaml");
@@ -271,7 +263,7 @@ fn config_dir_is_removed_on_drop() {
 
 #[test]
 fn registry_tokens_reach_the_process_only() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let mut tokens = HashMap::new();
     tokens.insert("localhost:5055".to_string(), "tok-a".to_string());
     tokens.insert("mockly-packs.dever.dk".to_string(), "tok-b".to_string());
@@ -299,7 +291,7 @@ fn registry_tokens_reach_the_process_only() {
 
 #[test]
 fn exit_during_startup_fails_without_the_token() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     fs::write(
         f.dir.path().join("fail"),
         "Error: pack: mockly.lock is missing",
@@ -323,7 +315,7 @@ fn exit_during_startup_fails_without_the_token() {
 
 #[test]
 fn invalid_registry_host_names_host_not_token() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let mut tokens = HashMap::new();
     tokens.insert("bad host".to_string(), "s3cr3t".to_string());
     let err = f
@@ -380,7 +372,7 @@ fn registry_token_env_var_matches_mockly() {
 
 #[test]
 fn pack_entries_are_written_after_the_packs() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let _s = f
         .start(PackOptions {
             packs: vec!["a/plain:1.0.0".into()],
@@ -404,7 +396,7 @@ fn pack_entries_are_written_after_the_packs() {
 
 #[test]
 fn an_invalid_pack_entry_is_rejected_before_starting() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let Err(err) = f.start(PackOptions {
         pack_entries: vec![PackEntry::new("a/b").port_offset(70000)],
         ..Default::default()
@@ -514,7 +506,7 @@ fn pack_entry_validation_mirrors_mockly() {
 
 #[test]
 fn an_empty_plain_ref_is_rejected_before_starting() {
-    let f = fake();
+    let Some(f) = fake() else { return };
     let Err(err) = f.start(PackOptions {
         packs: vec![" ".into()],
         ..Default::default()

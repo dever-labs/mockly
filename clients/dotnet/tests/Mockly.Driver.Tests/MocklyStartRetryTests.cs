@@ -4,37 +4,34 @@ using Xunit;
 namespace Mockly.Driver.Tests;
 
 /// <summary>
-/// The port-conflict retry, against the fake mockly (Fixtures/fake_mockly.py): while its
-/// conflict file holds a count above zero, a start exits with mockly's "address already in
-/// use" error; every start logs its api port to starts.log.
+/// The port-conflict retry, against the fake mockly (<see cref="FakeMockly"/>): with a
+/// port-conflicts file holding N, the first N starts exit with mockly's "address already in
+/// use" error; every start appends its api port to attempts.
 /// </summary>
 public sealed class MocklyStartRetryTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("mockly-dotnet-retry-test-").FullName;
-    private readonly string _fake;
+    private readonly string? _fake;
 
-    public MocklyStartRetryTests()
-    {
-        _fake = Path.Join(_dir, "mockly");
-        File.Copy(Path.Join(AppContext.BaseDirectory, "Fixtures", "fake_mockly.py"), _fake);
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(_fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    }
+    public MocklyStartRetryTests() => _fake = FakeMockly.CopyInto(_dir);
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => FakeMockly.DeleteDir(_dir);
 
-    // The fake is a python script run through its #! line.
-    private static bool Skip => OperatingSystem.IsWindows();
+    // No Go to build the fake with (only off CI).
+    private bool Skip => _fake is null;
 
-    private string[] Starts() => File.ReadAllLines(Path.Join(_dir, "starts.log"));
+    // Where the fake would be, for the tests that fail before starting it.
+    private string Fake => _fake ?? Path.Join(_dir, "mockly");
+
+    private string[] Starts() => File.ReadAllLines(Path.Join(_dir, "attempts"));
 
     [Fact]
     public async Task PortConflict_IsRetriedOnNewPorts()
     {
         if (Skip) return;
-        File.WriteAllText(Path.Join(_dir, "conflict"), "1");
+        File.WriteAllText(Path.Join(_dir, "port-conflicts"), "1");
 
-        await using var server = await MocklyServer.StartAsync(_fake, new MocklyServerOptions());
+        await using var server = await MocklyServer.StartAsync(Fake, new MocklyServerOptions());
 
         var starts = Starts();
         Assert.Equal(2, starts.Length);
@@ -46,10 +43,10 @@ public sealed class MocklyStartRetryTests : IDisposable
     public async Task PortConflict_GivesUpAfterThreeAttempts()
     {
         if (Skip) return;
-        File.WriteAllText(Path.Join(_dir, "conflict"), "5");
+        File.WriteAllText(Path.Join(_dir, "port-conflicts"), "5");
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => MocklyServer.StartAsync(_fake, new MocklyServerOptions()));
+            () => MocklyServer.StartAsync(Fake, new MocklyServerOptions()));
 
         Assert.Equal(3, Starts().Length);
         Assert.Contains("after 3 attempts", ex.Message);
@@ -63,7 +60,7 @@ public sealed class MocklyStartRetryTests : IDisposable
         File.WriteAllText(Path.Join(_dir, "fail"), "Error: invalid config: boom");
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => MocklyServer.StartAsync(_fake, new MocklyServerOptions()));
+            () => MocklyServer.StartAsync(Fake, new MocklyServerOptions()));
 
         Assert.Single(Starts());
         Assert.Contains("invalid config: boom", ex.Message);

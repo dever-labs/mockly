@@ -1,4 +1,4 @@
-"""Starting the driver with mock packs, against a fake mockly (tests/fixtures/fake_mockly.py).
+"""Starting the driver with mock packs, against a fake mockly (clients/fake-mockly, see conftest.py).
 
 The fake records how it was started to record.json beside itself, writes the
 content of write-lock (if any) as the new mockly.lock, and serves
@@ -7,26 +7,18 @@ content of write-lock (if any) as the new mockly.lock, and serves
 
 import json
 import os
-import shutil
+import re
 import subprocess
-import sys
 import time
 
 import pytest
 
 from mockly_driver import MocklyServer, PackEntry, registry_token_env_var
 
-FAKE = os.path.join(os.path.dirname(__file__), "fixtures", "fake_mockly.py")
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake mockly is a script")
-
 
 @pytest.fixture
-def fake(tmp_path, monkeypatch):
-    binary = tmp_path / "mockly"
-    shutil.copyfile(FAKE, binary)
-    binary.chmod(0o755)
-    monkeypatch.setenv("MOCKLY_BINARY_PATH", str(binary))
+def fake(fake_dir):
+    tmp_path = fake_dir
     servers = []
 
     class Fake:
@@ -38,7 +30,13 @@ def fake(tmp_path, monkeypatch):
             return server
 
         def record(self):
-            return json.loads((tmp_path / "record.json").read_text())
+            rec = json.loads((tmp_path / "record.json").read_text())
+            # Text files written on Windows (the driver's config, the locks
+            # these tests write) have CRLF line endings; compare them as LF.
+            for key in ("config", "lock_before"):
+                if rec[key] is not None:
+                    rec[key] = rec[key].replace("\r\n", "\n")
+            return rec
 
     yield Fake()
     for s in servers:
@@ -119,7 +117,7 @@ def test_non_positive_startup_timeout_is_rejected(fake, ms):
 
 def test_missing_lock_file_fails_fast_without_update_lock(fake):
     lock = fake.dir / "missing.lock"
-    with pytest.raises(ValueError, match=f"lock_file {lock} does not exist"):
+    with pytest.raises(ValueError, match=re.escape(f"lock_file {lock} does not exist")):
         fake.start(packs=["a/b:1.0.0"], lock_file=lock)
     assert not (fake.dir / "record.json").exists()
 
